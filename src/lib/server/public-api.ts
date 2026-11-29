@@ -1,0 +1,302 @@
+import {Problem,type ApiKeyScope} from './policy.js';
+import type {ApiKey} from './store.js';
+
+export const publicApiHeaders:Record<string,string>={
+ 'Cache-Control':'no-store',
+ 'X-Content-Type-Options':'nosniff',
+ 'Referrer-Policy':'no-referrer',
+ 'Access-Control-Allow-Origin':'*',
+ 'Access-Control-Allow-Headers':'Authorization, Content-Type, X-API-Key, Idempotency-Key',
+ 'Access-Control-Allow-Methods':'GET, POST, PATCH, OPTIONS'
+};
+
+export function extractApiKey(request:Request):string|null{
+ const auth=request.headers.get('authorization')?.trim()||'';
+ const headerKey=request.headers.get('x-api-key')?.trim()||'';
+ let bearer='';
+ if(auth){
+  const match=/^Bearer\s+(\S+)$/i.exec(auth);
+  if(!match)throw new Problem(401,'Authorization header must use Bearer <api-key>','INVALID_AUTH_HEADER');
+  bearer=match[1];
+ }
+ if(bearer&&headerKey&&bearer!==headerKey)throw new Problem(400,'Conflicting Authorization and X-API-Key headers','CONFLICTING_AUTH');
+ return bearer||headerKey||null;
+}
+
+export function requireScope(apiKey:ApiKey,scope:ApiKeyScope){
+ if(!apiKey.scopes.includes(scope))throw new Problem(403,`API key is missing required "${scope}" permission`,'INSUFFICIENT_SCOPE');
+}
+
+export function serializeProject(project:Record<string,any>){
+ return {
+  id:String(project._id),
+  name:project.name as string,
+  origins:project.origins as string[],
+  createdAt:project.createdAt
+ };
+}
+
+export function serializeIssue(report:Record<string,any>,portal:string){
+ const id=String(report._id);
+ const assigneeIds:string[]=Array.isArray(report.assigneeIds)
+  ?[...new Set(report.assigneeIds.filter((v:unknown):v is string=>typeof v==='string'&&v.length>0))]
+  :(typeof report.assigneeId==='string'&&report.assigneeId?[report.assigneeId]:[]);
+ return {
+  id,
+  projectId:report.projectId as string,
+  feedbackNumber:report.feedbackNumber??null,
+  title:report.title as string,
+  description:(report.description??'') as string,
+  status:report.status as string,
+  environment:report.environment as string,
+  page:report.page as string,
+  url:`${portal}/inbox/${id}`,
+  reporterId:report.reporterId as string,
+  assigneeId:assigneeIds[0]??null,
+  assigneeIds,
+  source:report.source??null,
+  externalId:report.externalId??null,
+  externalUrl:report.externalUrl??null,
+  metadata:report.metadata??null,
+  pin:report.pin??null,
+  screenshotPin:report.screenshotPin??null,
+  viewport:report.viewport??null,
+  hasScreenshot:Boolean(report.hasScreenshot),
+  screenshotUrl:report.hasScreenshot?`${portal}/api/v1/issues/${id}/screenshot`:null,
+  createdAt:report.createdAt,
+  updatedAt:report.updatedAt
+ };
+}
+
+export function serializeComment(comment:Record<string,any>){
+ return {
+  ...(comment._id?{id:String(comment._id)}:{}),
+  issueId:comment.reportId as string,
+  authorId:comment.authorId as string,
+  body:comment.body as string,
+  mentions:comment.mentions||[],
+  createdAt:comment.createdAt
+ };
+}
+
+export function serializeApiKeySummary(apiKey:ApiKey){
+ return {
+  id:String(apiKey._id),
+  name:apiKey.name,
+  prefix:apiKey.prefix,
+  projectId:apiKey.projectId,
+  scopes:apiKey.scopes,
+  expiresAt:apiKey.expiresAt,
+  createdAt:apiKey.createdAt,
+  lastUsedAt:apiKey.lastUsedAt
+ };
+}
+
+export function defaultErrorCode(status:number):string{
+ if(status===400)return 'BAD_REQUEST';
+ if(status===401)return 'UNAUTHORIZED';
+ if(status===403)return 'FORBIDDEN';
+ if(status===404)return 'NOT_FOUND';
+ if(status===409)return 'CONFLICT';
+ if(status===413)return 'PAYLOAD_TOO_LARGE';
+ if(status===415)return 'UNSUPPORTED_MEDIA_TYPE';
+ if(status===429)return 'RATE_LIMITED';
+ return 'INTERNAL_ERROR';
+}
+
+export function openApiSpec(portal:string,appName='Field Notes'){
+ return {
+  openapi:'3.1.0',
+  info:{
+   title:`${appName} Issues API`,
+   version:'1.0.0',
+   description:`Bring external feedback into your ${appName} portal as issues, read issue status, and post updates using scoped API keys.`
+  },
+  servers:[{url:`${portal}/api/v1`}],
+  security:[{BearerAuth:[]},{ApiKeyHeader:[]}],
+  components:{
+   securitySchemes:{
+    BearerAuth:{type:'http',scheme:'bearer',bearerFormat:'fnk_<token>',description:'Pass your API key as Authorization: Bearer fnk_...'},
+    ApiKeyHeader:{type:'apiKey',in:'header',name:'X-API-Key',description:'Pass your API key in the X-API-Key header.'}
+   },
+   schemas:{
+    Error:{
+     type:'object',
+     required:['error','code'],
+     properties:{
+      error:{type:'string'},
+      code:{type:'string'}
+     }
+    },
+    Project:{
+     type:'object',
+     required:['id','name','origins','createdAt'],
+     properties:{
+      id:{type:'string'},
+      name:{type:'string'},
+      origins:{type:'array',items:{type:'string'}},
+      createdAt:{type:'string',format:'date-time'}
+     }
+    },
+    CreateIssueRequest:{
+     type:'object',
+     required:['title'],
+     properties:{
+      projectId:{type:'string',description:'24-character project ID. Optional when the API key is scoped to a single project.'},
+      title:{type:'string',minLength:1,maxLength:200,description:'Short issue summary.'},
+      description:{type:'string',maxLength:10000,description:'Detailed feedback description.'},
+      page:{type:'string',maxLength:2048,description:'Page or file URL (alias: url). Defaults to the project’s first configured location.'},
+      url:{type:'string',maxLength:2048,description:'Alias for page.'},
+      environment:{type:'string',maxLength:80,default:'api',description:'Environment label (e.g. production, staging, ios, api).'},
+      status:{type:'string',enum:['open','in_progress','resolved'],default:'open'},
+      assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true,description:'Workspace member user IDs (up to 20).'},
+      assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true,description:'Workspace member email addresses (up to 20).'},
+      assigneeId:{type:'string',nullable:true,description:'Single workspace member user ID (shorthand for assigneeIds).'},
+      assigneeEmail:{type:'string',format:'email',nullable:true,description:'Single workspace member email address (shorthand for assigneeEmails).'},
+      reporter:{
+       type:'object',
+       required:['email'],
+       properties:{
+        email:{type:'string',format:'email'},
+        name:{type:'string',maxLength:80}
+       },
+       description:'External or workspace reporter identity. Defaults to the API key creator.'
+      },
+      reporterEmail:{type:'string',format:'email',description:'Shorthand alternative to reporter.email.'},
+      reporterName:{type:'string',maxLength:80,description:'Shorthand alternative to reporter.name.'},
+      source:{type:'string',maxLength:60,description:'Originating integration or channel (e.g. zendesk, slack, support-form).'},
+      externalId:{type:'string',maxLength:200,description:'Unique ID per project for idempotent ingestion (can also be sent via Idempotency-Key header).'},
+      externalUrl:{type:'string',format:'uri',maxLength:2048,description:'Optional HTTP(S) link back to the original ticket or message.'},
+      metadata:{type:'object',additionalProperties:{oneOf:[{type:'string',maxLength:500},{type:'number'},{type:'boolean'}]},description:'Up to 20 flat key/value attributes.'},
+      screenshot:{type:'string',description:'Optional PNG data URL (data:image/png;base64,..., max 2 MiB decoded).'},
+      screenshotPin:{type:'object',required:['x','y'],properties:{x:{type:'number',minimum:0,maximum:1},y:{type:'number',minimum:0,maximum:1}}},
+      pin:{type:'object',required:['selector','x','y'],properties:{selector:{type:'string',maxLength:1000},x:{type:'number',minimum:0,maximum:1},y:{type:'number',minimum:0,maximum:1},signature:{type:'string',maxLength:150}}},
+      viewport:{type:'object',required:['width','height'],properties:{width:{type:'integer',minimum:1,maximum:20000},height:{type:'integer',minimum:1,maximum:20000}}}
+     }
+    },
+    Issue:{
+     type:'object',
+     required:['id','projectId','title','description','status','environment','page','url','reporterId','hasScreenshot','createdAt','updatedAt'],
+     properties:{
+      id:{type:'string'},
+      projectId:{type:'string'},
+      feedbackNumber:{type:'integer',nullable:true},
+      title:{type:'string'},
+      description:{type:'string'},
+      status:{type:'string',enum:['open','in_progress','resolved']},
+      environment:{type:'string'},
+      page:{type:'string'},
+      url:{type:'string',format:'uri'},
+      reporterId:{type:'string'},
+      assigneeId:{type:'string',nullable:true,description:'Primary (first) assignee user ID, or null when unassigned.'},
+      assigneeIds:{type:'array',items:{type:'string'},description:'Assigned workspace member user IDs.'},
+      source:{type:'string',nullable:true},
+      externalId:{type:'string',nullable:true},
+      externalUrl:{type:'string',nullable:true},
+      metadata:{type:'object',nullable:true},
+      hasScreenshot:{type:'boolean'},
+      screenshotUrl:{type:'string',nullable:true},
+      createdAt:{type:'string',format:'date-time'},
+      updatedAt:{type:'string',format:'date-time'}
+     }
+    },
+    Comment:{
+     type:'object',
+     required:['issueId','authorId','body','mentions','createdAt'],
+     properties:{
+      id:{type:'string'},
+      issueId:{type:'string'},
+      authorId:{type:'string'},
+      body:{type:'string'},
+      mentions:{type:'array',items:{type:'object'}},
+      createdAt:{type:'string',format:'date-time'}
+     }
+    }
+   }
+  },
+  paths:{
+   '/me':{
+    get:{
+     summary:'Inspect the authenticated API key',
+     responses:{
+      '200':{description:'API key details'},
+      '401':{description:'Invalid or missing API key'}
+     }
+    }
+   },
+   '/projects':{
+    get:{
+     summary:'List projects accessible to this API key (requires issues:read)',
+     responses:{
+      '200':{description:'Accessible projects'},
+      '401':{description:'Invalid or missing API key'},
+      '403':{description:'Missing issues:read scope'}
+     }
+    }
+   },
+   '/issues':{
+    get:{
+     summary:'List issues (requires issues:read)',
+     parameters:[
+      {name:'projectId',in:'query',schema:{type:'string'}},
+      {name:'assigneeId',in:'query',schema:{type:'string'},description:'Filter to issues assigned to a workspace member user ID.'},
+      {name:'status',in:'query',schema:{type:'string',enum:['open','in_progress','resolved']}},
+      {name:'environment',in:'query',schema:{type:'string'}},
+      {name:'source',in:'query',schema:{type:'string'}},
+      {name:'externalId',in:'query',schema:{type:'string'}},
+      {name:'q',in:'query',schema:{type:'string'}},
+      {name:'limit',in:'query',schema:{type:'integer',minimum:1,maximum:200,default:50}},
+      {name:'offset',in:'query',schema:{type:'integer',minimum:0,default:0}}
+     ],
+     responses:{
+      '200':{description:'Matching issues and total count'},
+      '401':{description:'Invalid or missing API key'},
+      '403':{description:'Forbidden'}
+     }
+    },
+    post:{
+     summary:'Create an issue from external feedback (requires issues:write)',
+     parameters:[
+      {name:'Idempotency-Key',in:'header',required:false,schema:{type:'string',maxLength:200},description:'Optional deduplication key per project (used as externalId when body.externalId is omitted).'}
+     ],
+     requestBody:{required:true,content:{'application/json':{schema:{$ref:'#/components/schemas/CreateIssueRequest'}}}},
+     responses:{
+      '201':{description:'Issue created'},
+      '200':{description:'Existing issue returned for duplicate externalId / Idempotency-Key'},
+      '400':{description:'Validation error'},
+      '401':{description:'Invalid or missing API key'},
+      '403':{description:'Missing issues:write scope or project restriction'}
+     }
+    }
+   },
+   '/issues/{id}':{
+    get:{
+     summary:'Get an issue and its comments (requires issues:read)',
+     parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
+     responses:{'200':{description:'Issue detail and comments'},'404':{description:'Issue not found'}}
+    },
+    patch:{
+     summary:'Update issue status or assignees (requires issues:write)',
+     parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
+     requestBody:{required:true,content:{'application/json':{schema:{type:'object',properties:{status:{type:'string',enum:['open','in_progress','resolved']},assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true},assigneeId:{type:'string',nullable:true},assigneeEmail:{type:'string',format:'email',nullable:true}}}}}},
+     responses:{'200':{description:'Updated issue'},'404':{description:'Issue not found'}}
+    }
+   },
+   '/issues/{id}/comments':{
+    post:{
+     summary:'Add a comment to an issue (requires issues:write)',
+     parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
+     requestBody:{required:true,content:{'application/json':{schema:{type:'object',required:['body'],properties:{body:{type:'string',minLength:1,maxLength:5000},author:{type:'object',required:['email'],properties:{email:{type:'string',format:'email'},name:{type:'string',maxLength:80}}}}}}}},
+     responses:{'201':{description:'Comment created'},'404':{description:'Issue not found'}}
+    }
+   },
+   '/issues/{id}/screenshot':{
+    get:{
+     summary:'Download the PNG screenshot attached to an issue (requires issues:read)',
+     parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
+     responses:{'200':{description:'PNG image bytes',content:{'image/png':{}}},'404':{description:'No screenshot'}}
+    }
+   }
+  }
+ };
+}

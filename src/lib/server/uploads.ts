@@ -1,0 +1,47 @@
+import {Binary} from 'mongodb';
+import {error} from '@sveltejs/kit';
+import type {RequestEvent} from '@sveltejs/kit';
+import {getStore} from './db';
+import {allowedEmail,Problem,textInput,requireAdmin} from './policy';
+import {oid} from './store';
+export const MAX_UPLOAD=10*1024*1024;
+export function uploadType(bytes:Buffer){
+ if(bytes.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))return 'image/png';
+ if(bytes[0]===255&&bytes[1]===216&&bytes[2]===255)return 'image/jpeg';
+ if(['GIF87a','GIF89a'].includes(bytes.subarray(0,6).toString()))return 'image/gif';
+ if(bytes.subarray(0,4).toString()==='RIFF'&&bytes.subarray(8,12).toString()==='WEBP')return 'image/webp';
+ if(bytes.subarray(0,5).toString()==='%PDF-'&&bytes.subarray(-1024).includes(Buffer.from('%%EOF')))return 'application/pdf';
+ throw new Problem(400,'Choose a PNG, JPEG, GIF, WebP image or PDF.');
+}
+export async function workspaceUser(event:RequestEvent){
+ const store=await getStore(),user=await store.session(event.cookies.get('feedback_session')||'');
+ if(!user||user.guest||!allowedEmail(user.email,process.env.ALLOWED_EMAIL_DOMAINS||''))error(401,'Sign in to the application.');
+ return {store,user};
+}
+export async function saveUpload(event:RequestEvent){
+ const {store,user}=await workspaceUser(event);requireAdmin(user);
+ await store.rate(`upload:${user._id}`,30,60*60e3);
+ const projectId=textInput(event.url.searchParams.get('projectId'),'project',24);await store.project(projectId);
+ const name=textInput(event.url.searchParams.get('name'),'filename',200).replace(/[\r\n\x00-\x1f]/g,'');
+ if(Number(event.request.headers.get('content-length'))>MAX_UPLOAD)throw new Problem(413,'Files must be 10 MB or smaller');
+ const reader=event.request.body?.getReader();if(!reader)throw new Problem(400,'Choose a file');
+ let size=0;const chunks:Uint8Array[]=[];
+ while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>MAX_UPLOAD){reader.releaseLock();throw new Problem(413,'Files must be 10 MB or smaller');}chunks.push(value);}
+ const bytes=Buffer.concat(chunks),type=uploadType(bytes);
+ const file={projectId,name,type,size,createdBy:String(user._id),createdAt:new Date(),bytes:new Binary(bytes)};
+ const result=await store.db.collection('uploads').insertOne(file);
+ return {id:String(result.insertedId),name,type,size,page:new URL('/files/'+result.insertedId,process.env.APP_ORIGIN||'http://localhost:5173').href};
+}
+export async function readUpload(event:RequestEvent,withBytes=false){
+ const store=await getStore(),id=event.params.id||'';
+ if(!/^[a-f0-9]{24}$/.test(id))error(404,'File not found');
+ const file=await store.db.collection('uploads').findOne({_id:oid(id)},{projection:withBytes?{}:{bytes:0}});
+ if(!file)error(404,'File not found');
+ const token=event.url.searchParams.get('review');
+ if(token){
+  const invite=/^[A-Za-z0-9_-]{43}$/.test(token)?await store.invitation(token):null;
+  const page=new URL('/files/'+id,process.env.APP_ORIGIN||'http://localhost:5173').href;
+  if(!invite||invite.kind!=='review'||invite.projectId!==file.projectId||!invite.reviewPages?.includes(page))error(410,'This file review has expired or is not available.');
+ }else await workspaceUser(event);
+ return {store,file,token};
+}

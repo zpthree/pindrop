@@ -1,0 +1,27 @@
+Object.assign(process.env,{APP_ENV:'development',NODE_ENV:'development',MAILPIT_API_URL:'',DEV_FILE_MAIL:'true',PRIVATE_DEV_SETUP:'true',AUTH_CODE_SECRET:'synthetic-store-fixture-pepper-32-bytes'});
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoClient } from 'mongodb';
+import { Store } from '../src/lib/server/store.js';
+test('real Mongo: atomic magic links, expiry, hashed sessions and explicit admin', async () => {
+ const mongo = await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}});
+ const client = await new MongoClient(mongo.getUri()).connect();
+ try {
+ const db = client.db('acceptance'); const store = new Store(db); await store.init();
+ const token = await store.issueLogin('admin@example.test');
+ const results = await Promise.all([store.consumeLogin(token,'admin@example.test'),store.consumeLogin(token,'admin@example.test')]);
+ assert.equal(results.filter(Boolean).length,1);
+ const auth = results.find(Boolean)!;
+ assert.equal(auth.user.role,'admin');
+ assert.equal((await store.session(auth.token))?.email,'admin@example.test');
+ assert.equal(await db.collection('sessions').countDocuments({hash:auth.token}),0);
+ const another = new Store(db); assert.equal((await another.session(auth.token))?.role,'admin');
+ const expired = await store.issueLogin('other@example.test');
+ await db.collection('links').updateMany({},{$set:{expiresAt:new Date(0)}});
+ assert.equal(await store.consumeLogin(expired,'admin@example.test'),null);
+ const member = await store.consumeLogin(await store.issueLogin('member@example.test'),'admin@example.test');
+ assert.equal(member?.user.role,'member');
+ await store.logout(auth.token); assert.equal(await store.session(auth.token),null);
+ } finally { await client.close(); await mongo.stop(); }
+});

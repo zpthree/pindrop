@@ -1,0 +1,14 @@
+node_modules/
+.svelte-kit/
+build/
+extension/dist/
+static/field-notes-extension.zip
+.data/
+.private-mail/
+.aws/
+.agents/
+.codex/
+.env
+.env.*
+!.env.example
+*.log

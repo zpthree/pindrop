@@ -1,0 +1,146 @@
+.settings-main .settings-section {
+ scroll-margin-top: 88px;
+}
+
+.settings-main .section-head {
+ display: flex;
+ align-items: flex-start;
+ justify-content: space-between;
+ gap: 16px;
+ flex-wrap: wrap;
+}
+
+.settings-main .settings-section h1 {
+ margin: 0 0 6px;
+ font-size: 22px;
+ font-weight: 600;
+ letter-spacing: -0.4px;
+ color: var(--fn-ink);
+}
+
+.settings-main .settings-section h2 {
+ margin: 0 0 6px;
+ font-size: 16px;
+ font-weight: 600;
+ letter-spacing: -0.2px;
+ color: var(--fn-ink);
+}
+
+.settings-main .settings-section h3 {
+ margin: 0 0 6px;
+ font-size: 15px;
+ font-weight: 600;
+ color: var(--fn-ink);
+}
+
+.settings-main .section-lead {
+ margin: 0 0 24px;
+ font-size: 14px;
+ color: var(--fn-muted);
+}
+
+.settings-main .sub-lead {
+ margin: 0 0 18px;
+ font-size: 14px;
+ color: var(--fn-muted);
+}
+
+.settings-main .settings-form-wide {
+ max-width: 600px;
+}
+
+.settings-main .settings-form {
+ max-width: 520px;
+}
+
+.settings-main .settings-form label {
+ margin: 0 0 18px;
+ gap: 6px;
+ font-size: 13px;
+ font-weight: 500;
+ color: var(--fn-body);
+}
+
+.settings-main .settings-form textarea {
+ min-height: 68px;
+}
+
+.settings-main .field-hint {
+ margin: -10px 0 20px;
+ line-height: 1.5;
+}
+
+.settings-main .form-actions {
+ display: flex;
+ align-items: center;
+ gap: 12px;
+ flex-wrap: wrap;
+ margin-top: 20px;
+}
+
+.settings-main .inline-status {
+ font-size: 13px;
+ font-weight: 500;
+ color: var(--fn-success-ink);
+}
+
+.settings-main .subsection {
+ margin-top: 32px;
+ padding-top: 28px;
+ border-top: 1px solid var(--fn-border);
+}
+
+.settings-main .subsection.first {
+ margin-top: 0;
+ padding-top: 0;
+ border-top: 0;
+}
+
+.settings-main .settings-list {
+ border-top: 1px solid var(--fn-border);
+ margin-top: 12px;
+}
+
+.settings-main .settings-list-row {
+ display: flex;
+ align-items: center;
+ justify-content: space-between;
+ gap: 16px;
+ padding: 16px 0;
+ border-bottom: 1px solid var(--fn-border);
+}
+
+.settings-main .settings-list-meta {
+ min-width: 0;
+ overflow-wrap: anywhere;
+}
+
+.settings-main .settings-list-meta p {
+ margin: 3px 0;
+}
+
+.settings-main .settings-list-row > button {
+ flex-shrink: 0;
+}
+
+.settings-main .result-box {
+ max-width: 520px;
+ margin-top: 24px;
+ padding-top: 20px;
+ border-top: 1px solid var(--fn-border);
+}
+
+.settings-main .result-box label {
+ margin: 0 0 14px;
+ gap: 6px;
+ font-size: 13px;
+ font-weight: 500;
+ color: var(--fn-body);
+}
+
+.settings-main .result-actions {
+ display: flex;
+ gap: 10px;
+ flex-wrap: wrap;
+ margin: 10px 0 12px;
+}

@@ -1,0 +1,55 @@
+/* The app navigation and injected extension sidebar share explicit theme colors. */
+.dashboard aside,.dashboard .app-topbar,:host,:host([data-theme]) {
+ --fn-scheme:light;
+ --fn-canvas:#f6f6f7;
+ --fn-surface:#ffffff;
+ --fn-soft:#f0f0f2;
+ --fn-border:#dedee2;
+ --fn-ink:#242428;
+ --fn-body:#505057;
+ --fn-muted:#696971;
+ --fn-scroll:#bdbdc5;
+ color-scheme:light;
+}
+@media(prefers-color-scheme:dark) {
+ :root:not([data-theme="light"]):not([data-theme="dark"]) .dashboard aside,
+ :root:not([data-theme="light"]):not([data-theme="dark"]) .dashboard .app-topbar,
+ :host(:not([data-theme="light"]):not([data-theme="dark"])) {
+ --fn-scheme:dark;
+ --fn-canvas:#18191b;
+ --fn-surface:#222326;
+ --fn-soft:#303135;
+ --fn-border:#414247;
+ --fn-ink:#f3f3f5;
+ --fn-body:#d0d0d5;
+ --fn-muted:#aaaab3;
+ --fn-scroll:#5e5e68;
+ color-scheme:dark;
+ }
+}
+:root[data-theme="dark"] .dashboard aside,:root[data-theme="dark"] .dashboard .app-topbar,:host([data-theme="dark"]) {
+ --fn-scheme:dark;
+ --fn-canvas:#18191b;
+ --fn-surface:#222326;
+ --fn-soft:#303135;
+ --fn-border:#414247;
+ --fn-ink:#f3f3f5;
+ --fn-body:#d0d0d5;
+ --fn-muted:#aaaab3;
+ --fn-scroll:#5e5e68;
+ color-scheme:dark;
+}
+:root[data-theme="light"] .dashboard aside,:root[data-theme="light"] .dashboard .app-topbar,:host([data-theme="light"]) {
+ --fn-scheme:light;
+ --fn-canvas:#f6f6f7;
+ --fn-surface:#ffffff;
+ --fn-soft:#f0f0f2;
+ --fn-border:#dedee2;
+ --fn-ink:#242428;
+ --fn-body:#505057;
+ --fn-muted:#696971;
+ --fn-scroll:#bdbdc5;
+ color-scheme:light;
+}
+.dashboard aside,.dashboard .app-topbar {background:var(--fn-surface);color:var(--fn-ink);border-color:var(--fn-border)}
+.dashboard aside nav a:hover,.dashboard aside nav a.active,.dashboard .app-topbar nav a:hover,.dashboard .app-topbar nav a.active {background:var(--fn-soft)}

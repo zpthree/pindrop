@@ -1,0 +1,34 @@
+{
+  "name": "internal-feedback",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev --host 0.0.0.0",
+    "preview:setup": "node scripts/preview.mjs",
+    "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "build": "npm run build:extension && vite build",
+    "build:extension": "vite build --config extension/vite.config.ts && vite build --config extension/vite.content.config.ts && node scripts/package-extension.mjs",
+    "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
+    "test:http": "node scripts/acceptance.mjs"
+  },
+  "dependencies": {
+    "@sveltejs/adapter-node": "^5.2.0",
+    "@sveltejs/kit": "^2.37.0",
+    "mongodb": "^6.19.0",
+    "nodemailer": "^7.0.0",
+    "pdfjs-dist": "^5.6.205",
+    "svelte": "^5.38.0"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^6.1.0",
+    "@types/chrome": "^0.1.0",
+    "@types/node": "^22.0.0",
+    "@types/nodemailer": "^6.4.0",
+    "mongodb-memory-server": "^10.2.0",
+    "svelte-check": "^4.3.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "vite": "^7.1.0"
+  }
+}

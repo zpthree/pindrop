@@ -1,0 +1,141 @@
+<script lang="ts">
+ import {onMount} from 'svelte';
+ import type {PagePin} from '../../../../extension/src/pin-anchor';
+ export let data;
+ let ready=false,canPin=false,canCapture=false;
+ onMount(()=>{
+  ready=true;canPin=data.embedded&&window.parent!==window;
+  canCapture=canPin&&data.captureSupported;
+  try{
+   const contact=JSON.parse(localStorage.getItem(contactKey())||'null');
+   if(typeof contact?.email==='string')email=contact.email;
+   if(typeof contact?.name==='string')name=contact.name;
+  }catch{/* Feedback works even when browser storage is unavailable. */}
+  return ()=>window.clearTimeout(captureTimer);
+ });
+ type Capture={screenshot:string;screenshotPin:{x:number;y:number};viewport:{width:number;height:number}};
+ let attachment:Capture|undefined;
+ let pin:PagePin|null=null;
+ let picking=false,capturing=false,captureId=0,captureTimer:number|undefined;
+ let email='',name='',title='',description='',busy=false,message='',sent=false,sentWithScreenshot=false;
+ function contactKey(){return 'fieldnotes-visitor:'+data.projectId+':'+data.parentOrigin;}
+ function rememberContact(email:string,name:string){
+  try{
+   if(email||name)localStorage.setItem(contactKey(),JSON.stringify({email,name}));
+   else localStorage.removeItem(contactKey());
+  }catch{/* Browser storage may be disabled in an embedded form. */}
+ }
+ function close(){
+  if(busy)return;
+  cancelCapture();
+  window.parent.postMessage({type:'fieldnotes-close'},data.parentOrigin);
+ }
+ function startPin(){
+  picking=true;
+  window.parent.postMessage({type:'fieldnotes-start-pin'},data.parentOrigin);
+ }
+ function clearPin(){
+  pin=null;
+  attachment=undefined;
+  if(canPin)window.parent.postMessage({type:'fieldnotes-clear-pin'},data.parentOrigin);
+ }
+ function receiveWidgetMessage(event:MessageEvent){
+  if(event.source!==window.parent||event.origin!==data.parentOrigin)return;
+  if(picking&&event.data?.type==='fieldnotes-pin-result'){
+   if(event.data.pin){
+    pin=event.data.pin;
+    attachment=undefined;
+   }
+   picking=false;
+  }
+  if(!capturing||event.data?.id!==captureId)return;
+  if(event.data.type==='fieldnotes-capture-started'){
+   waitForCapture(60000,'Capture timed out. Try again or send feedback without a screenshot.');
+  }
+  if(event.data.type==='fieldnotes-capture-result'){
+   window.clearTimeout(captureTimer);capturing=false;
+   if(event.data.image?.screenshot){
+    attachment=event.data.image;
+    void submit(attachment);
+   }
+   else message=event.data.error||'Could not capture a screenshot.';
+  }
+ }
+ function cancelCapture(){
+  if(!capturing)return;
+  window.clearTimeout(captureTimer);capturing=false;
+  window.parent.postMessage({type:'fieldnotes-cancel-capture',id:captureId},data.parentOrigin);
+ }
+ function waitForCapture(ms:number,error:string){
+  window.clearTimeout(captureTimer);
+  captureTimer=window.setTimeout(()=>{cancelCapture();message=error;},ms);
+ }
+ function requestCapture(event:SubmitEvent){
+  event.preventDefault();
+  if(busy||picking)return;
+  rememberContact(email,name);
+  if(event.submitter?.getAttribute('value')==='without-screenshot'){
+   cancelCapture();
+   void submit();
+  }else if(attachment||!pin||!canCapture){
+   void submit(attachment);
+  }else if(!capturing){
+   capturing=true;message='';captureId++;
+   waitForCapture(3000,'The page widget did not respond. You can send without a screenshot or refresh the website to retry.');
+   window.parent.postMessage({type:'fieldnotes-capture',id:captureId},data.parentOrigin);
+  }
+ }
+ async function submit(image?:Capture){
+  busy=true;message='';
+  try{
+   const response=await fetch('/api/visitor-feedback/'+data.projectId,{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({page:data.page,email,name,title,description,pin,...image})});
+   if(!response.ok){
+    const result=await response.json().catch(()=>null);
+    throw new Error(result?.error||(response.status===413?'The server rejected the screenshot size. Remove the screenshot, then try capturing with a smaller browser window.':'Could not send feedback. Try again.'));
+   }
+   sentWithScreenshot=!!image;sent=true;title='';description='';attachment=undefined;clearPin();
+  }catch(error){message=(error as Error).message;}finally{busy=false;}
+ }
+</script>
+<svelte:head><title>Feedback · {data.projectName}</title><meta name="robots" content="noindex,nofollow"/><meta name="referrer" content="no-referrer"/></svelte:head>
+<svelte:window onkeydown={(event)=>{if(event.key==='Escape')close();}} onmessage={receiveWidgetMessage}/>
+<main class:visitor-sidebar={data.embedded}>
+ <button class="close" aria-label="Close feedback" onclick={close}><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg></button>
+ <p class="brand">{#if data.branding?.logoUrl}<img class="brand-logo" src={data.branding.logoUrl} alt=""/>{/if}<span>{data.projectName}</span></p>
+ {#if sent}
+  <h1>Thanks for your feedback!</h1><p role="status">{sentWithScreenshot?'Your feedback and screenshot have been sent to the team.':'Your feedback has been sent to the team.'}</p>
+  <button onclick={()=>sent=false}>Leave more feedback</button>
+ {:else}
+  <h1>What could be better?</h1><p>No account needed. Share an idea or tell us what went wrong.</p>
+  <form onsubmit={requestCapture}>
+   {#if canPin}
+    <div class="pin-controls">
+     <button type="button" onclick={startPin} disabled={busy||picking||capturing}>{pin?'Move pin':'Pin feedback'}</button>
+     {#if pin}<button type="button" onclick={clearPin} disabled={busy||picking||capturing}>Remove pin</button>{/if}
+     <span role="status">{pin?'Pin selected.':''}</span>
+    </div>
+   {/if}
+   <label>Summary<input bind:value={title} required maxlength="200" placeholder="What would you like us to know?"/></label>
+   <label>Details <span>(optional)</span><textarea bind:value={description} maxlength="10000" rows="4" placeholder="A little context helps."></textarea></label>
+   <label>Email<input type="email" bind:value={email} required maxlength="254" autocomplete="email" oninput={(event)=>rememberContact(event.currentTarget.value,name)}/></label>
+   <label>Your name <span>(optional)</span><input bind:value={name} maxlength="80" autocomplete="name" oninput={(event)=>rememberContact(email,event.currentTarget.value)}/></label>
+   {#if attachment}
+    <div class="pin-controls"><span role="status">Screenshot attached</span><button type="button" onclick={()=>attachment=undefined} disabled={busy}>Remove screenshot</button></div>
+   {/if}
+   <small>Feedback for {new URL(data.page).pathname}</small>
+   {#if message}<p class="error" role="alert">{message}</p>{/if}
+   <button type="submit" disabled={busy||picking||capturing||!ready}>{capturing?'Waiting for tab capture…':busy?'Sending…':attachment?'Send with screenshot':pin&&canCapture?'Capture & submit':'Send feedback'}</button>
+   {#if pin&&canCapture&&!attachment}<small class="capture-help">Choose this tab when Chrome asks what to share.</small><button class="without-screenshot" type="submit" value="without-screenshot" disabled={busy||picking}>Send without screenshot</button>{/if}
+  </form>
+ {/if}
+</main>
+<style>
+ :global(html:has(.visitor-sidebar)){background:#fff}
+ .visitor-sidebar{min-height:100dvh;background:#fff}
+ .pin-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:16px}
+ .pin-controls button{background:var(--fn-soft);color:var(--fn-accent-ink)}
+ .capture-help{margin-top:8px}
+ form>button.without-screenshot{margin-top:8px;background:var(--fn-soft);color:var(--fn-accent-ink)}
+
+ :global(*){box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--fn-scroll) transparent}:global(body){margin:0;background:var(--fn-surface);color:var(--fn-ink);font:14px/1.5 system-ui}main{position:relative;padding:24px}.brand{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--fn-accent-ink);font-weight:700;padding-right:28px}.brand-logo{display:block;max-height:20px;max-width:96px;object-fit:contain;flex-shrink:0}h1{font-size:23px;line-height:1.25;margin:16px 0 8px}p{color:var(--fn-muted)}label{display:block;margin:16px 0;font-weight:600;font-size:13px}label span{font-weight:400;color:var(--fn-muted)}input,textarea{display:block;width:100%;margin-top:6px;padding:10px;border:1px solid var(--fn-border);border-radius:7px;font:inherit}textarea{resize:vertical}button{border:0;border-radius:7px;background:var(--fn-accent);color:var(--fn-accent-contrast,white);padding:11px 16px;cursor:pointer;font:600 14px system-ui}button:disabled{opacity:.5}form>button{width:100%;margin-top:16px}.close{position:absolute;top:16px;right:16px;background:transparent;color:var(--fn-body);padding:4px;display:grid;place-items:center}.close svg{width:22px;height:22px}input:focus,textarea:focus,button:focus-visible{outline:2px solid var(--fn-focus);outline-offset:2px}small{display:block;overflow-wrap:anywhere;color:var(--fn-muted);font-size:12px}.error{color:var(--fn-error-ink);background:var(--fn-error-bg);padding:10px;border-radius:6px}
+</style>

@@ -1,0 +1,13 @@
+import {loadApi} from '$lib/app/api';
+import type {LayoutLoad} from './$types';
+export const load:LayoutLoad=async({fetch,url,depends,setHeaders})=>{
+ setHeaders({'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});
+ depends('app:session','app:workspace','app:notifications');
+ const {user}=await loadApi(fetch,'me',url);
+ const [projects,users,notificationsMeta]=await Promise.all([
+  loadApi(fetch,'projects',url),
+  loadApi(fetch,'users',url),
+  loadApi(fetch,'notifications/unread-count',url)
+ ]);
+ return {user,projects,users,unreadNotifications:notificationsMeta.unreadCount as number};
+};

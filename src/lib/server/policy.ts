@@ -1,0 +1,122 @@
+import {fileLocationAllowsPage} from '../file-locations.js';
+export function allowedEmail(email: string, domains: string) {
+ let value:string;try{value=normalizeEmail(email);}catch{return false;}
+ return domains.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean).includes(value.split('@')[1]);
+}
+export function extensionWorkspaceEmail(email:string){
+ const exact=(process.env.EXTENSION_WORKSPACE_EMAILS||'').split(',').map(value=>value.trim().toLowerCase()).filter(Boolean);
+ return allowedEmail(email,process.env.ALLOWED_EMAIL_DOMAINS||'')||exact.includes(email.trim().toLowerCase());
+}
+export function tokenIsLive(token: {expiresAt:Date}, now = Date.now()) { return token.expiresAt.getTime() > now; }
+export class Problem extends Error { constructor(public status:number,message:string,public code?:string){super(message);} }
+export function textInput(value:unknown,name:string,max=500, min=1):string {
+ if(typeof value!=='string'||value.trim().length<min||value.length>max) throw new Problem(400,`Invalid ${name}`); return value.trim();
+}
+export function canonicalPage(value:unknown):string {
+ const raw=textInput(value,'page URL',2048); let url:URL; try{url=new URL(raw);}catch{throw new Problem(400,'Invalid page URL');}
+ if(!['http:','https:','file:'].includes(url.protocol)||url.username||url.password||url.hostname.includes('*'))throw new Problem(400,'Only HTTP(S) or file URLs allowed');
+ url.hash=''; return url.href;
+}
+export function projectPageAllowed(page:string,origins:string[]):boolean {
+ const url=new URL(page);
+ if(url.protocol!=='file:')return origins.includes(url.origin);
+ const files=origins.filter(origin=>origin.startsWith('file:'));
+ return files.some(location=>fileLocationAllowsPage(page,location));
+}
+export function projectLocation(value:unknown):string {
+ const page=canonicalPage(value);
+ if(page.startsWith('file:')){
+  const url=new URL(page);
+  if(url.search||new URL(String(value)).hash)throw new Problem(400,'File locations must not contain query or fragment');
+  return page;
+ }
+ return strictOrigin(value);
+}
+export function strictOrigin(value:unknown):string {
+ const raw=textInput(value,'origin',2048); const url=new URL(canonicalPage(raw));
+ if(!['http:','https:'].includes(url.protocol))throw new Problem(400,'Origins must use HTTP(S)');
+ if(url.pathname!=='/'||url.search||new URL(raw).hash)throw new Problem(400,'Origin must not contain path, query or fragment'); return url.origin;
+}
+export function pinInput(value:any) {
+ if(value==null)return null;
+ const selector=textInput(value.selector,'selector',1000);
+ if(typeof value.x!=='number'||typeof value.y!=='number'||!Number.isFinite(value.x)||!Number.isFinite(value.y)||value.x<0||value.x>1||value.y<0||value.y>1)throw new Problem(400,'Invalid pin offsets');
+ return {selector,x:value.x,y:value.y,...(value.signature!==undefined?{signature:textInput(value.signature,'anchor signature',150)}:{})};
+}
+export function pdfPinInput(value:any){
+ const point=screenshotPinInput(value);
+ if(!Number.isSafeInteger(value.pageNumber)||value.pageNumber<1||value.pageNumber>100000)throw new Problem(400,'Invalid PDF page number');
+ if(typeof value.documentId!=='string'||! /^[a-f0-9]{64}$/.test(value.documentId))throw new Problem(400,'Invalid PDF document identity');
+ return {...point,pageNumber:value.pageNumber,documentId:value.documentId};
+}
+export function screenshotPinInput(value:any){
+ if(!value||typeof value.x!=='number'||typeof value.y!=='number'||!Number.isFinite(value.x)||!Number.isFinite(value.y)||value.x<0||value.x>1||value.y<0||value.y>1)throw new Problem(400,'Invalid screenshot pin position');
+ return {x:value.x,y:value.y};
+}
+export function requireAdmin(user:{role:string}) {if(user.role!=='admin')throw new Problem(403,'Admin role required');}
+export const statuses=['open','in_progress','resolved'];
+export const apiKeyScopes=['issues:read','issues:write'] as const;
+export type ApiKeyScope=(typeof apiKeyScopes)[number];
+export function apiKeyScopesInput(value:unknown):ApiKeyScope[]{
+ if(value===undefined)return ['issues:write','issues:read'];
+ if(!Array.isArray(value)||value.length<1||value.length>apiKeyScopes.length)throw new Problem(400,'Choose at least one API key permission');
+ const normalized=[...new Set(value)];
+ if(normalized.some(scope=>typeof scope!=='string'||!apiKeyScopes.includes(scope as ApiKeyScope)))throw new Problem(400,'Invalid API key permission');
+ return normalized as ApiKeyScope[];
+}
+export function apiKeyExpiry(days:unknown,now=Date.now()):Date|null{
+ if(days===undefined||days===null||days===''||days===0)return null;
+ const numeric=typeof days==='string'&&/^\d+$/.test(days)?Number(days):days;
+ if(typeof numeric!=='number'||!Number.isSafeInteger(numeric)||numeric<1||numeric>3650)throw new Problem(400,'Expiration must be empty (never) or between 1 and 3650 days');
+ return new Date(now+numeric*86400e3);
+}
+export function optionalExternalUrl(value:unknown):string|undefined{
+ if(value===undefined||value===null||value==='')return undefined;
+ const raw=textInput(value,'external URL',2048);let url:URL;
+ try{url=new URL(raw);}catch{throw new Problem(400,'Invalid external URL');}
+ if(!['http:','https:'].includes(url.protocol)||url.username||url.password||url.hostname.includes('*'))throw new Problem(400,'External URL must use HTTP(S)');
+ return url.href;
+}
+export function metadataInput(value:unknown):Record<string,string|number|boolean>|undefined{
+ if(value===undefined||value===null)return undefined;
+ if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Metadata must be a JSON object');
+ const entries=Object.entries(value as Record<string,unknown>);
+ if(entries.length>20)throw new Problem(400,'Metadata supports up to 20 fields');
+ const result:Record<string,string|number|boolean>={};
+ for(const [rawKey,rawVal] of entries){
+  const key=rawKey.trim();
+  if(!/^[A-Za-z0-9_.:-]{1,64}$/.test(key))throw new Problem(400,`Invalid metadata key "${rawKey}"`);
+  if(rawVal===undefined||rawVal===null)continue;
+  if(typeof rawVal==='string'){if(rawVal.length>500)throw new Problem(400,`Metadata value for "${key}" is too long (500 chars max)`);result[key]=rawVal.trim();}
+  else if(typeof rawVal==='number'){if(!Number.isFinite(rawVal))throw new Problem(400,`Metadata value for "${key}" must be a finite number`);result[key]=rawVal;}
+  else if(typeof rawVal==='boolean'){result[key]=rawVal;}
+  else throw new Problem(400,`Metadata value for "${key}" must be a string, number, or boolean`);
+ }
+ return Object.keys(result).length?result:undefined;
+}
+export function reportFilter(params:URLSearchParams) {
+ const result:Record<string,unknown>={};
+ for(const key of ['projectId','environment','source','externalId'])if(params.get(key))result[key]=textInput(params.get(key),key,key==='externalId'?200:100);
+ const rawAssignees=[...params.getAll('assigneeId'),...params.getAll('assigneeIds').flatMap(v=>v.split(','))].map(v=>v.trim()).filter(Boolean);
+ if(rawAssignees.length){
+  const ids=[...new Set(rawAssignees.map(v=>textInput(v,'assigneeId',100)))];
+  if(ids.length>20)throw new Problem(400,'Filter by up to 20 assignees');
+  result.$or=ids.length===1?[{assigneeIds:ids[0]},{assigneeId:ids[0]}]:[{assigneeIds:{$in:ids}},{assigneeId:{$in:ids}}];
+ }
+ const status=params.get('status');
+ if(status&&status!=='all'){
+  if(status==='unresolved')result.status={$ne:'resolved'};
+  else{if(!statuses.includes(status))throw new Problem(400,'Invalid status');result.status=status;}
+ }
+ if(params.get('page'))result.page=canonicalPage(params.get('page'));
+ if(params.get('origin')){const origin=strictOrigin(params.get('origin'));result.$and=[{page:{$regex:'^'+origin.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'/'}}];}
+ if(params.get('q'))result.title={$regex:textInput(params.get('q'),'search',100).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),$options:'i'};
+ return result;
+}
+
+export function normalizeEmail(value:unknown) {
+ if(typeof value!=='string'||value.length>254)throw new Problem(400,'Invalid email');
+ const email=value.trim().toLowerCase();
+ if(!/^[^\s@<> ,;:]+@[^\s@<> ,;:]+\.[^\s@<> ,;:]+$/.test(email))throw new Problem(400,'Invalid email');
+ return email;
+}
