@@ -1,0 +1,25 @@
+import {getStore} from '$lib/server/db';
+import {visitorWidget} from '$lib/server/visitor-widget';
+import {Problem} from '$lib/server/policy';
+import {DEFAULT_BRANDING,deriveBrandPalette} from '$lib/branding';
+import type {RequestHandler} from './$types';
+
+export const GET:RequestHandler=async({params})=>{
+ const headers={'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
+ try{
+  const store=await getStore();
+  const [project,branding]=await Promise.all([store.visitorProject(params.id),store.getBranding()]);
+  const palette=deriveBrandPalette(branding.accentColor);
+  const borderColor=branding.accentColor===DEFAULT_BRANDING.accentColor?'#eddcdc':palette.light['--fn-border'];
+  return new Response(visitorWidget({
+   projectId:params.id,
+   portal:new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin,
+   origins:project.origins as string[],
+   accentColor:branding.accentColor,
+   accentContrast:palette.light['--fn-accent-contrast'],
+   borderColor
+  }),{headers});
+ }catch(error){
+  return new Response('/* Website feedback is unavailable. */',{status:error instanceof Problem?error.status:503,headers});
+ }
+};

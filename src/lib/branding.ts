@@ -1,0 +1,213 @@
+export type PublicBranding = {
+ appName: string;
+ workspaceLabel: string;
+ loginHeadline: string;
+ loginSubtitle: string;
+ accentColor: string;
+ logoIncludesName: boolean;
+ logoUrl: string | null;
+ faviconUrl: string | null;
+ updatedAt: string | null;
+};
+
+export const DEFAULT_BRANDING: PublicBranding = {
+ appName: 'Field Notes',
+ workspaceLabel: 'Internal workspace',
+ loginHeadline: 'Small observations.\nBetter experiences.',
+ loginSubtitle: 'Capture what needs attention. Keep the page, the people, and the conversation together.',
+ accentColor: '#fa383f',
+ logoIncludesName: false,
+ logoUrl: null,
+ faviconUrl: null,
+ updatedAt: null
+};
+
+export const BRAND_COLOR_PRESETS = [
+ { name: 'Coral (Default)', value: '#fa383f' },
+ { name: 'Blue', value: '#2563eb' },
+ { name: 'Indigo', value: '#4f46e5' },
+ { name: 'Violet', value: '#7c3aed' },
+ { name: 'Emerald', value: '#059669' },
+ { name: 'Teal', value: '#0d9488' },
+ { name: 'Amber', value: '#d97706' },
+ { name: 'Slate', value: '#18181b' }
+] as const;
+
+type RGB = { r: number; g: number; b: number };
+type HSL = { h: number; s: number; l: number };
+
+export function normalizeHexColor(value: unknown): string | null {
+ if (typeof value !== 'string') return null;
+ const trimmed = value.trim().toLowerCase();
+ if (/^#[0-9a-f]{6}$/.test(trimmed)) return trimmed;
+ if (/^#[0-9a-f]{3}$/.test(trimmed)) {
+  return '#' + trimmed[1] + trimmed[1] + trimmed[2] + trimmed[2] + trimmed[3] + trimmed[3];
+ }
+ return null;
+}
+
+function hexToRgb(hex: string): RGB {
+ const n = parseInt(hex.slice(1), 16);
+ return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255 };
+}
+
+function rgbToHex({ r, g, b }: RGB): string {
+ const clamp = (v: number) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0');
+ return '#' + clamp(r) + clamp(g) + clamp(b);
+}
+
+function rgbToHsl({ r, g, b }: RGB): HSL {
+ const rn = r / 255, gn = g / 255, bn = b / 255;
+ const max = Math.max(rn, gn, bn), min = Math.min(rn, gn, bn);
+ const l = (max + min) / 2;
+ if (max === min) return { h: 0, s: 0, l: l * 100 };
+ const d = max - min;
+ const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+ let h = 0;
+ if (max === rn) h = ((gn - bn) / d + (gn < bn ? 6 : 0)) / 6;
+ else if (max === gn) h = ((bn - rn) / d + 2) / 6;
+ else h = ((rn - gn) / d + 4) / 6;
+ return { h: h * 360, s: s * 100, l: l * 100 };
+}
+
+function hslToRgb({ h, s, l }: HSL): RGB {
+ const hn = ((h % 360) + 360) % 360 / 360;
+ const sn = Math.max(0, Math.min(100, s)) / 100;
+ const ln = Math.max(0, Math.min(100, l)) / 100;
+ if (sn === 0) {
+  const v = Math.round(ln * 255);
+  return { r: v, g: v, b: v };
+ }
+ const q = ln < 0.5 ? ln * (1 + sn) : ln + sn - ln * sn;
+ const p = 2 * ln - q;
+ const channel = (t: number) => {
+  let c = t;
+  if (c < 0) c += 1;
+  if (c > 1) c -= 1;
+  if (c < 1 / 6) return p + (q - p) * 6 * c;
+  if (c < 1 / 2) return q;
+  if (c < 2 / 3) return p + (q - p) * (2 / 3 - c) * 6;
+  return p;
+ };
+ return {
+  r: Math.round(channel(hn + 1 / 3) * 255),
+  g: Math.round(channel(hn) * 255),
+  b: Math.round(channel(hn - 1 / 3) * 255)
+ };
+}
+
+function hslHex(h: number, s: number, l: number): string {
+ return rgbToHex(hslToRgb({ h, s, l }));
+}
+
+function linearize(channel: number): number {
+ const v = channel / 255;
+ return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
+export function relativeLuminance(hex: string): number {
+ const { r, g, b } = hexToRgb(hex);
+ return 0.2126 * linearize(r) + 0.7152 * linearize(g) + 0.0722 * linearize(b);
+}
+
+export function contrastRatio(hexA: string, hexB: string): number {
+ const l1 = relativeLuminance(hexA);
+ const l2 = relativeLuminance(hexB);
+ return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+}
+
+export function accentContrastColor(accentHex: string): string {
+ const normalized = normalizeHexColor(accentHex) || DEFAULT_BRANDING.accentColor;
+ return relativeLuminance(normalized) > 0.42 ? '#141416' : '#ffffff';
+}
+
+function accessibleLightInk(hsl: HSL, bgHex: string): string {
+ const sat = hsl.s < 8 ? 0 : Math.min(hsl.s, 82);
+ for (let l = Math.min(Math.round(hsl.l), 46); l >= 12; l -= 2) {
+  const candidate = hslHex(hsl.h, sat, l);
+  if (contrastRatio(candidate, bgHex) >= 4.5) return candidate;
+ }
+ return hslHex(hsl.h, sat, 12);
+}
+
+function accessibleDarkInk(hsl: HSL, bgHex: string): string {
+ const sat = hsl.s < 8 ? 0 : Math.min(hsl.s, 92);
+ for (let l = Math.max(Math.round(hsl.l), 66); l <= 92; l += 2) {
+  const candidate = hslHex(hsl.h, sat, l);
+  if (contrastRatio(candidate, bgHex) >= 4.5) return candidate;
+ }
+ return hslHex(hsl.h, sat, 92);
+}
+
+export type BrandPalette = {
+ light: Record<string, string>;
+ dark: Record<string, string>;
+};
+
+export function deriveBrandPalette(accentHex: string): BrandPalette {
+ const accent = normalizeHexColor(accentHex) || DEFAULT_BRANDING.accentColor;
+ const hsl = rgbToHsl(hexToRgb(accent));
+ const factor = hsl.s < 8 ? 0 : Math.min(hsl.s, 75) / 75;
+ const contrast = accentContrastColor(accent);
+
+ const lightSurface = '#ffffff';
+ const lightAccentInk = accessibleLightInk(hsl, lightSurface);
+ const lightFocus = contrastRatio(accent, lightSurface) >= 3 ? accent : lightAccentInk;
+
+ const darkSurface = hslHex(hsl.h, 16 * factor, 13);
+ const darkAccentInk = accessibleDarkInk(hsl, darkSurface);
+ const darkFocus = contrastRatio(accent, darkSurface) >= 3 ? accent : darkAccentInk;
+
+ return {
+  light: {
+   '--fn-sidebar': hslHex(hsl.h, 65 * factor, 24),
+   '--fn-sidebar-border': hslHex(hsl.h, 60 * factor, 32),
+   '--fn-canvas': hslHex(hsl.h, 18 * factor, 98.5),
+   '--fn-surface': lightSurface,
+   '--fn-soft': hslHex(hsl.h, 72 * factor, 95),
+   '--fn-border': hslHex(hsl.h, 24 * factor, 89),
+   '--fn-ink': hslHex(hsl.h, 14 * factor, 15),
+   '--fn-body': hslHex(hsl.h, 10 * factor, 36),
+   '--fn-muted': hslHex(hsl.h, 8 * factor, 44),
+   '--fn-scroll': hslHex(hsl.h, 20 * factor, 78),
+   '--fn-accent': accent,
+   '--fn-accent-ink': lightAccentInk,
+   '--fn-accent-contrast': contrast,
+   '--fn-focus': lightFocus
+  },
+  dark: {
+   '--fn-sidebar': hslHex(hsl.h, 60 * factor, 14),
+   '--fn-sidebar-border': hslHex(hsl.h, 50 * factor, 22),
+   '--fn-canvas': hslHex(hsl.h, 16 * factor, 9),
+   '--fn-surface': darkSurface,
+   '--fn-soft': hslHex(hsl.h, 30 * factor, 19),
+   '--fn-border': hslHex(hsl.h, 20 * factor, 28),
+   '--fn-ink': hslHex(hsl.h, 22 * factor, 95),
+   '--fn-body': hslHex(hsl.h, 18 * factor, 82),
+   '--fn-muted': hslHex(hsl.h, 14 * factor, 70),
+   '--fn-scroll': hslHex(hsl.h, 18 * factor, 40),
+   '--fn-accent': accent,
+   '--fn-accent-ink': darkAccentInk,
+   '--fn-accent-contrast': contrast,
+   '--fn-focus': darkFocus
+  }
+ };
+}
+
+function serializeVars(vars: Record<string, string>): string {
+ return Object.entries(vars).map(([k, v]) => `${k}:${v}`).join(';');
+}
+
+export function brandingThemeCss(accentHex: string): string {
+ const accent = normalizeHexColor(accentHex);
+ if (!accent || accent === DEFAULT_BRANDING.accentColor) return '';
+ const { light, dark } = deriveBrandPalette(accent);
+ const lightRule = serializeVars(light);
+ const darkRule = serializeVars(dark);
+ return (
+  `:root:root{${lightRule}}` +
+  `@media(prefers-color-scheme:dark){:root:root:not([data-theme="light"]){${darkRule}}}` +
+  `:root:root[data-theme="dark"]{${darkRule}}` +
+  `:root:root[data-theme="light"],:root:root:has(.visitor-sidebar){${lightRule}}`
+ );
+}

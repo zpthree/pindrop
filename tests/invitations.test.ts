@@ -1,0 +1,42 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {MongoMemoryServer} from 'mongodb-memory-server';
+import {MongoClient} from 'mongodb';
+import {Store,hash} from '../src/lib/server/store.js';
+Object.assign(process.env,{AUTH_CODE_SECRET:'synthetic-invitation-test-secret-32-bytes',ALLOWED_EMAIL_DOMAINS:'internal.test'});
+test('invitations: approved identities, single use, expiry, revocation, member role and project mentions',async()=>{
+ const mongo=await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}}),client=await new MongoClient(mongo.getUri()).connect();
+ try{
+  const store=new Store(client.db('invites'));await store.init();
+  const admin=(await store.consumeLogin(await store.issueLogin('admin@internal.test'),'admin@internal.test'))!.user;
+  const project=await store.createProject(admin,{name:'Website',origins:['https://example.test']});
+  const invite=await store.createInvitation(admin,{projectId:String(project._id),rules:['guest@external.test','team.test']});
+  assert.ok(Math.abs(invite.expiresAt.getTime()-Date.now()-86400000)<5000);
+  const stored=await store.db.collection('invitations').findOne({hash:hash(invite.token)});assert.ok(stored);assert.ok(!JSON.stringify(stored).includes(invite.token));
+  for(const email of ['unknown@external.test','guest@sub.team.test','guest@team.test.evil.test'])assert.equal(await store.requestExtensionCode(invite.token,email),null);
+  const first=(await store.requestExtensionCode(invite.token,'guest@external.test'))!;
+  assert.equal(await store.exchangeExtensionCode('other@external.test',first.code),null);
+  const results=await Promise.all([store.exchangeExtensionCode('guest@external.test',first.code),store.exchangeExtensionCode('GUEST@external.test',first.code)]);
+  assert.equal(results.filter(Boolean).length,1);const device=results.find(Boolean)!;
+  assert.equal(device.expiresAt.getTime(),invite.expiresAt.getTime());assert.ok(await store.device(device.token));
+  const guest=(await store.db.collection<any>('users').findOne({email:'guest@external.test'}))!;assert.equal(guest.role,'member');
+  await assert.rejects(()=>store.createInvitation(guest,{projectId:String(project._id),rules:['team.test']}));
+  assert.equal(await store.session(device.token),null);
+  const report=await store.createReport(guest,{projectId:String(project._id),title:'Feedback',page:'https://example.test',environment:'production'});
+  await store.db.collection('users').insertOne({email:'outsider@elsewhere.test',role:'member'});
+  const comment=await store.addComment(admin,String(report._id),'Please check @guest@external.test, and @admin@internal.test. @outsider@elsewhere.test');
+  assert.deepEqual(comment.mentions.map(p=>p.email).sort(),['admin@internal.test','guest@external.test']);
+  const fresh=(await store.requestExtensionCode(invite.token,'guest@team.test'))!;
+  const wrong=fresh.code==='00000000'?'00000001':'00000000';
+  for(let i=0;i<5;i++)assert.equal(await store.exchangeExtensionCode('guest@team.test',wrong),null);
+  assert.equal(await store.exchangeExtensionCode('guest@team.test',fresh.code),null);
+  const retry=(await store.requestExtensionCode(invite.token,'guest@team.test'))!;
+  await store.revokeInvitation(admin,invite.id);
+  assert.equal(await store.device(device.token),null);assert.equal(await store.invitation(invite.token),null);assert.equal(await store.exchangeExtensionCode('guest@team.test',retry.code),null);
+  assert.ok(!(await store.mentionableUsers(String(project._id))).some(p=>p.email===guest.email));
+  const expired=await store.createInvitation(admin,{projectId:String(project._id),rules:['team.test'],hours:1});
+  const challenge=(await store.requestExtensionCode(expired.token,'new@team.test'))!;
+  await store.db.collection('invitations').updateOne({hash:hash(expired.token)},{$set:{expiresAt:new Date(0)}});
+  assert.equal(await store.exchangeExtensionCode('new@team.test',challenge.code),null);
+ }finally{await client.close();await mongo.stop();}
+});

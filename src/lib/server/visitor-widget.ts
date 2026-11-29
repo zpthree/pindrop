@@ -1,0 +1,250 @@
+import {findPinAnchor,pinForPoint,selectorForPin,type PagePin} from '../../../extension/src/pin-anchor';
+import {feedbackPng} from '../feedback-image';
+import {readIssueLocation} from '../issue-location';
+
+type WidgetConfig={projectId:string;portal:string;origins:string[];accentColor?:string;accentContrast?:string;borderColor?:string};
+type CaptureDevices=MediaDevices&{setCaptureHandleConfig(config:{handle?:string;permittedOrigins?:string[]}):void};
+type CaptureTrack=MediaStreamTrack&{getCaptureHandle():{handle:string}|null};
+
+async function captureViewport(anchor:Element,pin:PagePin,host:HTMLElement,isCurrentPage:()=>boolean,encode:typeof feedbackPng){
+ const devices=navigator.mediaDevices as CaptureDevices|undefined;
+ if(window!==window.top||!devices?.getDisplayMedia||!devices.setCaptureHandleConfig)throw new Error('Tab capture is unavailable here. You can send feedback without a screenshot.');
+ const handle=crypto.randomUUID();
+ const video=document.createElement('video');
+ video.muted=true;video.playsInline=true;
+ let stream:MediaStream|undefined,timer:number|undefined;
+ devices.setCaptureHandleConfig({handle,permittedOrigins:[location.origin]});
+ try{
+  if(!isCurrentPage()||!anchor.isConnected)throw new Error('The pinned page changed. Place the pin again.');
+  anchor.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+  host.style.visibility='hidden';
+  const options={video:{displaySurface:'browser'},audio:false,preferCurrentTab:true,monitorTypeSurfaces:'exclude',surfaceSwitching:'exclude'};
+  stream=await devices.getDisplayMedia(options);
+  const track=stream.getVideoTracks()[0] as CaptureTrack|undefined;
+  if(track?.getCaptureHandle?.()?.handle!==handle)throw new Error('Choose this tab to capture the page.');
+  if(!isCurrentPage()||!anchor.isConnected)throw new Error('The pinned page changed. Place the pin again.');
+  video.srcObject=stream;
+  await Promise.race([
+   video.play(),
+   new Promise<never>((_,reject)=>{timer=window.setTimeout(()=>reject(new Error('Could not read the tab screenshot. Try again.')),5000);})
+  ]);
+  if(!isCurrentPage()||!anchor.isConnected||track.getCaptureHandle()?.handle!==handle)throw new Error('The pinned page changed. Place the pin again.');
+  const rect=anchor.getBoundingClientRect();
+  const viewport={width:innerWidth,height:innerHeight};
+  const screenshotPin={x:(rect.left+rect.width*pin.x)/viewport.width,y:(rect.top+rect.height*pin.y)/viewport.height};
+  if(screenshotPin.x<0||screenshotPin.x>1||screenshotPin.y<0||screenshotPin.y>1)throw new Error('Scroll the pin into view and try again.');
+  const screenshot=encode(video,video.videoWidth,video.videoHeight);
+  return {screenshot,screenshotPin,viewport};
+ }finally{
+  window.clearTimeout(timer);
+  stream?.getTracks().forEach(track=>track.stop());
+  video.srcObject=null;
+  host.style.visibility='';
+  devices.setCaptureHandleConfig({});
+ }
+}
+
+function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorForPin,makePin:typeof pinForPoint,findAnchor:typeof findPinAnchor,capture:typeof captureViewport,encode:typeof feedbackPng,readLocation:typeof readIssueLocation){
+ const script=document.currentScript;
+ if(document.getElementById('fieldnote-extension')){script?.remove();return;}
+ script?.setAttribute('data-fieldnotes-widget','');
+ if(!config.origins.includes(location.origin)||document.getElementById('fieldnotes-visitor-'+config.projectId))return;
+ const host=document.createElement('div');host.id='fieldnotes-visitor-'+config.projectId;
+ const shadow=host.attachShadow({mode:'open'});
+ const accent=config.accentColor||'#fa383f';
+ const accentContrast=config.accentContrast||'#ffffff';
+ const border=config.borderColor||'#eddcdc';
+ const style=document.createElement('style');style.textContent=`
+ :host{all:initial;position:fixed;inset:0;overflow:clip;pointer-events:none;z-index:2147483646}
+ *{box-sizing:border-box}button{display:flex;align-items:center;gap:9px;border:2px solid white;border-radius:28px;background:${accent};color:${accentContrast};padding:12px 18px;box-shadow:0 4px 24px #2b121433;cursor:pointer;font:600 14px system-ui}
+ button svg{width:22px;height:22px;flex:none}button:focus-visible{outline:3px solid ${accent};outline-offset:3px}
+ .drawer{position:absolute;inset:0 0 0 auto;width:min(380px,calc(100vw - 48px));background:#fff;transform:translateX(100%);transition:transform 240ms ease}
+ .drawer.open{transform:translateX(0)}
+ @media(prefers-reduced-motion:reduce){.drawer{transition:none}}
+ .launcher{position:absolute;top:35%;right:100%;pointer-events:auto;writing-mode:vertical-rl;text-orientation:sideways;border-right:0;border-radius:12px 0 0 12px;padding:12px 9px}
+ iframe{position:absolute;inset:0;width:100%;height:100%;border:0;border-left:1px solid ${border};background:white}
+ .drawer.open iframe{pointer-events:auto;box-shadow:0 12px 48px #2b121433}
+ .pin{position:fixed;z-index:1;display:grid;place-items:center;width:26px;height:26px;border:2px solid white;border-radius:50%;background:${accent};color:${accentContrast};box-shadow:0 2px 7px #0004;pointer-events:none;font:bold 15px system-ui}
+ .draft-pin{transform:translate(-50%,-50%)}
+ .issue-pin{font:12px system-ui;transform:translate(-50%,-50%);outline:3px solid ${accent};outline-offset:3px}
+ .picker-panel{position:fixed;pointer-events:auto;bottom:20px;right:48px;width:min(380px,calc(100vw - 64px));padding:20px;border:1px solid ${border};border-radius:16px;background:white;color:#2d2223;box-shadow:0 12px 48px #2b121433;font:14px/1.5 system-ui}
+ .picker-panel h2{font-size:19px;margin:0}
+ [hidden]{display:none!important}`;
+ const button=document.createElement('button');button.type='button';button.className='launcher';button.setAttribute('aria-expanded','false');button.setAttribute('aria-label','Leave feedback');
+ button.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 0 1 .865-.501 48.172 48.172 0 0 0 3.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0 0 12 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018Z"/></svg><span>Feedback</span>';
+ const drawer=document.createElement('div');drawer.className='drawer';
+ const frame=document.createElement('iframe');frame.title='Leave website feedback';frame.inert=true;frame.referrerPolicy='no-referrer';
+ drawer.append(frame,button);
+ const cursorPin=document.createElement('div');cursorPin.className='pin';cursorPin.textContent='+';cursorPin.hidden=true;cursorPin.setAttribute('aria-hidden','true');
+ const draftPin=document.createElement('div');draftPin.className='pin draft-pin';draftPin.textContent='+';draftPin.hidden=true;draftPin.setAttribute('aria-hidden','true');
+ const issuePin=document.createElement('div');issuePin.className='pin issue-pin';issuePin.hidden=true;issuePin.setAttribute('role','img');issuePin.setAttribute('aria-label','Reported issue location');
+ const pickerPanel=document.createElement('section');pickerPanel.className='picker-panel';pickerPanel.hidden=true;
+ const heading=document.createElement('h2');heading.textContent='Place a pin';
+ const prompt='Click or tap an element to leave feedback. Press Esc to cancel.';
+ const instructions=document.createElement('p');instructions.textContent=prompt;
+ instructions.setAttribute('role','status');
+ const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancel';
+ pickerPanel.append(heading,instructions,cancel);
+ let loadedPage='';
+ let draft:PagePin|undefined,positionFrame=0;
+ let activeCapture:{id:number;cancelled:boolean}|undefined;
+ let issue=readLocation(location.hash),issueTarget:Element|null=null,locateTimer=0;
+ function positionIssue(){
+  issuePin.hidden=!issue||!issueTarget?.isConnected;
+  if(issuePin.hidden||!issue||!issueTarget)return;
+  const rect=issueTarget.getBoundingClientRect();
+  issuePin.hidden=rect.width<=0||rect.height<=0;
+  issuePin.style.left=(rect.left+rect.width*issue.x)+'px';
+  issuePin.style.top=(rect.top+rect.height*issue.y)+'px';
+ }
+ const findIssue=new MutationObserver(locateIssue);
+ function locateIssue(){
+  if(!issue)return;
+  issueTarget=findAnchor(document,issue,host);
+  if(!issueTarget)return;
+  findIssue.disconnect();window.clearTimeout(locateTimer);
+  issueTarget.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+  positionIssue();
+ }
+ function readIssue(){
+  findIssue.disconnect();window.clearTimeout(locateTimer);
+  issue=readLocation(location.hash);issueTarget=null;issuePin.hidden=true;
+  if(!issue)return;
+  issuePin.textContent=String(issue.feedbackNumber??'–');
+  locateIssue();
+  if(!issueTarget&&document.body){
+   findIssue.observe(document.body,{subtree:true,childList:true,attributes:true});
+   locateTimer=window.setTimeout(()=>findIssue.disconnect(),8000);
+  }
+ }
+ function positionDraft(){
+  if(!draft||frame.inert||positionFrame)return;
+  positionFrame=requestAnimationFrame(()=>{
+   positionFrame=0;
+   const target=draft&&!frame.inert&&location.href===loadedPage?findAnchor(document,draft,host):null;
+   draftPin.hidden=!target;
+   if(!target||!draft)return;
+   const rect=target.getBoundingClientRect();
+   draftPin.style.left=(rect.left+rect.width*draft.x)+'px';
+   draftPin.style.top=(rect.top+rect.height*draft.y)+'px';
+  });
+ }
+ const pageChanges=new MutationObserver(positionDraft);
+ const listeners=new AbortController();
+ const {signal}=listeners;
+ document.addEventListener('fieldnotes-extension-ready',()=>{
+  listeners.abort();
+  if(activeCapture)activeCapture.cancelled=true;
+  pageChanges.disconnect();findIssue.disconnect();
+  clearTimeout(locateTimer);cancelAnimationFrame(positionFrame);
+  host.remove();
+ },{signal,once:true});
+ function openForm(){
+  frame.inert=false;drawer.classList.add('open');button.setAttribute('aria-expanded','true');frame.focus();
+  if(draft&&document.body)pageChanges.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true});
+  positionDraft();
+ }
+ function hideForm(){pageChanges.disconnect();frame.inert=draftPin.hidden=true;drawer.classList.remove('open');}
+ function close(){hideForm();button.setAttribute('aria-expanded','false');button.focus();}
+ button.onclick=()=>{
+  if(activeCapture&&!activeCapture.cancelled)return;
+  if(!frame.inert){close();return;}
+  if(loadedPage!==location.href){
+   draft=undefined;
+   const url=new URL('/feedback/'+config.projectId,config.portal);
+   url.searchParams.set('page',location.href);url.searchParams.set('embed','1');
+   const devices=navigator.mediaDevices as CaptureDevices|undefined;
+   if(window===window.top&&typeof devices?.getDisplayMedia==='function'&&typeof devices.setCaptureHandleConfig==='function')url.searchParams.set('capture','1');
+   frame.src=url.href;loadedPage=location.href;
+  }
+  openForm();
+ };
+ function finishPicking(pin?:PagePin){
+  pickerPanel.hidden=cursorPin.hidden=true;
+  button.hidden=false;
+  if(location.href!==loadedPage){loadedPage='';close();return;}
+  if(pin)draft=pin;
+  openForm();
+  frame.contentWindow?.postMessage({type:'fieldnotes-pin-result',pin},config.portal);
+ }
+ document.addEventListener('pointermove',event=>{
+  if(pickerPanel.hidden)return;
+  cursorPin.hidden=event.pointerType==='touch'||event.composedPath().includes(host);
+  if(cursorPin.hidden)return;
+  cursorPin.style.left=Math.max(0,Math.min(innerWidth-28,event.clientX+14))+'px';
+  cursorPin.style.top=Math.max(0,Math.min(innerHeight-28,event.clientY+14))+'px';
+ },{capture:true,signal});
+ document.addEventListener('pointerleave',()=>{cursorPin.hidden=true;},{signal});
+ window.addEventListener('blur',()=>{cursorPin.hidden=true;},{signal});
+ window.addEventListener('scroll',positionDraft,{capture:true,passive:true,signal});
+ window.addEventListener('resize',positionDraft,{signal});
+ window.addEventListener('hashchange',readIssue,{signal});
+ window.addEventListener('scroll',positionIssue,{capture:true,passive:true,signal});
+ window.addEventListener('resize',positionIssue,{signal});
+ document.addEventListener('click',event=>{
+  if(pickerPanel.hidden||event.composedPath().includes(host))return;
+  event.preventDefault();event.stopImmediatePropagation();
+  const target=event.target;
+  if(!(target instanceof Element))return;
+  const rect=target.getBoundingClientRect();
+  if(rect.width<=0||rect.height<=0)return;
+  const selector=selectElement(target);
+  if(selector.length>1000||document.querySelectorAll(selector).length!==1){instructions.textContent='That element could not be pinned. Try a nearby spot.';return;}
+  finishPicking(makePin(target,selector,rect,event.clientX,event.clientY));
+ },{capture:true,signal});
+ cancel.onclick=()=>finishPicking();
+ window.addEventListener('message',async event=>{
+  if(event.origin!==config.portal||event.source!==frame.contentWindow||frame.inert)return;
+  if(event.data?.type==='fieldnotes-cancel-capture'){
+   if(activeCapture&&event.data.id===activeCapture.id)activeCapture.cancelled=true;
+   return;
+  }
+  if(event.data?.type==='fieldnotes-capture'){
+   const id=event.data.id;
+   if(!Number.isSafeInteger(id))return;
+   const reply=(data:Record<string,unknown>)=>frame.contentWindow?.postMessage({id,...data},config.portal);
+   if(activeCapture){
+    reply({type:'fieldnotes-capture-result',error:'Close the previous tab sharing prompt and try again.'});
+    return;
+   }
+   const request={id,cancelled:false};
+   activeCapture=request;
+   const page=loadedPage;
+   const isCurrentPage=()=>!request.cancelled&&location.href===page;
+   try{
+    const target=draft&&isCurrentPage()?findAnchor(document,draft,host):null;
+    if(!target||!draft)throw new Error('The pinned element is no longer available. Place a new pin.');
+    if(navigator.userActivation?.isActive===false)throw new Error('Chrome could not open tab sharing. Click Capture & submit again, or send feedback without a screenshot.');
+    reply({type:'fieldnotes-capture-started'});
+    const image=await capture(target,draft,host,isCurrentPage,encode);
+    if(isCurrentPage())reply({type:'fieldnotes-capture-result',image});
+   }catch(error){
+    const message=(error as Error).name==='NotAllowedError'?'Tab sharing was declined or blocked. Try again or send feedback without a screenshot.':(error as Error).message;
+    if(!request.cancelled)reply({type:'fieldnotes-capture-result',error:message});
+   }finally{activeCapture=undefined;}
+   return;
+  }
+  if(activeCapture&&!activeCapture.cancelled)return;
+  if(event.data?.type==='fieldnotes-close')close();
+  if(event.data?.type==='fieldnotes-clear-pin'){draft=undefined;draftPin.hidden=true;pageChanges.disconnect();}
+  if(event.data?.type==='fieldnotes-start-pin'){
+   if(location.href!==loadedPage){loadedPage='';close();return;}
+   instructions.textContent=prompt;
+   hideForm();button.hidden=true;
+   pickerPanel.hidden=false;
+   cancel.focus();
+  }
+ },{signal});
+ window.addEventListener('keydown',event=>{
+  if(event.key==='Escape'&&!pickerPanel.hidden){event.preventDefault();event.stopPropagation();finishPicking();}
+ },{capture:true,signal});
+ shadow.addEventListener('keydown',event=>{if((event as KeyboardEvent).key==='Escape'&&!frame.inert&&(!activeCapture||activeCapture.cancelled))close();});
+ shadow.append(style,drawer,cursorPin,draftPin,issuePin,pickerPanel);document.documentElement.append(host);
+ readIssue();
+}
+
+export function visitorWidget(config:WidgetConfig){
+ // Some TypeScript transforms add a function-name helper outside serialized functions.
+ const widgetArguments=[JSON.stringify(config),selectorForPin.toString(),pinForPoint.toString(),findPinAnchor.toString(),captureViewport.toString(),feedbackPng.toString(),readIssueLocation.toString()];
+ return '(()=>{const __name=value=>value;('+mountVisitorWidget.toString()+')('+widgetArguments.join(',')+');})();';
+}

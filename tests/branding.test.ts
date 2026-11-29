@@ -1,0 +1,289 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoClient } from 'mongodb';
+import { spawn } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { Store } from '../src/lib/server/store.js';
+import {
+ DEFAULT_BRANDING,
+ accentContrastColor,
+ brandingThemeCss,
+ contrastRatio,
+ deriveBrandPalette,
+ normalizeHexColor
+} from '../src/lib/branding.js';
+import { validateBrandAsset } from '../src/lib/server/branding-assets.js';
+
+const ONE_PIXEL_PNG = Buffer.from(
+ 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+ 'base64'
+);
+const SAFE_SVG = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#2563eb"/></svg>');
+const MINIMAL_ICO = Buffer.concat([Buffer.from([0, 0, 1, 0, 1, 0, 16, 16, 0, 0, 1, 0, 32, 0]), Buffer.alloc(16)]);
+
+test('branding color helpers normalize hex values, enforce contrast, and produce safe CSS', () => {
+ assert.equal(normalizeHexColor('#2563EB'), '#2563eb');
+ assert.equal(normalizeHexColor(' #0af '), '#00aaff');
+ assert.equal(normalizeHexColor('red'), null);
+ assert.equal(normalizeHexColor('#12345'), null);
+ assert.equal(normalizeHexColor('javascript:alert(1)'), null);
+
+ assert.equal(accentContrastColor('#fa383f'), '#ffffff');
+ assert.equal(accentContrastColor('#2563eb'), '#ffffff');
+ assert.equal(accentContrastColor('#facc15'), '#141416');
+
+ for (const hex of ['#2563eb', '#059669', '#facc15', '#18181b', '#ec4899']) {
+  const palette = deriveBrandPalette(hex);
+  assert.equal(palette.light['--fn-accent'], hex);
+  assert.equal(palette.dark['--fn-accent'], hex);
+  assert.ok(contrastRatio(palette.light['--fn-accent-ink'], palette.light['--fn-surface']) >= 4.5, `light contrast for ${hex}`);
+  assert.ok(contrastRatio(palette.dark['--fn-accent-ink'], palette.dark['--fn-surface']) >= 4.5, `dark contrast for ${hex}`);
+ }
+
+ assert.equal(brandingThemeCss(DEFAULT_BRANDING.accentColor), '');
+ const css = brandingThemeCss('#2563eb');
+ assert.match(css, /--fn-accent:#2563eb/);
+ assert.match(css, /data-theme="dark"/);
+ assert.ok(!/[<>&]/.test(css));
+});
+
+test('brand asset validator accepts safe images and rejects malicious SVGs or oversized files', () => {
+ assert.equal(validateBrandAsset('logo', ONE_PIXEL_PNG), 'image/png');
+ assert.equal(validateBrandAsset('logo', SAFE_SVG), 'image/svg+xml');
+ assert.equal(validateBrandAsset('favicon', MINIMAL_ICO), 'image/x-icon');
+ assert.throws(() => validateBrandAsset('logo', MINIMAL_ICO), /PNG, JPEG, WebP, GIF, or SVG/);
+ assert.throws(() => validateBrandAsset('logo', Buffer.alloc(0)), /Choose a logo/);
+ assert.throws(() => validateBrandAsset('logo', Buffer.alloc(1024 * 1024 + 1)), /1 MB/);
+ assert.throws(() => validateBrandAsset('favicon', Buffer.alloc(256 * 1024 + 1)), /256 KB/);
+
+ for (const bad of [
+  '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:alert(1)"></a></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div>x</div></foreignObject></svg>',
+  '<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg"></svg>',
+  '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.test/x.png"/></svg>',
+  '<html><body>not an image</body></html>'
+ ]) {
+  assert.throws(() => validateBrandAsset('logo', Buffer.from(bad)), /Choose a valid/);
+ }
+});
+
+test('white-labeling settings persist, enforce admin authorization, and apply across SSR, widget, API, and email', async () => {
+ const origin = 'http://localhost:5187';
+ const pepper = 'synthetic-branding-test-secret-32-bytes';
+ const mongo = await MongoMemoryServer.create({ binary: { downloadDir: '.data/mongodb-binaries' } });
+ const client = await new MongoClient(mongo.getUri()).connect();
+ const store = new Store(client.db('branding_test'));
+ await store.init();
+ process.env.AUTH_CODE_SECRET = pepper;
+
+ const admin = (await store.consumeLogin(await store.issueLogin('admin@example.test'), 'admin@example.test'))!;
+ const member = (await store.consumeLogin(await store.issueLogin('member@example.test'), 'admin@example.test'))!;
+ const project = await store.createProject(admin.user, { name: 'Acme Web', origins: ['https://acme.example.test'] });
+ await store.setVisitorFeedback(admin.user, String(project._id), true);
+ const invite = await store.createInvitation(admin.user, { projectId: String(project._id), rules: ['reviewer@example.test'] });
+
+ const mailDir = resolve('.private-mail');
+ const beforeMail = new Set(existsSync(mailDir) ? readdirSync(mailDir) : []);
+
+ const app = spawn(
+  process.execPath,
+  ['node_modules/vite/bin/vite.js', 'dev', '--host', '127.0.0.1', '--port', '5187', '--strictPort'],
+  {
+   env: {
+    ...process.env,
+    APP_ENV: 'development',
+    NODE_ENV: 'development',
+    MAILPIT_API_URL: '',
+    DEV_FILE_MAIL: 'true',
+    PRIVATE_DEV_SETUP: 'true',
+    AUTH_CODE_SECRET: pepper,
+    APP_ORIGIN: origin,
+    MONGODB_URI: mongo.getUri(),
+    MONGODB_DATABASE: 'branding_test',
+    ALLOWED_EMAIL_DOMAINS: 'example.test',
+    BOOTSTRAP_ADMIN_EMAIL: 'admin@example.test'
+   },
+   stdio: 'ignore'
+  }
+ );
+
+ const adminJson = { Origin: origin, Cookie: 'feedback_session=' + admin.token, 'Content-Type': 'application/json' };
+ const memberJson = { Origin: origin, Cookie: 'feedback_session=' + member.token, 'Content-Type': 'application/json' };
+
+ try {
+  let ready = false;
+  for (let i = 0; i < 150; i++) {
+   try { ready = (await fetch(origin + '/api/me')).status === 401; } catch {}
+   if (ready) break;
+   await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.ok(ready, 'isolated app ready');
+
+  // Defaults are publicly readable and assets 404 when unset.
+  const initialRes = await fetch(origin + '/api/branding');
+  assert.equal(initialRes.status, 200);
+  const initial = await initialRes.json();
+  assert.equal(initial.appName, 'Field Notes');
+  assert.equal(initial.accentColor, '#fa383f');
+  assert.equal(initial.logoUrl, null);
+  assert.equal((await fetch(origin + '/api/branding/logo')).status, 404);
+
+  // Unauthenticated, non-admin, and cross-origin mutations are rejected.
+  assert.equal((await fetch(origin + '/api/branding', { method: 'PATCH', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ appName: 'Nope' }) })).status, 401);
+  assert.equal((await fetch(origin + '/api/branding', { method: 'PATCH', headers: memberJson, body: JSON.stringify({ appName: 'Nope' }) })).status, 403);
+  assert.equal((await fetch(origin + '/api/branding', { method: 'PATCH', headers: { ...adminJson, Origin: 'https://evil.test' }, body: JSON.stringify({ appName: 'Nope' }) })).status, 403);
+  assert.equal((await fetch(origin + '/api/branding/logo', { method: 'POST', headers: { Origin: origin, Cookie: 'feedback_session=' + member.token, 'Content-Type': 'image/png' }, body: ONE_PIXEL_PNG })).status, 403);
+
+  // Invalid values fail validation.
+  assert.equal((await fetch(origin + '/api/branding', { method: 'PATCH', headers: adminJson, body: JSON.stringify({ accentColor: 'not-a-hex' }) })).status, 400);
+  assert.equal((await fetch(origin + '/api/branding', { method: 'PATCH', headers: adminJson, body: JSON.stringify({ appName: '   ' }) })).status, 400);
+
+  // Admin updates branding fields.
+  const patchRes = await fetch(origin + '/api/branding', {
+   method: 'PATCH',
+   headers: adminJson,
+   body: JSON.stringify({
+    appName: 'Acme Feedback',
+    workspaceLabel: 'Acme QA Portal',
+    loginHeadline: 'Ship faster.\nWith clarity.',
+    loginSubtitle: 'Visual feedback for every Acme team.',
+    accentColor: '#2563EB',
+    logoIncludesName: true
+   })
+  });
+  assert.equal(patchRes.status, 200);
+  const updated = await patchRes.json();
+  assert.equal(updated.appName, 'Acme Feedback');
+  assert.equal(updated.workspaceLabel, 'Acme QA Portal');
+  assert.equal(updated.accentColor, '#2563eb');
+  assert.equal(updated.logoIncludesName, true);
+
+  // Admin uploads logo and favicon; malicious SVG rejected.
+  assert.equal((await fetch(origin + '/api/branding/logo', { method: 'POST', headers: { Origin: origin, Cookie: 'feedback_session=' + admin.token, 'Content-Type': 'image/svg+xml' }, body: '<svg><script>alert(1)</script></svg>' })).status, 400);
+
+  const logoUpload = await fetch(origin + '/api/branding/logo', {
+   method: 'POST',
+   headers: { Origin: origin, Cookie: 'feedback_session=' + admin.token, 'Content-Type': 'image/png' },
+   body: ONE_PIXEL_PNG
+  });
+  assert.equal(logoUpload.status, 200);
+  const withLogo = await logoUpload.json();
+  assert.match(withLogo.logoUrl, /^\/api\/branding\/logo\?v=[a-f0-9]{16}$/);
+
+  const faviconUpload = await fetch(origin + '/api/branding/favicon', {
+   method: 'POST',
+   headers: { Origin: origin, Cookie: 'feedback_session=' + admin.token, 'Content-Type': 'image/svg+xml' },
+   body: SAFE_SVG
+  });
+  assert.equal(faviconUpload.status, 200);
+  const withFavicon = await faviconUpload.json();
+  assert.match(withFavicon.faviconUrl, /^\/api\/branding\/favicon\?v=[a-f0-9]{16}$/);
+
+  // Uploaded assets serve securely with sandbox CSP and immutable caching when versioned.
+  const servedLogo = await fetch(origin + withLogo.logoUrl);
+  assert.equal(servedLogo.status, 200);
+  assert.equal(servedLogo.headers.get('content-type'), 'image/png');
+  assert.equal(servedLogo.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(servedLogo.headers.get('content-security-policy') || '', /sandbox/);
+  assert.match(servedLogo.headers.get('cache-control') || '', /immutable/);
+  assert.deepEqual(Buffer.from(await servedLogo.arrayBuffer()), ONE_PIXEL_PNG);
+
+  const servedFavicon = await fetch(origin + withFavicon.faviconUrl);
+  assert.equal(servedFavicon.status, 200);
+  assert.equal(servedFavicon.headers.get('content-type'), 'image/svg+xml');
+  assert.match(servedFavicon.headers.get('content-security-policy') || '', /default-src 'none'; sandbox/);
+
+  // SSR pages reflect custom name, color, headline, logo, and favicon.
+  const loginHtml = await (await fetch(origin + '/login')).text();
+  assert.ok(loginHtml.includes('Sign in · Acme Feedback'));
+  assert.ok(loginHtml.includes('Acme QA Portal'));
+  assert.ok(loginHtml.includes('Visual feedback for every Acme team.'));
+  assert.ok(loginHtml.includes('--fn-accent:#2563eb'));
+  assert.ok(loginHtml.includes(withLogo.logoUrl));
+  assert.ok(loginHtml.includes(withFavicon.faviconUrl));
+
+  const profileHtml = await (await fetch(origin + '/settings/profile', { headers: { Cookie: 'feedback_session=' + admin.token } })).text();
+  assert.ok(profileHtml.includes('Profile · Acme Feedback'));
+  assert.ok(profileHtml.includes('Signed in to Acme Feedback'));
+
+  const whiteLabelHtml = await (await fetch(origin + '/settings/white-labeling', { headers: { Cookie: 'feedback_session=' + admin.token } })).text();
+  assert.ok(whiteLabelHtml.includes('White-labeling · Acme Feedback'));
+  assert.ok(whiteLabelHtml.includes('White-labeling'));
+
+  const apiAccessHtml = await (await fetch(origin + '/settings/api-access', { headers: { Cookie: 'feedback_session=' + admin.token } })).text();
+  assert.ok(apiAccessHtml.includes('API access · Acme Feedback'));
+  assert.ok(apiAccessHtml.includes('API access'));
+
+  const devicesHtml = await (await fetch(origin + '/settings/devices', { headers: { Cookie: 'feedback_session=' + admin.token } })).text();
+  assert.ok(devicesHtml.includes('Browser devices · Acme Feedback'));
+  assert.ok(devicesHtml.includes('Acme Feedback extension'));
+
+  const joinHtml = await (await fetch(origin + '/join/' + invite.token)).text();
+  assert.ok(joinHtml.includes('Join Acme Web · Acme Feedback'));
+  assert.ok(joinHtml.includes('--fn-accent:#2563eb'));
+
+  // Visitor widget uses the custom accent color.
+  const widgetJs = await (await fetch(origin + '/widget/' + project._id)).text();
+  assert.ok(widgetJs.includes('#2563eb'));
+
+  // Public API reflects the white-labeled app name.
+  const v1 = await (await fetch(origin + '/api/v1')).json();
+  assert.equal(v1.name, 'Acme Feedback Issues API');
+  const spec = await (await fetch(origin + '/api/v1/openapi.json')).json();
+  assert.equal(spec.info.title, 'Acme Feedback Issues API');
+
+  // Sign-in email uses the custom app name in its subject.
+  const mailReq = await fetch(origin + '/api/auth/request', {
+   method: 'POST',
+   headers: { Origin: origin, 'Content-Type': 'application/json' },
+   body: JSON.stringify({ email: 'member@example.test' })
+  });
+  assert.equal(mailReq.status, 200);
+  const newMailFiles = readdirSync(mailDir).filter(name => !beforeMail.has(name));
+  assert.ok(newMailFiles.length >= 1, 'login email written');
+  const mailPayload = JSON.parse(readFileSync(resolve(mailDir, newMailFiles[newMailFiles.length - 1]), 'utf8'));
+  assert.equal(mailPayload.subject, 'Sign in to Acme Feedback');
+
+  // Removing logo clears only the logo.
+  const delLogo = await fetch(origin + '/api/branding/logo', {
+   method: 'DELETE',
+   headers: { Origin: origin, Cookie: 'feedback_session=' + admin.token }
+  });
+  assert.equal(delLogo.status, 200);
+  const afterLogoDel = await delLogo.json();
+  assert.equal(afterLogoDel.logoUrl, null);
+  assert.equal(afterLogoDel.faviconUrl, withFavicon.faviconUrl);
+  assert.equal((await fetch(origin + '/api/branding/logo')).status, 404);
+
+  // Reset restores all defaults and clears remaining assets.
+  const resetRes = await fetch(origin + '/api/branding', {
+   method: 'DELETE',
+   headers: adminJson,
+   body: '{}'
+  });
+  assert.equal(resetRes.status, 200);
+  const reset = await resetRes.json();
+  assert.equal(reset.appName, 'Field Notes');
+  assert.equal(reset.accentColor, '#fa383f');
+  assert.equal(reset.logoUrl, null);
+  assert.equal(reset.faviconUrl, null);
+  assert.equal((await fetch(origin + '/api/branding/favicon')).status, 404);
+ } finally {
+  if (app.exitCode === null) {
+   const done = new Promise(resolve => app.once('exit', resolve));
+   app.kill('SIGTERM');
+   await done;
+  }
+  if (existsSync(mailDir)) {
+   for (const name of readdirSync(mailDir)) {
+    if (!beforeMail.has(name)) rmSync(resolve(mailDir, name), { force: true });
+   }
+  }
+  await client.close();
+  await mongo.stop();
+ }
+});

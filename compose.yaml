@@ -1,0 +1,50 @@
+services:
+  portal:
+    build:
+      context: .
+      args:
+        APP_ORIGIN: ${APP_ORIGIN:?Set canonical HTTPS origin}
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      NODE_ENV: production
+      APP_ENV: ${APP_ENV:-production}
+      MAILPIT_API_URL: ${MAILPIT_API_URL:-}
+      AUTH_CODE_SECRET: ${AUTH_CODE_SECRET:?Set a private auth code pepper of at least 32 bytes}
+      APP_ORIGIN: ${APP_ORIGIN:?Set canonical HTTPS origin}
+      ORIGIN: ${APP_ORIGIN:?Set canonical HTTPS origin}
+      MONGODB_URI: mongodb://mongo:27017
+      MONGODB_DATABASE: internal_feedback
+      ALLOWED_EMAIL_DOMAINS: ${ALLOWED_EMAIL_DOMAINS:?Set allowed domains}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:?Set bootstrap admin}
+      EXTENSION_INSTALL_URL: ${EXTENSION_INSTALL_URL:-}
+      EXTENSION_ORIGINS: ${EXTENSION_ORIGINS:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_SECURE: ${SMTP_SECURE:-false}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      MAIL_FROM: ${MAIL_FROM:?Configure sender}
+      BODY_SIZE_LIMIT: 11000000
+    depends_on:
+      mongo:
+        condition: service_healthy
+    networks: [database, egress]
+    restart: unless-stopped
+  mongo:
+    image: mongo:7
+    volumes:
+      - mongo_data:/data/db
+    networks: [database]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand('ping').ok ? 0 : 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+networks:
+  database:
+    internal: true
+  egress: {}
+volumes:
+  mongo_data: {}

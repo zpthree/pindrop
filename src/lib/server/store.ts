@@ -1,0 +1,860 @@
+import {mentionParts} from '../mentions.js';
+import {DEFAULT_BRANDING,normalizeHexColor,type PublicBranding} from '../branding.js';
+import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
+import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
+import {accessExpiry, approvalRules, approvedExtensionEmail} from './extension-access.js';
+import { allowedEmail, extensionWorkspaceEmail, normalizeEmail, Problem, textInput, projectLocation, projectPageAllowed, canonicalPage, pinInput, pdfPinInput, screenshotPinInput, requireAdmin, reportFilter, statuses, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
+import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
+import { Db, ObjectId, Binary } from 'mongodb';
+export const hash = (value:string) => createHash('sha256').update(value).digest('hex');
+export const secret = () => randomBytes(32).toString('base64url');
+export type User = { _id:ObjectId; email:string; role:'admin'|'member'; guest?:boolean; mergedInto?:ObjectId; contactEmail?:string; name?:string; firstName?:string; lastName?:string; username?:string; avatarVersion?:string; avatarUrl?:string|null };
+export function presentUser<T extends {_id:ObjectId|string;avatarVersion?:string}>(user:T):Omit<T,'avatarVersion'>&{avatarUrl:string|null} {
+ const {avatarVersion,...rest}=user;
+ return {...rest,avatarUrl:avatarUrlFor(user._id,avatarVersion)};
+}
+export function reportAssigneeIds(report:Record<string,any>):string[]{
+ if(Array.isArray(report.assigneeIds)){
+  return [...new Set(report.assigneeIds.filter((id):id is string=>typeof id==='string'&&id.length>0))];
+ }
+ return typeof report.assigneeId==='string'&&report.assigneeId?[report.assigneeId]:[];
+}
+export function presentReport<T extends Record<string,any>>(report:T):T&{assigneeIds:string[];assigneeId:string|null}{
+ const assigneeIds=reportAssigneeIds(report);
+ return {...report,assigneeIds,assigneeId:assigneeIds[0]??null};
+}
+export type ApiKey = { _id:ObjectId; name:string; prefix:string; hash?:string; projectId:string|null; scopes:ApiKeyScope[]; createdBy:ObjectId; createdAt:Date; expiresAt:Date|null; lastUsedAt:Date|null; revokedAt?:Date };
+export type NotificationKind = 'mention' | 'assignment';
+export type NotificationFilter = 'all' | 'unread' | 'mention' | 'assignment';
+export type NotificationRecord = { _id:ObjectId; recipientId:string; actorId:string; kind:NotificationKind; reportId:string; projectId:string; reportTitle:string; commentId?:string; commentBody?:string; mentions?:Array<{_id:string;email:string;username?:string}>; readAt:Date|null; createdAt:Date };
+export class Store {
+ constructor(public db:Db) {}
+ async init() {
+  await Promise.all([
+   this.db.collection('comments').createIndex({reportId:1}),
+   this.db.collection('notifications').createIndex({recipientId:1,createdAt:-1,_id:-1}),
+   this.db.collection('notifications').createIndex({recipientId:1,readAt:1}),
+   this.db.collection('users').createIndex({email:1},{unique:true}),
+   this.db.collection('users').createIndex({username:1},{unique:true,partialFilterExpression:{username:{$type:'string'}}}),
+   ...['links','sessions','devices','pairings','invitations','apiKeys'].map(c=>this.db.collection(c).createIndex({hash:1},{unique:true})),
+   ...['links','sessions','devices','pairings','rates','invitations','extensionCodes'].map(c=>this.db.collection(c).createIndex({expiresAt:1},{expireAfterSeconds:0})),
+   this.db.collection('reports').createIndex({projectId:1,page:1,environment:1,createdAt:-1}),
+   this.db.collection('reports').createIndex({projectId:1,externalId:1},{unique:true,partialFilterExpression:{externalId:{$type:'string'}}})
+  ]);
+  await this.mergeVisitorUsers();
+  for await(const user of this.db.collection<User>('users').find({guest:{$ne:true},username:{$exists:false}}))await this.ensureProfile(user);
+  // Assign legacy feedback once, oldest first; future list sorting cannot change it.
+  for await(const report of this.db.collection('reports').find({feedbackNumber:{$exists:false}},{projection:{projectId:1,page:1}}).sort({createdAt:1,_id:1})){
+   const feedbackNumber=await this.nextFeedbackNumber(report.projectId,report.page);
+   await this.db.collection('reports').updateOne({_id:report._id,feedbackNumber:{$exists:false}},{$set:{feedbackNumber}});
+  }
+  for await(const report of this.db.collection('reports').find({assigneeIds:{$exists:false}},{projection:{assigneeId:1}})){
+   const assigneeIds=typeof report.assigneeId==='string'&&report.assigneeId?[report.assigneeId]:[];
+   await this.db.collection('reports').updateOne({_id:report._id,assigneeIds:{$exists:false}},{$set:{assigneeIds,assigneeId:assigneeIds[0]??null}});
+  }
+  await this.db.collection('reports').createIndex({projectId:1,page:1,feedbackNumber:1},{unique:true,partialFilterExpression:{feedbackNumber:{$exists:true}}});
+ }
+ private async mergeVisitorUsers(){
+  const users=this.db.collection<User>('users'),reports=this.db.collection('reports');
+  const legacy=users.find({guest:true,contactEmail:{$type:'string',$not:/@guest\.invalid$/i},email:/@guest\.invalid$/,mergedInto:{$exists:false}}).sort({_id:1});
+  for await(const visitor of legacy){
+   const email=normalizeEmail(visitor.contactEmail);
+   const previousId=String(visitor._id);
+   await reports.updateMany({reporterId:previousId,visitorSubmitted:{$exists:false}},{$set:{visitorSubmitted:true}});
+   // Keep the oldest visitor ID when there is no account for the email.
+   try{await users.updateOne({_id:visitor._id,email:visitor.email},{$set:{email,contactEmail:email}});}
+   catch(error){if((error as {code?:number}).code!==11000)throw error;}
+   const owner=await users.findOne({email});
+   if(!owner)throw new Error('Visitor identity migration failed');
+   if(owner._id.equals(visitor._id))continue;
+   const reporterId=String(owner._id);
+   await reports.updateMany({reporterId:previousId},{$set:{reporterId,visitorSubmitted:true}});
+   for await(const doc of reports.find({$or:[{assigneeId:previousId},{assigneeIds:previousId}]},{projection:{assigneeId:1,assigneeIds:1}})){
+    const nextIds=[...new Set(reportAssigneeIds(doc).map(id=>id===previousId?reporterId:id))];
+    await reports.updateOne({_id:doc._id},{$set:{assigneeIds:nextIds,assigneeId:nextIds[0]??null}});
+   }
+   await this.db.collection('notifications').updateMany({recipientId:previousId},{$set:{recipientId:reporterId}});
+   await this.db.collection('notifications').updateMany({actorId:previousId},{$set:{actorId:reporterId}});
+   await users.updateOne({_id:visitor._id},{$set:{mergedInto:owner._id}});
+  }
+ }
+ private async emailUser(email:string,fields:Omit<User,'_id'|'email'>){
+  const users=this.db.collection<User>('users');
+  try{
+   const user=await users.findOneAndUpdate({email},{$setOnInsert:fields},{upsert:true,returnDocument:'after'});
+   if(user)return user;
+  }catch(error){
+   if((error as {code?:number}).code!==11000)throw error;
+   const user=await users.findOne({email});
+   if(user)return user;
+  }
+  throw new Error('User creation failed');
+ }
+ private async verifiedUser(email:string,role:User['role']){
+  const user=await this.emailUser(email,{role});
+  if(!user.guest)return this.ensureProfile(user);
+  const users=this.db.collection<User>('users');
+  const promoted=await users.findOneAndUpdate({_id:user._id,guest:true},{$set:{role},$unset:{guest:'',contactEmail:'',name:''}},{returnDocument:'after'});
+  const verified=promoted??await users.findOne({_id:user._id});
+  if(!verified)throw new Error('User creation failed');
+  return this.ensureProfile(verified);
+ }
+ async ensureProfile(user:User){
+  if(user.guest||user.username)return user;
+  const updated=await this.db.collection<User>('users').findOneAndUpdate({_id:user._id,username:{$exists:false}},{$set:{username:'user_'+user._id,firstName:user.firstName||'',lastName:user.lastName||''}},{returnDocument:'after'});
+  return updated||await this.db.collection<User>('users').findOne({_id:user._id})||user;
+ }
+ async updateProfile(user:User,input:any){
+  if(user.guest)throw new Problem(403,'A member account is required');
+  const firstName=textInput(input.firstName,'first name',80),lastName=textInput(input.lastName,'last name',80);
+  const username=textInput(input.username,'username',32).toLowerCase();
+  if(!/^[a-z][a-z0-9_]{2,31}$/.test(username))throw new Problem(400,'Username must be 3–32 characters, start with a letter, and contain only letters, numbers, or underscores');
+  if(/^user_[a-f0-9]{24}$/.test(username)&&username!=='user_'+user._id)throw new Problem(400,'This username is reserved');
+  try{
+   const updated=await this.db.collection<User>('users').findOneAndUpdate({_id:user._id},{$set:{firstName,lastName,username,name:firstName+' '+lastName}},{returnDocument:'after'});
+   if(!updated)throw new Problem(404,'User not found');return presentUser(updated);
+  }catch(error){if((error as {code?:number}).code===11000)throw new Problem(409,'That username is already taken');throw error;}
+ }
+ async setUserAvatar(user:User,bytes:Buffer){
+  if(user.guest)throw new Problem(403,'A member account is required');
+  const type=validateAvatarAsset(bytes);
+  const version=randomBytes(8).toString('hex');
+  const now=new Date();
+  await this.db.collection<{_id:ObjectId;[key:string]:any}>('avatars').updateOne(
+   {_id:user._id},
+   {$set:{bytes:new Binary(bytes),type,size:bytes.length,version,updatedAt:now}},
+   {upsert:true}
+  );
+  const updated=await this.db.collection<User>('users').findOneAndUpdate(
+   {_id:user._id},
+   {$set:{avatarVersion:version}},
+   {returnDocument:'after'}
+  );
+  if(!updated)throw new Problem(404,'User not found');
+  return presentUser(updated);
+ }
+ async deleteUserAvatar(user:User){
+  if(user.guest)throw new Problem(403,'A member account is required');
+  await this.db.collection<{_id:ObjectId}>('avatars').deleteOne({_id:user._id});
+  const updated=await this.db.collection<User>('users').findOneAndUpdate(
+   {_id:user._id},
+   {$unset:{avatarVersion:''}},
+   {returnDocument:'after'}
+  );
+  if(!updated)throw new Problem(404,'User not found');
+  return presentUser(updated);
+ }
+ async getUserAvatar(id:string):Promise<{bytes:Buffer;type:string;version:string}|null>{
+  const targetId=oid(id);
+  let doc=await this.db.collection<{_id:ObjectId;[key:string]:any}>('avatars').findOne({_id:targetId});
+  if(!doc){
+   const user=await this.db.collection<User>('users').findOne({_id:targetId},{projection:{mergedInto:1}});
+   if(user?.mergedInto){
+    doc=await this.db.collection<{_id:ObjectId;[key:string]:any}>('avatars').findOne({_id:user.mergedInto});
+   }
+  }
+  if(!doc?.bytes||typeof doc.type!=='string'||typeof doc.version!=='string')return null;
+  return {bytes:Buffer.from(doc.bytes.buffer),type:doc.type,version:doc.version};
+ }
+ private async nextFeedbackNumber(projectId:string,page:string){
+  const counters=this.db.collection<{_id:string;value:number}>('feedbackCounters');
+  const _id=hash(JSON.stringify([projectId,page]));
+  const latest=await this.db.collection('reports').findOne({projectId,page,feedbackNumber:{$exists:true}},{sort:{feedbackNumber:-1},projection:{feedbackNumber:1}});
+  try{await counters.updateOne({_id},{$max:{value:latest?.feedbackNumber||0}},{upsert:true});}
+  catch(error){if((error as {code?:number}).code!==11000)throw error;}
+  const counter=await counters.findOneAndUpdate({_id},{$inc:{value:1}},{returnDocument:'after'});
+  if(!counter)throw new Error('Could not assign feedback number');
+  return counter.value;
+ }
+ private codeHash(email:string,code:string) {
+  const pepper=process.env.AUTH_CODE_SECRET||'';
+  if(Buffer.byteLength(pepper)<32)throw new Error('AUTH_CODE_SECRET must contain at least 32 bytes');
+  return createHmac('sha256',pepper).update(JSON.stringify([email,code])).digest('hex');
+ }
+ async issueChallenge(input:string) {
+  const email=normalizeEmail(input),token=secret(),code=randomInt(0,1000000).toString().padStart(6,'0');
+  const id='email:'+hash(email),codeHash=this.codeHash(email,code);
+  // Retire pre-code records only for this email before publishing its replacement.
+  // Legacy links for other users remain valid until their expiry or their next resend.
+  await this.db.collection<any>('links').deleteMany({email,_id:{$ne:id}});
+  // A deterministic ID makes replacement atomic on standalone Mongo, including concurrent resends.
+  await this.db.collection<any>('links').replaceOne({_id:id},
+   {_id:id,hash:hash(token),email,codeHash,attempts:0,expiresAt:new Date(Date.now()+15*60e3)}, {upsert:true});
+  return {token,code};
+ }
+ async issueLogin(email:string) {return (await this.issueChallenge(email)).token;}
+ async consumeCode(input:string,code:string,adminEmail:string) {
+  let email:string;try{email=normalizeEmail(input);}catch{return null;}
+  if(!/^\d{6}$/.test(code))return null;
+  const codeHash=this.codeHash(email,code),query={_id:'email:'+hash(email),expiresAt:{$gt:new Date()},attempts:{$lt:5}};
+  const link=await this.db.collection<any>('links').findOneAndDelete({...query,codeHash});
+  if(!link){await this.db.collection<any>('links').updateOne({...query,codeHash:{$ne:codeHash}},{$inc:{attempts:1}});return null;}
+  return this.loginSession(link.email,adminEmail);
+ }
+ async consumeLogin(token:string, adminEmail:string) {
+  const link=await this.db.collection('links').findOneAndDelete({hash:hash(token),expiresAt:{$gt:new Date()},$or:[{attempts:{$lt:5}},{attempts:{$exists:false}}]});
+  if(!link) return null;
+  return this.loginSession(link.email,adminEmail);
+ }
+ private async loginSession(email:string,adminEmail:string) {
+  const user=await this.verifiedUser(email,email===adminEmail.trim().toLowerCase()?'admin':'member');
+  const session=secret(); await this.db.collection('sessions').insertOne({hash:hash(session),userId:user._id,expiresAt:new Date(Date.now()+7*86400e3)});
+  return {token:session,user};
+ }
+ async session(token:string) {
+  const s=await this.db.collection('sessions').findOne({hash:hash(token),expiresAt:{$gt:new Date()}});
+  return s?this.db.collection<User>('users').findOne({_id:s.userId}):null;
+ }
+ async logout(token:string) {await this.db.collection('sessions').deleteOne({hash:hash(token)});}
+ async createProject(user:User,input:any) {
+  requireAdmin(user); const name=textInput(input.name,'project name',100);
+  if(!Array.isArray(input.origins)||input.origins.length<1||input.origins.length>20)throw new Problem(400,'Provide 1–20 website or file locations');
+  const project={_id:new ObjectId(),name,origins:[...new Set(input.origins.map(projectLocation))],createdBy:String(user._id),createdAt:new Date()};await this.db.collection('projects').insertOne(project);return project;
+ }
+ async project(id:string) {const project=await this.db.collection('projects').findOne({_id:oid(id)});if(!project)throw new Problem(404,'Project not found');return project;}
+ async createInvitation(user:User,input:any) {
+  requireAdmin(user);await this.project(input.projectId);
+  const token=secret(),expiresAt=accessExpiry(input.hours),rules=approvalRules(input.rules);
+  const invitation={_id:new ObjectId(),hash:hash(token),projectId:input.projectId,rules,expiresAt,createdAt:new Date(),createdBy:user._id};
+  await this.db.collection('invitations').insertOne(invitation);
+  return {id:String(invitation._id),token,expiresAt};
+ }
+ async reviewPageAllowed(page:string,project:any){
+  const url=new URL(page),portal=new URL(process.env.APP_ORIGIN||'http://localhost:5173');
+  const match=/^\/files\/([a-f0-9]{24})$/.exec(url.pathname);
+  if(url.origin===portal.origin&&match)return !url.search&&!!await this.db.collection('uploads').findOne({_id:oid(match[1]),projectId:String(project._id)},{projection:{_id:1}});
+  return projectPageAllowed(page,project.origins);
+ }
+ async uploadGuestFeedback(projectId:string,page:string,input:any){
+  const project=await this.project(projectId);
+  if(!await this.reviewPageAllowed(page,project))throw new Problem(403,'File is not available');
+  const email=normalizeEmail(input.email);
+  return this.createReport(()=>this.visitorUser(email,input.name),{...input,projectId,page,environment:'review'});
+ }
+ async createReviewRequest(user:User,input:any){
+  requireAdmin(user);const project=await this.project(input.projectId);
+  if(!Array.isArray(input.pages)||input.pages.length<1||input.pages.length>20)throw new Problem(400,'Provide 1–20 page URLs');
+  const pages=[...new Set<string>(input.pages.map(canonicalPage))];
+  if(pages.some(page=>page.startsWith('file:'))&&project.visitorFeedback!==true)throw new Problem(400,'Enable visitor feedback for this project to request reviews of local files.');
+  if((await Promise.all(pages.map(page=>this.reviewPageAllowed(page,project)))).some(allowed=>!allowed))throw new Problem(400,'Every page or file must belong to this project’s approved locations');
+  if(!Array.isArray(input.recipients)||input.recipients.length<1||input.recipients.length>20)throw new Problem(400,'Provide 1–20 recipient emails');
+  const recipients=[...new Set<string>(input.recipients.map(normalizeEmail))];
+  const notes=textInput(input.notes??'','review notes',2000,0);
+  const invitation=await this.createInvitation(user,{projectId:input.projectId,rules:recipients,hours:input.hours??72});
+  await this.db.collection('invitations').updateOne({_id:oid(invitation.id)},{$set:{kind:'review',reviewPages:pages,reviewNotes:notes,reviewMode:project.visitorFeedback===true?'visitor':'extension',deliveries:[]}});
+  const uploaded=pages.filter(page=>new URL(page).origin===new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin&&/^\/files\/[a-f0-9]{24}$/.test(new URL(page).pathname));
+  return {...invitation,projectName:project.name as string,pages,recipients,notes,visitorFeedback:project.visitorFeedback===true,uploadedFiles:uploaded.length>0,filesOnly:uploaded.length===pages.length};
+ }
+ async recordReviewDelivery(id:string,email:string,status:'sent'|'captured'|'failed'){
+  await this.db.collection('invitations').updateOne({_id:oid(id)},{$push:{deliveries:{email,status,at:new Date()}}} as any);
+ }
+ async invitation(token:string) {
+  return this.db.collection('invitations').findOne({hash:hash(token),expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
+ }
+ private async visitorUser(email:string,name:unknown){
+  if(email.endsWith('@guest.invalid'))throw new Problem(400,'Invalid email');
+  const label=textInput(name??'','name',80,0)||'Guest';
+  return this.emailUser(email,{role:'member',guest:true,name:label,contactEmail:email});
+ }
+ async updateProject(user:User,id:string,input:any){
+  requireAdmin(user);await this.project(id);
+  const changes:Record<string,unknown>={};
+  if(input.origins!==undefined){
+   if(!Array.isArray(input.origins)||input.origins.length<1||input.origins.length>20)throw new Problem(400,'Provide 1–20 website or file locations');
+   changes.origins=[...new Set(input.origins.map(projectLocation))];
+  }
+  if(input.memberEmails!==undefined){
+   if(!Array.isArray(input.memberEmails)||input.memberEmails.length>100)throw new Problem(400,'Provide up to 100 member email addresses');
+   changes.memberEmails=[...new Set(input.memberEmails.map(normalizeEmail))];
+  }
+  if(input.visitorFeedback!==undefined){
+   if(typeof input.visitorFeedback!=='boolean')throw new Problem(400,'Choose whether visitor feedback is enabled');
+   changes.visitorFeedback=input.visitorFeedback;
+  }
+  if(!Object.keys(changes).length)throw new Problem(400,'No project settings provided');
+  await this.db.collection('projects').updateOne({_id:oid(id)},{$set:changes});return this.project(id);
+ }
+ async setVisitorFeedback(user:User,id:string,enabled:unknown){
+  return this.updateProject(user,id,{visitorFeedback:enabled});
+ }
+ async visitorProject(id:string){
+  const project=await this.project(id);if(project.visitorFeedback!==true)throw new Problem(404,'Visitor feedback is not available for this project');return project;
+ }
+ async submitVisitorFeedback(id:string,input:any){
+  const project=await this.visitorProject(id),page=canonicalPage(input.page);
+  if(!projectPageAllowed(page,project.origins))throw new Problem(403,'Page origin is not allowed for this project');
+  const email=normalizeEmail(input.email);
+  const title=textInput(input.title,'title',200),description=textInput(input.description??'','description',10000,0);
+  return this.createReport(()=>this.visitorUser(email,input.name),{projectId:id,page,title,description,pin:input.pin,environment:'production',screenshot:input.screenshot,screenshotPin:input.screenshotPin,viewport:input.viewport});
+ }
+ async portalExtensionCode(user:User,projectId:string) {
+  if(user.guest||!allowedEmail(user.email,process.env.ALLOWED_EMAIL_DOMAINS||''))throw new Problem(403,'Workspace sign-in required');
+  await this.project(projectId);
+  const token=secret(),expiresAt=new Date(Date.now()+7*86400e3);
+  const invitation=await this.db.collection('invitations').insertOne({hash:hash(token),projectId,rules:[user.email],createdBy:String(user._id),createdAt:new Date(),expiresAt});
+  const code=randomInt(0,100000000).toString().padStart(8,'0');
+  const codeExpiresAt=new Date(Date.now()+15*60e3);
+  await this.db.collection<any>('extensionCodes').replaceOne({_id:hash(user.email)},
+   {_id:hash(user.email),email:user.email,codeHash:this.codeHash(user.email,code),invitationId:invitation.insertedId,attempts:0,expiresAt:codeExpiresAt},{upsert:true});
+  return {email:user.email,code,expiresAt:codeExpiresAt,accessExpiresAt:expiresAt};
+ }
+ async requestExtensionCode(token:string,input:string) {
+  const email=normalizeEmail(input),invite=await this.invitation(token);
+  if(!invite||!approvedExtensionEmail(email,invite.rules))return null;
+  const code=randomInt(0,100000000).toString().padStart(8,'0');
+  // One current challenge per email, across invitations. Resends replace the old code.
+  await this.db.collection<any>('extensionCodes').replaceOne({_id:hash(email)},
+   {_id:hash(email),email,codeHash:this.codeHash(email,code),invitationId:invite._id,attempts:0,expiresAt:invite.expiresAt},{upsert:true});
+  return {code,expiresAt:invite.expiresAt};
+ }
+ async exchangeExtensionCode(input:string,code:string) {
+  let email:string;try{email=normalizeEmail(input);}catch{return null;}
+  if(typeof code!=='string'||!/^\d{8}$/.test(code))return null;
+  const codeHash=this.codeHash(email,code),query={_id:hash(email),expiresAt:{$gt:new Date()},attempts:{$lt:5}};
+  const challenge=await this.db.collection<any>('extensionCodes').findOneAndDelete({...query,codeHash});
+  if(!challenge){await this.db.collection<any>('extensionCodes').updateOne({...query,codeHash:{$ne:codeHash}},{$inc:{attempts:1}});return null;}
+  const invite=await this.db.collection('invitations').findOne({_id:challenge.invitationId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
+  if(!invite||!approvedExtensionEmail(email,invite.rules))return null;
+  const user=await this.verifiedUser(email,'member');
+  const token=secret(),id=new ObjectId();
+  await this.db.collection('devices').insertOne({_id:id,hash:hash(token),userId:user._id,email,invitationId:invite._id,projectId:invite.projectId,name:email+' · Chrome',createdAt:new Date(),expiresAt:invite.expiresAt});
+  return {token,id:String(id),projectId:invite.projectId,expiresAt:invite.expiresAt};
+ }
+ async revokeInvitation(user:User,id:string) {
+  requireAdmin(user);await this.db.collection('invitations').updateOne({_id:oid(id)},{$set:{revokedAt:new Date()}});
+ }
+ async device(token:string) {
+  const device=await this.db.collection('devices').findOne({hash:hash(token),expiresAt:{$gt:new Date()}});
+  // Devices issued by the old shared pairing flow must sign in with an approved email.
+  if(!device?.invitationId)return null;
+  const invite=await this.db.collection('invitations').findOne({_id:device.invitationId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
+  return invite&&approvedExtensionEmail(device.email,invite.rules)?device:null;
+ }
+ async extensionProjects(user:User,homeProjectId:string){
+  if(extensionWorkspaceEmail(user.email))return this.db.collection('projects').find({}).toArray();
+  const invitations=await this.db.collection('invitations').find({expiresAt:{$gt:new Date()},revokedAt:{$exists:false}}).toArray();
+  const ids=new Set([homeProjectId,...invitations.filter(invite=>approvedExtensionEmail(user.email,invite.rules)).map(invite=>invite.projectId)]);
+  return this.db.collection('projects').find({$or:[{_id:{$in:[...ids].map(id=>oid(id))}},{memberEmails:user.email},{createdBy:String(user._id)}]}).toArray();
+ }
+ async revoke(user:User,id:string) {await this.db.collection('devices').deleteOne({_id:oid(id),...(user.role==='admin'?{}:{userId:user._id})});}
+ async createApiKey(user:User,input:any){
+  requireAdmin(user);
+  const name=textInput(input.name,'key name',100);
+  const projectId=input.projectId!==undefined&&input.projectId!==null&&input.projectId!==''?textInput(input.projectId,'project ID',24):null;
+  if(projectId)await this.project(projectId);
+  const scopes=apiKeyScopesInput(input.scopes);
+  const expiresAt=apiKeyExpiry(input.days);
+  const token='fnk_'+secret(),prefix=token.slice(0,12);
+  const record:ApiKey={_id:new ObjectId(),name,prefix,hash:hash(token),projectId,scopes,createdBy:user._id,createdAt:new Date(),expiresAt,lastUsedAt:null};
+  await this.db.collection<ApiKey>('apiKeys').insertOne(record);
+  const {hash:_,...key}=record;
+  return {key,token};
+ }
+ async listApiKeys(user:User){
+  requireAdmin(user);
+  return this.db.collection<ApiKey>('apiKeys').find({},{projection:{hash:0}}).sort({createdAt:-1}).limit(200).toArray();
+ }
+ async revokeApiKey(user:User,id:string){
+  requireAdmin(user);
+  const result=await this.db.collection<ApiKey>('apiKeys').updateOne({_id:oid(id)},{$set:{revokedAt:new Date()}});
+  if(!result.matchedCount)throw new Problem(404,'API key not found');
+ }
+ async authenticateApiKey(rawToken:string){
+  if(!/^fnk_[A-Za-z0-9_-]{43}$/.test(rawToken))return null;
+  const now=new Date();
+  const apiKey=await this.db.collection<ApiKey>('apiKeys').findOneAndUpdate(
+   {hash:hash(rawToken),revokedAt:{$exists:false},$or:[{expiresAt:null},{expiresAt:{$gt:now}}]},
+   {$set:{lastUsedAt:now}},
+   {projection:{hash:0},returnDocument:'after'}
+  );
+  if(!apiKey)return null;
+  const creator=await this.db.collection<User>('users').findOne({_id:apiKey.createdBy});
+  if(!creator)return null;
+  const user=await this.ensureProfile(creator);
+  return {apiKey,user};
+ }
+ private async resolveAssigneeIds(input:any,allowEmails=true):Promise<string[]|undefined>{
+  const keys=allowEmails?(['assigneeIds','assigneeEmails','assigneeId','assigneeEmail'] as const):(['assigneeIds','assigneeId'] as const);
+  const present=keys.filter(key=>input[key]!==undefined);
+  if(!present.length)return undefined;
+  if(present.length>1)throw new Problem(400,allowEmails?'Provide only one of assigneeIds, assigneeEmails, assigneeId, or assigneeEmail':'Provide either assigneeIds or assigneeId, not both');
+  const key=present[0];
+  const value=input[key];
+  if(key==='assigneeIds'){
+   if(value===null)return [];
+   if(!Array.isArray(value)||value.length>20)throw new Problem(400,'Provide up to 20 assignees');
+   const ids:string[]=[];
+   for(const item of value){
+    if(typeof item!=='string')throw new Problem(400,'Invalid assignee ID');
+    const id=String(oid(item));
+    if(!ids.includes(id))ids.push(id);
+   }
+   if(!ids.length)return [];
+   const found=await this.db.collection<User>('users').find({_id:{$in:ids.map(id=>oid(id))},guest:{$ne:true}},{projection:{_id:1}}).toArray();
+   if(found.length!==ids.length)throw new Problem(400,'Unknown assignee');
+   return ids;
+  }
+  if(key==='assigneeEmails'){
+   if(value===null)return [];
+   if(!Array.isArray(value)||value.length>20)throw new Problem(400,'Provide up to 20 assignees');
+   const emails:string[]=[];
+   for(const item of value){
+    const email=normalizeEmail(item);
+    if(!emails.includes(email))emails.push(email);
+   }
+   if(!emails.length)return [];
+   const found=await this.db.collection<User>('users').find({email:{$in:emails},guest:{$ne:true}},{projection:{_id:1,email:1}}).toArray();
+   const byEmail=new Map(found.map(u=>[u.email,String(u._id)]));
+   const ids:string[]=[];
+   for(const email of emails){
+    const id=byEmail.get(email);
+    if(!id)throw new Problem(400,'Unknown assignee');
+    ids.push(id);
+   }
+   return ids;
+  }
+  if(key==='assigneeId'){
+   if(value===null||value==='')return [];
+   const assignee=await this.db.collection<User>('users').findOne({_id:oid(value),guest:{$ne:true}},{projection:{_id:1}});
+   if(!assignee)throw new Problem(400,'Unknown assignee');
+   return [String(assignee._id)];
+  }
+  if(key==='assigneeEmail'){
+   if(value===null||value==='')return [];
+   const email=normalizeEmail(value);
+   const assignee=await this.db.collection<User>('users').findOne({email,guest:{$ne:true}},{projection:{_id:1}});
+   if(!assignee)throw new Problem(400,'Unknown assignee');
+   return [String(assignee._id)];
+  }
+  return undefined;
+ }
+ async createExternalIssue(apiKey:ApiKey,creator:User,input:any,idempotencyKey?:string){
+  let projectId:string;
+  const requestedProject=input.projectId!==undefined&&input.projectId!==null&&input.projectId!==''?textInput(input.projectId,'projectId',24):undefined;
+  if(apiKey.projectId){
+   if(requestedProject&&requestedProject!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
+   projectId=apiKey.projectId;
+  }else{
+   if(!requestedProject)throw new Problem(400,'projectId is required for workspace-wide API keys','PROJECT_REQUIRED');
+   projectId=requestedProject;
+  }
+  const project=await this.project(projectId);
+  const rawExternalId=input.externalId!==undefined&&input.externalId!==null&&input.externalId!==''?input.externalId:idempotencyKey;
+  const externalId=rawExternalId!==undefined&&rawExternalId!==null&&rawExternalId!==''?textInput(rawExternalId,'externalId',200):undefined;
+  if(externalId){
+   const existing=await this.db.collection('reports').findOne({projectId,externalId},{projection:{screenshot:0}});
+   if(existing)return {report:presentReport(existing),created:false};
+  }
+  const rawPage=input.page!==undefined&&input.page!==null&&input.page!==''?input.page:(input.url!==undefined&&input.url!==null&&input.url!==''?input.url:undefined);
+  const defaultOrigin=(project.origins as string[]).find(o=>!o.startsWith('file:'))||(project.origins as string[])[0];
+  const page=canonicalPage(rawPage??defaultOrigin);
+  if(page.startsWith('file:')&&!await this.reviewPageAllowed(page,project))throw new Problem(403,'File location is not allowed for this project');
+  const environment=input.environment!==undefined&&input.environment!==null&&input.environment!==''?textInput(input.environment,'environment',80):'api';
+  const source=input.source!==undefined&&input.source!==null&&input.source!==''?textInput(input.source,'source',60):undefined;
+  const externalUrl=optionalExternalUrl(input.externalUrl);
+  const metadata=metadataInput(input.metadata);
+  let status='open';
+  if(input.status!==undefined&&input.status!==null&&input.status!==''){
+   if(!statuses.includes(input.status))throw new Problem(400,'Invalid status');
+   status=input.status;
+  }
+  const assigneeIds=(await this.resolveAssigneeIds(input,true))??[];
+  const assigneeId=assigneeIds[0]??null;
+  let reporterResolver:User|(()=>Promise<User>)=creator;
+  if(input.reporter!==undefined&&input.reporter!==null){
+   if(typeof input.reporter!=='object'||Array.isArray(input.reporter))throw new Problem(400,'reporter must be an object with email and optional name');
+   const email=normalizeEmail(input.reporter.email);
+   reporterResolver=()=>this.visitorUser(email,input.reporter.name);
+  }else if(input.reporterEmail!==undefined&&input.reporterEmail!==null&&input.reporterEmail!==''){
+   const email=normalizeEmail(input.reporterEmail);
+   reporterResolver=()=>this.visitorUser(email,input.reporterName);
+  }
+  const report:any={_id:new ObjectId(),projectId,page,environment,title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status,assigneeId,assigneeIds,createdAt:new Date(),updatedAt:new Date(),hasScreenshot:false,apiSubmitted:true,apiKeyId:String(apiKey._id)};
+  if(source)report.source=source;
+  if(externalId)report.externalId=externalId;
+  if(externalUrl)report.externalUrl=externalUrl;
+  if(metadata)report.metadata=metadata;
+  if(input.pdfPin!==undefined){if(!page.startsWith('file:'))throw new Problem(400,'PDF pins require a local file URL');report.pdfPin=pdfPinInput(input.pdfPin);}
+  if(input.viewport){const {width,height}=input.viewport;if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width>20000||height>20000)throw new Problem(400,'Invalid viewport');report.viewport={width,height};}
+  let shot:Buffer|undefined;
+  if(input.screenshot){
+   if(typeof input.screenshot!=='string'||input.screenshot.length>2800000||!/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(input.screenshot))throw new Problem(400,'PNG screenshot too large or invalid (2 MB max)');
+   shot=Buffer.from(input.screenshot.split(',')[1],'base64');if(shot.length>2*1024*1024||!shot.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw new Problem(400,'Invalid PNG');report.hasScreenshot=true;
+  }
+  if(report.pdfPin&&!report.hasScreenshot)throw new Problem(400,'PDF pins require a screenshot');
+  if(input.screenshotPin!==undefined){if(!report.hasScreenshot)throw new Problem(400,'A screenshot is required for its pin position');report.screenshotPin=screenshotPinInput(input.screenshotPin);}
+  if(report.pdfPin)report.screenshotPin={x:report.pdfPin.x,y:report.pdfPin.y};
+  report.visitorSubmitted=typeof reporterResolver==='function';
+  const reporterUser=typeof reporterResolver==='function'?await reporterResolver():reporterResolver;
+  report.reporterId=String(reporterUser._id);
+  report.feedbackNumber=await this.nextFeedbackNumber(projectId,page);
+  try{
+   await this.db.collection('reports').insertOne({...report,...(shot?{screenshot:new Binary(shot)}:{})});
+  }catch(error){
+   if((error as {code?:number}).code===11000&&externalId){
+    const existing=await this.db.collection('reports').findOne({projectId,externalId},{projection:{screenshot:0}});
+    if(existing)return {report:presentReport(existing),created:false};
+   }
+   throw error;
+  }
+  const notifyRecipients=assigneeIds.filter(id=>id!==report.reporterId);
+  if(notifyRecipients.length){
+   await this.createNotifications(notifyRecipients.map(recipientId=>({
+    recipientId,
+    actorId:report.reporterId,
+    kind:'assignment' as const,
+    reportId:String(report._id),
+    projectId:report.projectId,
+    reportTitle:report.title,
+    createdAt:report.createdAt
+   })));
+  }
+  return {report:presentReport(report),created:true};
+ }
+ async listExternalIssues(apiKey:ApiKey,params:URLSearchParams){
+  const scoped=new URLSearchParams(params);
+  if(apiKey.projectId){
+   const requested=scoped.get('projectId');
+   if(requested&&requested!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
+   scoped.set('projectId',apiKey.projectId);
+  }
+  const offset=Number(scoped.get('offset')||0);
+  if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid offset');
+  const rawLimit=scoped.get('limit');
+  const limit=rawLimit===null||rawLimit===''?50:Number(rawLimit);
+  if(!Number.isSafeInteger(limit)||limit<1||limit>200)throw new Problem(400,'Limit must be between 1 and 200');
+  const filter=reportFilter(scoped);
+  const [reports,total]=await Promise.all([
+   this.db.collection('reports').find(filter,{projection:{screenshot:0}}).sort({createdAt:-1,_id:-1}).skip(offset).limit(limit).toArray(),
+   this.db.collection('reports').countDocuments(filter)
+  ]);
+  return {reports:reports.map(presentReport),total,limit,offset};
+ }
+ async updateExternalIssue(apiKey:ApiKey,creator:User,id:string,input:any){
+  const detail=await this.detail(id);
+  if(apiKey.projectId&&detail.report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
+  const assigneeIds=await this.resolveAssigneeIds(input,true);
+  const payload:Record<string,unknown>={};
+  if(input.status!==undefined)payload.status=input.status;
+  if(assigneeIds!==undefined)payload.assigneeIds=assigneeIds;
+  if(input.pdfPin!==undefined)payload.pdfPin=input.pdfPin;
+  if(input.screenshotPin!==undefined)payload.screenshotPin=input.screenshotPin;
+  if(!Object.keys(payload).length)throw new Problem(400,'Provide status or assignees to update');
+  return this.updateReport(creator,id,payload);
+ }
+ async addExternalComment(apiKey:ApiKey,creator:User,id:string,input:any){
+  const detail=await this.detail(id);
+  if(apiKey.projectId&&detail.report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
+  let author:User=creator;
+  if(input.author!==undefined&&input.author!==null){
+   if(typeof input.author!=='object'||Array.isArray(input.author))throw new Problem(400,'author must be an object with email and optional name');
+   const email=normalizeEmail(input.author.email);
+   author=await this.visitorUser(email,input.author.name);
+  }
+  return this.addComment(author,id,input.body);
+ }
+ async createReport(user:User|(()=>Promise<User>),input:any) {
+  const projectId=textInput(input.projectId,'project ID',24);const project=await this.project(projectId);
+  const page=canonicalPage(input.page);if(page.startsWith('file:')&&!await this.reviewPageAllowed(page,project))throw new Problem(403,'File location is not allowed for this project');
+  const report:any={_id:new ObjectId(),projectId,page,environment:textInput(input.environment,'environment',80),title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status:'open',assigneeId:null,assigneeIds:[],createdAt:new Date(),updatedAt:new Date(),hasScreenshot:false};
+  if(input.pdfPin!==undefined){if(!page.startsWith('file:'))throw new Problem(400,'PDF pins require a local file URL');report.pdfPin=pdfPinInput(input.pdfPin);}
+  if(input.viewport) {const {width,height}=input.viewport;if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width>20000||height>20000)throw new Problem(400,'Invalid viewport');report.viewport={width,height};}
+  let shot:Buffer|undefined;
+  if(input.screenshot) {
+   if(typeof input.screenshot!=='string'||input.screenshot.length>2800000||!/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(input.screenshot))throw new Problem(400,'PNG screenshot too large or invalid (2 MB max)');
+   shot=Buffer.from(input.screenshot.split(',')[1],'base64');if(shot.length>2*1024*1024||!shot.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw new Problem(400,'Invalid PNG');report.hasScreenshot=true;
+  }
+  if(report.pdfPin&&!report.hasScreenshot)throw new Problem(400,'PDF pins require a screenshot');
+  if(input.screenshotPin!==undefined){if(!report.hasScreenshot)throw new Problem(400,'A screenshot is required for its pin position');report.screenshotPin=screenshotPinInput(input.screenshotPin);}
+  if(report.pdfPin)report.screenshotPin={x:report.pdfPin.x,y:report.pdfPin.y};
+  report.visitorSubmitted=typeof user==='function';
+  if(typeof user==='function')user=await user();
+  report.reporterId=String(user._id);
+  report.feedbackNumber=await this.nextFeedbackNumber(projectId,page);
+  // Binary is embedded in the same bounded document: report and screenshot are atomic.
+  await this.db.collection('reports').insertOne({...report,...(shot?{screenshot:new Binary(shot)}:{})});return report;
+ }
+ async reports(params:URLSearchParams) {
+  const offset=Number(params.get('offset')||0);if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid report offset');
+  return (await this.db.collection('reports').find(reportFilter(params),{projection:{screenshot:0}}).sort({createdAt:-1,_id:-1}).skip(offset).limit(200).toArray()).map(presentReport);
+ }
+ async detail(id:string) {
+  const report=await this.db.collection('reports').findOne({_id:oid(id)},{projection:{screenshot:0}});if(!report)throw new Problem(404,'Report not found');
+  const comments=await this.db.collection('comments').find({reportId:id}).sort({createdAt:1}).limit(300).toArray();
+  const ids=comments.flatMap(comment=>(comment.mentions||[]).filter((person:any)=>!person.username&&/^[a-f0-9]{24}$/.test(person._id)).map((person:any)=>oid(person._id)));
+  const people=ids.length?await this.db.collection<User>('users').find({_id:{$in:ids}},{projection:{username:1}}).toArray():[];
+  for(const comment of comments)comment.mentions=(comment.mentions||[]).map((person:any)=>({...person,username:person.username||people.find(user=>String(user._id)===person._id)?.username}));
+  return {report:presentReport(report),comments};
+ }
+ async userProfile(id:string,page=1){
+  const users=this.db.collection<User>('users');
+  const projection={email:1,contactEmail:1,name:1,firstName:1,lastName:1,username:1,role:1,guest:1,mergedInto:1,avatarVersion:1};
+  let person=await users.findOne({_id:oid(id)},{projection});
+  if(person?.mergedInto)person=await users.findOne({_id:person.mergedInto},{projection});
+  if(!person)throw new Problem(404,'User not found');
+  id=String(person._id);
+  if(!Number.isSafeInteger(page)||page<1)throw new Problem(400,'Invalid profile page');
+  const [result]=await this.db.collection('reports').aggregate([
+   {$project:{screenshot:0}},
+   {$lookup:{from:'comments',let:{reportId:{$toString:'$_id'}},pipeline:[{$match:{$expr:{$eq:['$reportId','$$reportId']},$or:[{authorId:id},{'mentions._id':id}]}},{$project:{authorId:1,mentions:1}}],as:'participation'}},
+   {$set:{involvement:{reported:{$eq:['$reporterId',id]},assigned:{$or:[{$eq:['$assigneeId',id]},{$in:[id,{$ifNull:['$assigneeIds',[]]}]}]},commented:{$in:[id,'$participation.authorId']},mentioned:{$anyElementTrue:{$map:{input:'$participation',as:'comment',in:{$in:[id,{$ifNull:['$$comment.mentions._id',[]]}]}}}}}}},
+   {$match:{$or:[{'involvement.reported':true},{'involvement.assigned':true},{'involvement.commented':true},{'involvement.mentioned':true}]}},
+   {$facet:{feedback:[{$sort:{updatedAt:-1,_id:-1}},{$skip:(page-1)*50},{$limit:50},{$project:{title:1,page:1,projectId:1,status:1,updatedAt:1,involvement:1,visitorSubmitted:1}}],projects:[{$group:{_id:'$projectId',feedbackCount:{$sum:1}}}],total:[{$count:'count'}]}}
+  ]).toArray();
+  const invites=person.guest?[]:await this.db.collection('invitations').find({expiresAt:{$gt:new Date()},revokedAt:{$exists:false}},{projection:{projectId:1,rules:1}}).toArray();
+  const ids=new Set<string>(result.projects.map((project:any)=>project._id));
+  for(const invite of invites)if(approvedExtensionEmail(person.email,invite.rules))ids.add(invite.projectId);
+  const projects=await this.db.collection('projects').find({$or:[{_id:{$in:[...ids].filter(id=>/^[a-f0-9]{24}$/.test(id)).map(id=>oid(id))}},{createdBy:{$in:[id,person._id]}},{memberEmails:person.email}]},{projection:{name:1}}).sort({name:1}).toArray();
+  return {person:{...presentUser(person),email:person.guest?undefined:person.email},projects:projects.map(project=>({...project,feedbackCount:result.projects.find((item:any)=>item._id===String(project._id))?.feedbackCount||0})),feedback:result.feedback,total:result.total[0]?.count||0,page,pageSize:50};
+ }
+ async mentionableUsers(projectId:string) {
+  const project=await this.project(projectId);
+  const invites=await this.db.collection('invitations').find({projectId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}}).toArray();
+  const users=await this.db.collection<User>('users').find({guest:{$ne:true}},{projection:{email:1,name:1,firstName:1,lastName:1,username:1,role:1,avatarVersion:1}}).limit(500).toArray();
+  return users.filter(user=>extensionWorkspaceEmail(user.email)||(project.memberEmails||[]).includes(user.email)||invites.some(invite=>approvedExtensionEmail(user.email,invite.rules))).map(user=>({_id:String(user._id),email:user.email,username:user.username,firstName:user.firstName,lastName:user.lastName,avatarUrl:avatarUrlFor(user._id,user.avatarVersion)}));
+ }
+ async addComment(user:User,id:string,body:unknown) {
+  const {report}=await this.detail(id),text=textInput(body,'comment',5000);
+  const people=await this.mentionableUsers(report.projectId);
+  const ids=new Set(mentionParts(text,people).map(part=>part.userId).filter(Boolean));
+  const mentions=people.filter(person=>ids.has(person._id)).map(({_id,email,username,firstName,lastName})=>({_id,email,username,firstName,lastName}));
+  const now=new Date();
+  const comment={_id:new ObjectId(),reportId:id,authorId:String(user._id),body:text,mentions,createdAt:now};
+  await this.db.collection('comments').insertOne(comment);
+  const actorId=String(user._id);
+  const recipients=mentions.filter(person=>person._id!==actorId);
+  if(recipients.length){
+   await this.createNotifications(recipients.map(person=>({
+    recipientId:person._id,
+    actorId,
+    kind:'mention' as const,
+    reportId:String(report._id),
+    projectId:report.projectId,
+    reportTitle:report.title,
+    commentId:String(comment._id),
+    commentBody:text,
+    mentions:mentions.map(m=>({_id:m._id,email:m.email,username:m.username})),
+    createdAt:now
+   })));
+  }
+  return comment;
+ }
+ async updateReport(user:User,id:string,input:any) {
+  const {report:previous}=await this.detail(id);const now=new Date();const update:Record<string,unknown>={updatedAt:now};
+  if(input.pdfPin!==undefined)throw new Problem(400,'PDF pins are set when feedback is captured');
+  if(input.screenshotPin!==undefined)throw new Problem(400,'Screenshot pin positions are set when feedback is captured');
+  if(input.status!==undefined){if(!statuses.includes(input.status))throw new Problem(400,'Invalid status');update.status=input.status;}
+  const previousAssignees=new Set(reportAssigneeIds(previous));
+  const nextAssignees=await this.resolveAssigneeIds(input,false);
+  if(nextAssignees!==undefined){
+   update.assigneeIds=nextAssignees;
+   update.assigneeId=nextAssignees[0]??null;
+  }
+  await this.db.collection('reports').updateOne({_id:oid(id)},{$set:update});
+  const updated=(await this.detail(id)).report;
+  if(nextAssignees!==undefined){
+   const actorId=String(user._id);
+   const added=nextAssignees.filter(assigneeId=>!previousAssignees.has(assigneeId)&&assigneeId!==actorId);
+   if(added.length){
+    await this.createNotifications(added.map(recipientId=>({
+     recipientId,
+     actorId,
+     kind:'assignment' as const,
+     reportId:String(updated._id),
+     projectId:updated.projectId,
+     reportTitle:updated.title,
+     createdAt:now
+    })));
+   }
+  }
+  return updated;
+ }
+ private async createNotifications(items:Array<Omit<NotificationRecord,'_id'|'readAt'|'createdAt'>&{createdAt?:Date}>){
+  const docs:NotificationRecord[]=items
+   .filter(item=>item.recipientId&&item.recipientId!==item.actorId)
+   .map(item=>({
+    _id:new ObjectId(),
+    recipientId:item.recipientId,
+    actorId:item.actorId,
+    kind:item.kind,
+    reportId:item.reportId,
+    projectId:item.projectId,
+    reportTitle:item.reportTitle,
+    ...(item.commentId?{commentId:item.commentId}:{}),
+    ...(item.commentBody!==undefined?{commentBody:item.commentBody}:{}),
+    ...(item.mentions?{mentions:item.mentions}:{}),
+    readAt:null,
+    createdAt:item.createdAt??new Date()
+   }));
+  if(docs.length)await this.db.collection<NotificationRecord>('notifications').insertMany(docs);
+ }
+ async unreadNotificationCount(user:User):Promise<number>{
+  return this.db.collection<NotificationRecord>('notifications').countDocuments({recipientId:String(user._id),readAt:null});
+ }
+ async listNotifications(user:User,params?:URLSearchParams){
+  const recipientId=String(user._id);
+  const filter=(params?.get('filter')||'all') as NotificationFilter;
+  if(!['all','unread','mention','assignment'].includes(filter))throw new Problem(400,'Invalid notification filter');
+  const offset=Number(params?.get('offset')||0);
+  if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid notification offset');
+  const rawLimit=params?.get('limit');
+  const limit=rawLimit===null||rawLimit===undefined||rawLimit===''?50:Number(rawLimit);
+  if(!Number.isSafeInteger(limit)||limit<1||limit>200)throw new Problem(400,'Limit must be between 1 and 200');
+  const query:Record<string,unknown>={recipientId};
+  if(filter==='unread')query.readAt=null;
+  else if(filter==='mention'||filter==='assignment')query.kind=filter;
+  const col=this.db.collection<NotificationRecord>('notifications');
+  const [items,total,unreadCount]=await Promise.all([
+   col.find(query).sort({createdAt:-1,_id:-1}).skip(offset).limit(limit).toArray(),
+   col.countDocuments(query),
+   col.countDocuments({recipientId,readAt:null})
+  ]);
+  const isHexId=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{24}$/.test(v);
+  const reportIds=[...new Set(items.map(item=>item.reportId).filter(isHexId))].map(id=>oid(id));
+  const projectIds=[...new Set(items.map(item=>item.projectId).filter(isHexId))].map(id=>oid(id));
+  const userIds=[...new Set([
+   ...items.map(item=>item.actorId).filter(isHexId),
+   ...items.flatMap(item=>(item.mentions||[]).map(m=>m._id).filter(isHexId))
+  ])].map(id=>oid(id));
+  const [reports,projects,users]=await Promise.all([
+   reportIds.length?this.db.collection('reports').find({_id:{$in:reportIds}},{projection:{title:1,status:1,projectId:1,environment:1,page:1}}).toArray():Promise.resolve([]),
+   projectIds.length?this.db.collection('projects').find({_id:{$in:projectIds}},{projection:{name:1}}).toArray():Promise.resolve([]),
+   userIds.length?this.db.collection<User>('users').find({_id:{$in:userIds}},{projection:{email:1,role:1,name:1,firstName:1,lastName:1,username:1,guest:1,avatarVersion:1}}).toArray():Promise.resolve([])
+  ]);
+  const reportsById=new Map(reports.map(r=>[String(r._id),r]));
+  const projectsById=new Map(projects.map(p=>[String(p._id),p]));
+  const usersById=new Map(users.map(u=>[String(u._id),u]));
+  const notifications=items.map(item=>{
+   const report=reportsById.get(item.reportId);
+   const project=projectsById.get(report?.projectId||item.projectId);
+   const actor=usersById.get(item.actorId);
+   return {
+    ...item,
+    reportTitle:(report?.title as string|undefined)??item.reportTitle,
+    reportStatus:(report?.status as string|undefined)??null,
+    reportEnvironment:(report?.environment as string|undefined)??null,
+    projectName:(project?.name as string|undefined)??null,
+    actor:actor?{
+     _id:String(actor._id),
+     name:actor.name,
+     firstName:actor.firstName,
+     lastName:actor.lastName,
+     username:actor.username,
+     guest:actor.guest,
+     avatarUrl:avatarUrlFor(actor._id,actor.avatarVersion),
+     ...(actor.guest?{}:{email:actor.email})
+    }:null,
+    ...(item.kind==='mention'?{
+     mentions:(item.mentions||[]).map(person=>({
+      ...person,
+      username:usersById.get(person._id)?.username||person.username
+     }))
+    }:{})
+   };
+  });
+  return {notifications,total,unreadCount,limit,offset};
+ }
+ async markNotificationRead(user:User,id:string,read=true){
+  const readAt=read?new Date():null;
+  const notification=await this.db.collection<NotificationRecord>('notifications').findOneAndUpdate(
+   {_id:oid(id),recipientId:String(user._id)},
+   {$set:{readAt}},
+   {returnDocument:'after'}
+  );
+  if(!notification)throw new Problem(404,'Notification not found');
+  const unreadCount=await this.unreadNotificationCount(user);
+  return {notification,unreadCount};
+ }
+ async markAllNotificationsRead(user:User){
+  await this.db.collection<NotificationRecord>('notifications').updateMany(
+   {recipientId:String(user._id),readAt:null},
+   {$set:{readAt:new Date()}}
+  );
+  return {ok:true,unreadCount:0};
+ }
+ async screenshot(id:string) {const report=await this.db.collection('reports').findOne({_id:oid(id)},{projection:{screenshot:1}});return report?.screenshot?{bytes:Buffer.from(report.screenshot.buffer),type:'image/png'}:null;}
+ async getBranding():Promise<PublicBranding> {
+  const doc=await this.db.collection<{_id:string;[key:string]:any}>('settings').findOne({_id:'branding'},{projection:{'logo.bytes':0,'favicon.bytes':0}});
+  if(!doc)return {...DEFAULT_BRANDING};
+  const accentColor=normalizeHexColor(doc.accentColor)||DEFAULT_BRANDING.accentColor;
+  return {
+   appName:typeof doc.appName==='string'&&doc.appName.trim()?doc.appName:DEFAULT_BRANDING.appName,
+   workspaceLabel:typeof doc.workspaceLabel==='string'?doc.workspaceLabel:DEFAULT_BRANDING.workspaceLabel,
+   loginHeadline:typeof doc.loginHeadline==='string'&&doc.loginHeadline.trim()?doc.loginHeadline:DEFAULT_BRANDING.loginHeadline,
+   loginSubtitle:typeof doc.loginSubtitle==='string'?doc.loginSubtitle:DEFAULT_BRANDING.loginSubtitle,
+   accentColor,
+   logoIncludesName:doc.logoIncludesName===true,
+   logoUrl:doc.logo?.version?`/api/branding/logo?v=${encodeURIComponent(doc.logo.version)}`:null,
+   faviconUrl:doc.favicon?.version?`/api/branding/favicon?v=${encodeURIComponent(doc.favicon.version)}`:null,
+   updatedAt:doc.updatedAt?new Date(doc.updatedAt).toISOString():null
+  };
+ }
+ async updateBranding(user:User,input:any):Promise<PublicBranding> {
+  requireAdmin(user);
+  const changes:Record<string,unknown>={};
+  if(input.appName!==undefined){
+   const cleaned=textInput(input.appName,'app name',60,1).replace(/[\r\n\x00-\x1f]/g,' ').trim();
+   if(!cleaned)throw new Problem(400,'Invalid app name');
+   changes.appName=cleaned;
+  }
+  if(input.workspaceLabel!==undefined){
+   changes.workspaceLabel=textInput(input.workspaceLabel,'workspace label',40,0).replace(/[\r\n\x00-\x1f]/g,' ').trim();
+  }
+  if(input.loginHeadline!==undefined){
+   const cleaned=textInput(input.loginHeadline,'sign-in headline',120,1).replace(/\r\n?/g,'\n').replace(/[\x00-\x09\x0b-\x1f]/g,'').trim();
+   if(!cleaned)throw new Problem(400,'Invalid sign-in headline');
+   changes.loginHeadline=cleaned;
+  }
+  if(input.loginSubtitle!==undefined){
+   changes.loginSubtitle=textInput(input.loginSubtitle,'sign-in subtitle',240,0).replace(/[\r\n\x00-\x1f]/g,' ').trim();
+  }
+  if(input.accentColor!==undefined){
+   const color=normalizeHexColor(input.accentColor);
+   if(!color)throw new Problem(400,'App color must be a valid hex color such as #2563eb');
+   changes.accentColor=color;
+  }
+  if(input.logoIncludesName!==undefined){
+   if(typeof input.logoIncludesName!=='boolean')throw new Problem(400,'Choose whether the logo already includes the app name');
+   changes.logoIncludesName=input.logoIncludesName;
+  }
+  if(!Object.keys(changes).length)throw new Problem(400,'No branding settings provided');
+  await this.db.collection<{_id:string;[key:string]:any}>('settings').updateOne({_id:'branding'},{$set:{...changes,updatedAt:new Date(),updatedBy:String(user._id)}},{upsert:true});
+  return this.getBranding();
+ }
+ async setBrandingAsset(user:User,kind:BrandAssetKind,bytes:Buffer):Promise<PublicBranding> {
+  requireAdmin(user);
+  const type=validateBrandAsset(kind,bytes);
+  const version=randomBytes(8).toString('hex');
+  await this.db.collection<{_id:string;[key:string]:any}>('settings').updateOne(
+   {_id:'branding'},
+   {$set:{[kind]:{bytes:new Binary(bytes),type,size:bytes.length,version},updatedAt:new Date(),updatedBy:String(user._id)}},
+   {upsert:true}
+  );
+  return this.getBranding();
+ }
+ async deleteBrandingAsset(user:User,kind:BrandAssetKind):Promise<PublicBranding> {
+  requireAdmin(user);
+  await this.db.collection<{_id:string;[key:string]:any}>('settings').updateOne(
+   {_id:'branding'},
+   {$unset:{[kind]:''},$set:{updatedAt:new Date(),updatedBy:String(user._id)}}
+  );
+  return this.getBranding();
+ }
+ async getBrandingAsset(kind:BrandAssetKind):Promise<{bytes:Buffer;type:string;version:string}|null> {
+  const doc=await this.db.collection<{_id:string;[key:string]:any}>('settings').findOne({_id:'branding'},{projection:{[kind]:1}});
+  const asset=doc?.[kind];
+  if(!asset?.bytes||typeof asset.type!=='string'||typeof asset.version!=='string')return null;
+  return {bytes:Buffer.from(asset.bytes.buffer),type:asset.type,version:asset.version};
+ }
+ async resetBranding(user:User):Promise<PublicBranding> {
+  requireAdmin(user);
+  await this.db.collection<{_id:string}>('settings').deleteOne({_id:'branding'});
+  return this.getBranding();
+ }
+ async rate(key:string,max:number,windowMs=60e3) {
+  const bucket=Math.floor(Date.now()/windowMs);const id=hash(`${key}:${bucket}`);
+  const result=await this.db.collection<{_id:string;count:number;expiresAt:Date}>('rates').findOneAndUpdate({_id:id},{$inc:{count:1},$setOnInsert:{expiresAt:new Date((bucket+1)*windowMs)}},{upsert:true,returnDocument:'after'});
+  if(result!.count>max)throw new Problem(429,'Too many requests; try again later');
+ }
+}
+export function oid(value:unknown) {if(typeof value!=='string'||!/^[a-f0-9]{24}$/.test(value))throw new Problem(400,'Invalid ID');return new ObjectId(value);}
