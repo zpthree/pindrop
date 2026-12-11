@@ -2,10 +2,10 @@ import {mentionParts} from '../mentions.js';
 import {DEFAULT_BRANDING,normalizeHexColor,type PublicBranding} from '../branding.js';
 import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
-import {accessExpiry, approvalRules, approvedExtensionEmail} from './extension-access.js';
+import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAccess} from './extension-access.js';
 import { allowedEmail, extensionWorkspaceEmail, normalizeEmail, Problem, textInput, projectLocation, projectPageAllowed, canonicalPage, pinInput, pdfPinInput, screenshotPinInput, requireAdmin, reportFilter, statuses, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
-import { Db, ObjectId, Binary } from 'mongodb';
+import { type Db, ObjectId, Binary } from 'mongodb';
 export const hash = (value:string) => createHash('sha256').update(value).digest('hex');
 export const secret = () => randomBytes(32).toString('base64url');
 export type User = { _id:ObjectId; email:string; role:'admin'|'member'; guest?:boolean; mergedInto?:ObjectId; contactEmail?:string; name?:string; firstName?:string; lastName?:string; username?:string; avatarVersion?:string; avatarUrl?:string|null };
@@ -31,7 +31,7 @@ export class Store {
  constructor(public db:Db) {}
  async init() {
   await Promise.all([
-   this.db.collection('comments').createIndex({reportId:1}),
+   this.db.collection('comments').createIndex({reportId:1,createdAt:-1,_id:-1}),
    this.db.collection('notifications').createIndex({recipientId:1,createdAt:-1,_id:-1}),
    this.db.collection('notifications').createIndex({recipientId:1,readAt:1}),
    this.db.collection('users').createIndex({email:1},{unique:true}),
@@ -240,10 +240,18 @@ export class Store {
   if(!Array.isArray(input.recipients)||input.recipients.length<1||input.recipients.length>20)throw new Problem(400,'Provide 1–20 recipient emails');
   const recipients=[...new Set<string>(input.recipients.map(normalizeEmail))];
   const notes=textInput(input.notes??'','review notes',2000,0);
-  const invitation=await this.createInvitation(user,{projectId:input.projectId,rules:recipients,hours:input.hours??72});
-  await this.db.collection('invitations').updateOne({_id:oid(invitation.id)},{$set:{kind:'review',reviewPages:pages,reviewNotes:notes,reviewMode:project.visitorFeedback===true?'visitor':'extension',deliveries:[]}});
-  const uploaded=pages.filter(page=>new URL(page).origin===new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin&&/^\/files\/[a-f0-9]{24}$/.test(new URL(page).pathname));
-  return {...invitation,projectName:project.name as string,pages,recipients,notes,visitorFeedback:project.visitorFeedback===true,uploadedFiles:uploaded.length>0,filesOnly:uploaded.length===pages.length};
+  const portal=new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin;
+  const uploaded=pages.filter(page=>new URL(page).origin===portal&&/^\/files\/[a-f0-9]{24}$/.test(new URL(page).pathname));
+  const filesOnly=uploaded.length===pages.length;
+  const reviewMode=project.visitorFeedback===true?'visitor':'extension';
+  const token=secret(),expiresAt=accessExpiry(input.hours??72);
+  // Publish the access mode and recipient rules in a single write.
+  const result=await this.db.collection('invitations').insertOne({
+   hash:hash(token),projectId:input.projectId,rules:recipients,expiresAt,createdAt:new Date(),createdBy:user._id,
+   kind:'review',reviewPages:pages,reviewNotes:notes,reviewMode,filesOnly,deliveries:[]
+  });
+  const invitation={id:String(result.insertedId),token,expiresAt};
+  return {...invitation,projectName:project.name as string,pages,recipients,notes,visitorFeedback:project.visitorFeedback===true,uploadedFiles:uploaded.length>0,filesOnly};
  }
  async recordReviewDelivery(id:string,email:string,status:'sent'|'captured'|'failed'){
   await this.db.collection('invitations').updateOne({_id:oid(id)},{$push:{deliveries:{email,status,at:new Date()}}} as any);
@@ -300,7 +308,7 @@ export class Store {
  }
  async requestExtensionCode(token:string,input:string) {
   const email=normalizeEmail(input),invite=await this.invitation(token);
-  if(!invite||!approvedExtensionEmail(email,invite.rules))return null;
+  if(!invite||!grantsExtensionAccess(invite)||!approvedExtensionEmail(email,invite.rules))return null;
   const code=randomInt(0,100000000).toString().padStart(8,'0');
   // One current challenge per email, across invitations. Resends replace the old code.
   await this.db.collection<any>('extensionCodes').replaceOne({_id:hash(email)},
@@ -314,7 +322,7 @@ export class Store {
   const challenge=await this.db.collection<any>('extensionCodes').findOneAndDelete({...query,codeHash});
   if(!challenge){await this.db.collection<any>('extensionCodes').updateOne({...query,codeHash:{$ne:codeHash}},{$inc:{attempts:1}});return null;}
   const invite=await this.db.collection('invitations').findOne({_id:challenge.invitationId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
-  if(!invite||!approvedExtensionEmail(email,invite.rules))return null;
+  if(!invite||!grantsExtensionAccess(invite)||!approvedExtensionEmail(email,invite.rules))return null;
   const user=await this.verifiedUser(email,'member');
   const token=secret(),id=new ObjectId();
   await this.db.collection('devices').insertOne({_id:id,hash:hash(token),userId:user._id,email,invitationId:invite._id,projectId:invite.projectId,name:email+' · Chrome',createdAt:new Date(),expiresAt:invite.expiresAt});
@@ -328,12 +336,23 @@ export class Store {
   // Devices issued by the old shared pairing flow must sign in with an approved email.
   if(!device?.invitationId)return null;
   const invite=await this.db.collection('invitations').findOne({_id:device.invitationId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
-  return invite&&approvedExtensionEmail(device.email,invite.rules)?device:null;
+  return invite&&invite.projectId===device.projectId&&grantsExtensionAccess(invite)&&approvedExtensionEmail(device.email,invite.rules)?device:null;
+ }
+ private async activeExtensionInvitations(email?:string,projectId?:string){
+  const query={
+   expiresAt:{$gt:new Date()},revokedAt:{$exists:false},
+   ...(projectId?{projectId}:{}),
+   ...(email?{rules:{$in:[email,'@'+email.split('@')[1]]}}:{})
+  };
+  const invites=await this.db.collection('invitations').find(query,{
+   projection:{projectId:1,rules:1,kind:1,reviewMode:1,reviewPages:1,filesOnly:1}
+  }).toArray();
+  return invites.filter(invite=>grantsExtensionAccess(invite));
  }
  async extensionProjects(user:User,homeProjectId:string){
   if(extensionWorkspaceEmail(user.email))return this.db.collection('projects').find({}).toArray();
-  const invitations=await this.db.collection('invitations').find({expiresAt:{$gt:new Date()},revokedAt:{$exists:false}}).toArray();
-  const ids=new Set([homeProjectId,...invitations.filter(invite=>approvedExtensionEmail(user.email,invite.rules)).map(invite=>invite.projectId)]);
+  const invitations=await this.activeExtensionInvitations(user.email);
+  const ids=new Set([homeProjectId,...invitations.map(invite=>invite.projectId)]);
   return this.db.collection('projects').find({$or:[{_id:{$in:[...ids].map(id=>oid(id))}},{memberEmails:user.email},{createdBy:String(user._id)}]}).toArray();
  }
  async revoke(user:User,id:string) {await this.db.collection('devices').deleteOne({_id:oid(id),...(user.role==='admin'?{}:{userId:user._id})});}
@@ -369,7 +388,7 @@ export class Store {
   );
   if(!apiKey)return null;
   const creator=await this.db.collection<User>('users').findOne({_id:apiKey.createdBy});
-  if(!creator)return null;
+  if(!creator||creator.role!=='admin'||creator.guest||creator.mergedInto)return null;
   const user=await this.ensureProfile(creator);
   return {apiKey,user};
  }
@@ -518,6 +537,9 @@ export class Store {
    if(requested&&requested!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
    scoped.set('projectId',apiKey.projectId);
   }
+  return this.reportPage(scoped);
+ }
+ async reportPage(scoped:URLSearchParams){
   const offset=Number(scoped.get('offset')||0);
   if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid offset');
   const rawLimit=scoped.get('limit');
@@ -531,8 +553,8 @@ export class Store {
   return {reports:reports.map(presentReport),total,limit,offset};
  }
  async updateExternalIssue(apiKey:ApiKey,creator:User,id:string,input:any){
-  const detail=await this.detail(id);
-  if(apiKey.projectId&&detail.report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
+  const report=await this.report(id);
+  if(apiKey.projectId&&report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
   const assigneeIds=await this.resolveAssigneeIds(input,true);
   const payload:Record<string,unknown>={};
   if(input.status!==undefined)payload.status=input.status;
@@ -543,15 +565,16 @@ export class Store {
   return this.updateReport(creator,id,payload);
  }
  async addExternalComment(apiKey:ApiKey,creator:User,id:string,input:any){
-  const detail=await this.detail(id);
-  if(apiKey.projectId&&detail.report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
+  const report=await this.report(id);
+  if(apiKey.projectId&&report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
+  const body=textInput(input.body,'comment',5000);
   let author:User=creator;
   if(input.author!==undefined&&input.author!==null){
    if(typeof input.author!=='object'||Array.isArray(input.author))throw new Problem(400,'author must be an object with email and optional name');
    const email=normalizeEmail(input.author.email);
    author=await this.visitorUser(email,input.author.name);
   }
-  return this.addComment(author,id,input.body);
+  return this.addComment(author,id,body,{apiSubmitted:true,unverifiedAuthor:input.author!=null});
  }
  async createReport(user:User|(()=>Promise<User>),input:any) {
   const projectId=textInput(input.projectId,'project ID',24);const project=await this.project(projectId);
@@ -578,13 +601,22 @@ export class Store {
   const offset=Number(params.get('offset')||0);if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid report offset');
   return (await this.db.collection('reports').find(reportFilter(params),{projection:{screenshot:0}}).sort({createdAt:-1,_id:-1}).skip(offset).limit(200).toArray()).map(presentReport);
  }
- async detail(id:string) {
+ async report(id:string) {
   const report=await this.db.collection('reports').findOne({_id:oid(id)},{projection:{screenshot:0}});if(!report)throw new Problem(404,'Report not found');
-  const comments=await this.db.collection('comments').find({reportId:id}).sort({createdAt:1}).limit(300).toArray();
+  return presentReport(report);
+ }
+ async detail(id:string) {
+  return {report:await this.report(id),...await this.reportComments(id)};
+ }
+ async reportComments(id:string,offset=0) {
+  if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid comment offset');
+  const limit=300;
+  const recent=await this.db.collection('comments').find({reportId:id}).sort({createdAt:-1,_id:-1}).skip(offset).limit(limit+1).toArray();
+  const comments=recent.slice(0,limit).reverse();
   const ids=comments.flatMap(comment=>(comment.mentions||[]).filter((person:any)=>!person.username&&/^[a-f0-9]{24}$/.test(person._id)).map((person:any)=>oid(person._id)));
   const people=ids.length?await this.db.collection<User>('users').find({_id:{$in:ids}},{projection:{username:1}}).toArray():[];
   for(const comment of comments)comment.mentions=(comment.mentions||[]).map((person:any)=>({...person,username:person.username||people.find(user=>String(user._id)===person._id)?.username}));
-  return {report:presentReport(report),comments};
+  return {comments,commentOffset:offset,commentLimit:limit,hasOlderComments:recent.length>limit};
  }
  async userProfile(id:string,page=1){
   const users=this.db.collection<User>('users');
@@ -601,26 +633,27 @@ export class Store {
    {$match:{$or:[{'involvement.reported':true},{'involvement.assigned':true},{'involvement.commented':true},{'involvement.mentioned':true}]}},
    {$facet:{feedback:[{$sort:{updatedAt:-1,_id:-1}},{$skip:(page-1)*50},{$limit:50},{$project:{title:1,page:1,projectId:1,status:1,updatedAt:1,involvement:1,visitorSubmitted:1}}],projects:[{$group:{_id:'$projectId',feedbackCount:{$sum:1}}}],total:[{$count:'count'}]}}
   ]).toArray();
-  const invites=person.guest?[]:await this.db.collection('invitations').find({expiresAt:{$gt:new Date()},revokedAt:{$exists:false}},{projection:{projectId:1,rules:1}}).toArray();
+  const invites=person.guest?[]:await this.activeExtensionInvitations(person.email);
   const ids=new Set<string>(result.projects.map((project:any)=>project._id));
-  for(const invite of invites)if(approvedExtensionEmail(person.email,invite.rules))ids.add(invite.projectId);
+  for(const invite of invites)ids.add(invite.projectId);
   const projects=await this.db.collection('projects').find({$or:[{_id:{$in:[...ids].filter(id=>/^[a-f0-9]{24}$/.test(id)).map(id=>oid(id))}},{createdBy:{$in:[id,person._id]}},{memberEmails:person.email}]},{projection:{name:1}}).sort({name:1}).toArray();
   return {person:{...presentUser(person),email:person.guest?undefined:person.email},projects:projects.map(project=>({...project,feedbackCount:result.projects.find((item:any)=>item._id===String(project._id))?.feedbackCount||0})),feedback:result.feedback,total:result.total[0]?.count||0,page,pageSize:50};
  }
  async mentionableUsers(projectId:string) {
   const project=await this.project(projectId);
-  const invites=await this.db.collection('invitations').find({projectId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}}).toArray();
+  const invites=await this.activeExtensionInvitations(undefined,projectId);
   const users=await this.db.collection<User>('users').find({guest:{$ne:true}},{projection:{email:1,name:1,firstName:1,lastName:1,username:1,role:1,avatarVersion:1}}).limit(500).toArray();
   return users.filter(user=>extensionWorkspaceEmail(user.email)||(project.memberEmails||[]).includes(user.email)||invites.some(invite=>approvedExtensionEmail(user.email,invite.rules))).map(user=>({_id:String(user._id),email:user.email,username:user.username,firstName:user.firstName,lastName:user.lastName,avatarUrl:avatarUrlFor(user._id,user.avatarVersion)}));
  }
- async addComment(user:User,id:string,body:unknown) {
-  const {report}=await this.detail(id),text=textInput(body,'comment',5000);
+ async addComment(user:User,id:string,body:unknown,source?:{apiSubmitted:true;unverifiedAuthor:boolean}) {
+  const text=textInput(body,'comment',5000),report=await this.report(id);
   const people=await this.mentionableUsers(report.projectId);
   const ids=new Set(mentionParts(text,people).map(part=>part.userId).filter(Boolean));
   const mentions=people.filter(person=>ids.has(person._id)).map(({_id,email,username,firstName,lastName})=>({_id,email,username,firstName,lastName}));
   const now=new Date();
-  const comment={_id:new ObjectId(),reportId:id,authorId:String(user._id),body:text,mentions,createdAt:now};
+  const comment={_id:new ObjectId(),reportId:id,authorId:String(user._id),body:text,mentions,createdAt:now,...source};
   await this.db.collection('comments').insertOne(comment);
+  await this.db.collection('reports').updateOne({_id:report._id},{$max:{updatedAt:now}});
   const actorId=String(user._id);
   const recipients=mentions.filter(person=>person._id!==actorId);
   if(recipients.length){
@@ -640,18 +673,23 @@ export class Store {
   return comment;
  }
  async updateReport(user:User,id:string,input:any) {
-  const {report:previous}=await this.detail(id);const now=new Date();const update:Record<string,unknown>={updatedAt:now};
+  const now=new Date();const update:Record<string,unknown>={updatedAt:now};
   if(input.pdfPin!==undefined)throw new Problem(400,'PDF pins are set when feedback is captured');
   if(input.screenshotPin!==undefined)throw new Problem(400,'Screenshot pin positions are set when feedback is captured');
   if(input.status!==undefined){if(!statuses.includes(input.status))throw new Problem(400,'Invalid status');update.status=input.status;}
-  const previousAssignees=new Set(reportAssigneeIds(previous));
   const nextAssignees=await this.resolveAssigneeIds(input,false);
   if(nextAssignees!==undefined){
    update.assigneeIds=nextAssignees;
    update.assigneeId=nextAssignees[0]??null;
   }
-  await this.db.collection('reports').updateOne({_id:oid(id)},{$set:update});
-  const updated=(await this.detail(id)).report;
+  if(input.status===undefined&&nextAssignees===undefined)throw new Problem(400,'Provide status or assignees to update');
+  // Compare against the document this write actually replaced, even for overlapping assignments.
+  const previous=await this.db.collection('reports').findOneAndUpdate(
+   {_id:oid(id)},{$set:update},{returnDocument:'before',projection:{screenshot:0}}
+  );
+  if(!previous)throw new Problem(404,'Report not found');
+  const previousAssignees=new Set(reportAssigneeIds(previous));
+  const updated=presentReport({...previous,...update});
   if(nextAssignees!==undefined){
    const actorId=String(user._id);
    const added=nextAssignees.filter(assigneeId=>!previousAssignees.has(assigneeId)&&assigneeId!==actorId);

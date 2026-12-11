@@ -5,7 +5,7 @@
  import UserAvatar from '$lib/UserAvatar.svelte';
  import AssigneePicker from '$lib/AssigneePicker.svelte';
  import { page } from '$app/stores';
- import { invalidate } from '$app/navigation';
+ import { goto, invalidate } from '$app/navigation';
  import { searchSelect } from '$lib/search-select';
  import ScreenshotPreview from '$lib/ScreenshotPreview.svelte';
  import { api, inboxUrl } from '$lib/app/api';
@@ -47,7 +47,14 @@
   }
  }
 
+ function threadSearch(search:string,offset=0) {
+  const params=new URLSearchParams(search);
+  if(offset>0)params.set('commentOffset',String(offset));else params.delete('commentOffset');
+  return params.toString();
+ }
  $: selected = data.detail.report;
+ $: offset = data.detail.commentOffset;
+ $: limit = data.detail.commentLimit;
  $: comments = data.detail.comments;
  $: mentionable = data.detail.mentionable || [];
  $: if (selected._id !== reportId) {
@@ -117,7 +124,7 @@
 {#key selected._id}
  <article id="feedback-detail" class="feedback-detail-page" aria-label="Feedback detail">
   <nav class="detail-nav" aria-label="Feedback navigation">
-   <a class="back-link" href={inboxUrl('', $page.url.search)}>
+   <a class="back-link" href={inboxUrl('', threadSearch($page.url.search))}>
     <svg
      width="15"
      height="15"
@@ -193,8 +200,11 @@
      {/if}
     </section>
 
-    <section class="detail-card" aria-label="Conversation">
+    <section id="conversation" class="detail-card" aria-label="Conversation">
      <h2 class="section-heading">Conversation <span class="muted">{comments.length}</span></h2>
+     {#if data.detail.hasOlderComments}
+      <a href={inboxUrl(selected._id,threadSearch($page.url.search,offset+limit))+'#conversation'}>Older comments</a>
+     {/if}
      {#each comments as c}
       <article class="comment">
        <div class="comment-header">
@@ -204,7 +214,7 @@
           <span>{person(c.authorId)}</span>
          </a>
         </b>
-        <small>{date(c.createdAt)}</small>
+        <small>{#if c.apiSubmitted}Via API · {/if}{#if c.unverifiedAuthor}Email unverified · {/if}{date(c.createdAt)}</small>
        </div>
        <p><MentionText body={c.body} mentions={c.mentions || []} /></p>
       </article>
@@ -212,13 +222,17 @@
       <p class="muted">Start the conversation with a little context.</p>
      {/each}
 
+     {#if offset>0}
+      <a href={inboxUrl(selected._id,threadSearch($page.url.search,offset-limit))+'#conversation'}>Newer comments</a>
+     {/if}
      <form
       onsubmit={(e) => {
        e.preventDefault();
        act(async () => {
         await api('reports/' + selected._id + '/comments', 'POST', { body: comment });
         comment = '';
-        await invalidate('app:detail');
+        if(offset>0)await goto(inboxUrl(selected._id,threadSearch($page.url.search))+'#conversation');
+        else await invalidate('app:detail');
        });
       }}
      >

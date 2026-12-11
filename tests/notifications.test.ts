@@ -47,8 +47,10 @@ test('notifications track mentions and assignments, skip self-actions and duplic
   assert.equal(await store.unreadNotificationCount(sam), 1);
   assert.equal(await store.unreadNotificationCount(alex), 1);
 
-  // Assigning to sam creates an assignment notification.
-  await store.updateReport(admin, String(report._id), { assigneeId: String(sam._id) });
+  // Two simultaneous saves of the same assignment create one notification.
+  await Promise.all([1, 2].map(() =>
+   store.updateReport(admin, String(report._id), { assigneeId: String(sam._id) })
+  ));
   assert.equal(await store.unreadNotificationCount(sam), 2);
 
   // Status-only update and re-saving same assignee do not create duplicate notifications.

@@ -26,7 +26,9 @@ DEV_FILE_MAIL=true
 
 These synthetic values do not identify a real user. Never configure them on a publicly accessible instance. Admin rights are assigned only to the exact configured bootstrap email on its initial user creation; the first user is not automatically admin. If that account already exists as a member, changing the environment does not silently elevate it.
 
-If you run the dev server behind a reverse proxy or custom hostname, set `APP_ORIGIN` to that origin and add its hostname to `VITE_ALLOWED_HOSTS` (and the full origin to `PREVIEW_ALLOWED_ORIGINS` when using `npm run preview:setup`).
+Before starting the preview, [generate a private authentication secret](#email-code-authentication-setup-and-focused-verification).
+
+If you run the dev server behind a reverse proxy or custom hostname, set `APP_ORIGIN` to that origin and add its hostname to `VITE_ALLOWED_HOSTS` (and the full origin to `PREVIEW_ALLOWED_ORIGINS` when using `npm run preview:setup`). An exported `APP_ORIGIN` takes precedence over the file. Check that the address printed at startup matches the address in the browser, including scheme and port.
 
 ```sh
 npm run preview:setup
@@ -84,9 +86,9 @@ Configure Nodemailer with `SMTP_HOST`, `SMTP_PORT` (587 default), `SMTP_SECURE=t
 ## Security and honest MVP limits
 
 - API failures return JSON 401/403, not login redirects. Cookie mutations require the exact canonical Origin. Cookies are HttpOnly, SameSite=Lax, Secure in production (and HTTPS preview). Sessions expire after seven days; logout deletes the hashed session.
-- Authentication/rate-limit/device/session/link/project/report/comment/screenshot data lives in MongoDB. Rate limits are database-backed; login is bounded by client address and email. No third-party tracker, GitHub integration, outbound messaging, or embedded credential is included.
-- Server inputs are bounded, roles are checked, statuses are enumerated, assignees must exist, and screenshot bytes are embedded atomically with their report. Requests have a 2.9 MB streamed body cap. PNG signature/size are checked; there is no image transcoding or malware scanning pipeline.
-- Single workspace only. No invitations, member administration screen, project editing/deletion, password auth, SSO, attachments beyond PNG capture, notifications, audit history, pagination, or data export. Lists cap at 200 reports/projects, 300 comments per report, and 500 users. There is no total-storage quota/retention cleanup yet.
+- Authentication/rate-limit/device/session/link/project/report/comment/screenshot data lives in MongoDB. Rate limits are database-backed; login is bounded by client address and email. The configured mail transport handles login and review messages.
+- Server inputs are bounded, roles are checked, statuses are enumerated, assignees must exist, and screenshot bytes are embedded atomically with their report. JSON requests have a 2.9 MB streamed body cap. File reviews allow uploads of up to 10 MiB each. PNG signature/size are checked; there is no image transcoding or malware scanning pipeline.
+- Single workspace only. The inbox shows 50 reports per page and conversations show up to 300 comments per page, starting with the most recent. The user directory is limited to 500 users. There is no total storage quota or automatic cleanup of old uploads.
 - Pin signatures are conservative heuristics, not permanent DOM identity. Identical replacement elements cannot always be distinguished. Page query strings may contain sensitive information; operators should define a capture policy before production.
 - Modal keyboard focus trapping and richer accessibility testing remain follow-up work. Extension permission prompts and real page interactions need manual Chrome acceptance. Automatic activation is opt-in through extension Settings and available on all HTTP(S) websites with granted Chrome host access. With it disabled, newly opened sites require toolbar activation.
 - Generated artifacts, local configuration, private mail, binaries, and databases are ignored via `.gitignore`.
@@ -112,7 +114,7 @@ Compose passes `APP_ENV` and `MAILPIT_API_URL` through; any staging container mu
 
 ## Email code authentication setup and focused verification
 
-Set `AUTH_CODE_SECRET` to an independently generated private value of at least 32 bytes before requesting login emails. Generate it once into the mode-0600 `.env` without printing it (after copying `.env.example`):
+Set `AUTH_CODE_SECRET` to an independently generated private value of at least 32 bytes before starting the preview or requesting login emails. Generate it once into the mode-0600 `.env` without printing it (after copying `.env.example`):
 
 ```sh
 node --input-type=module -e 'import fs from "node:fs"; import {randomBytes} from "node:crypto"; const p=".env", s=fs.readFileSync(p,"utf8"); if(!/^AUTH_CODE_SECRET=.+$/m.test(s)) fs.writeFileSync(p,s.replace(/^AUTH_CODE_SECRET=.*\n?/m,"").trimEnd()+"\nAUTH_CODE_SECRET="+randomBytes(48).toString("base64url")+"\n"); fs.chmodSync(p,0o600);'
@@ -158,7 +160,7 @@ Screenshot pin positions are set during capture and cannot be placed or moved in
 
 Admins can select **Request review** in the feedback top bar or a project card. Add up to 20 page URLs from that project's approved websites, up to 20 recipient email addresses, optional review notes, and a guide expiration. Preview the email before sending. Each recipient receives a separate email listing the pages and a shared review guide link.
 
-Visitor-enabled projects offer direct, no-sign-in feedback links. Other projects use the existing extension installation and email-code instructions, restricted to the supplied recipients. Review guides reuse invitation expiry and revocation in Projects. Delivery results distinguish sent email, development/staging capture, and failures; the guide can also be copied manually. Staging continues to capture mail in Mailpit rather than deliver to external inboxes.
+Visitor-enabled projects offer direct, no-sign-in feedback links. Visitor guides and guides containing only uploaded files grant no extension or inbox access. Disabling visitor feedback stops website submissions through existing visitor guides. Other projects use the existing extension installation and email-code instructions, restricted to the supplied recipients. Review guides reuse invitation expiry and revocation in Projects. Delivery results distinguish sent email, development/staging capture, and failures; the guide can also be copied manually. Staging continues to capture mail in Mailpit rather than deliver to external inboxes.
 
 **Hide feedback tab** in extension Settings pauses automatic activation and removes the side tab. Use the extension button to toggle a temporary sidebar on the right, or use the pinning shortcut. Toolbar-opened sidebars close on reload or navigation; they are not restored on reopened pages. Clicking a feedback item for another page still opens that specific item after navigation.
 
@@ -205,13 +207,15 @@ Admins can open **API access** (`/api-access`) to create and revoke scoped API k
 
 Keys can be restricted to a single project or granted workspace-wide access, with granular `issues:write` and `issues:read` permissions and optional expiration. Requests authenticate with `Authorization: Bearer <api-key>` or `X-API-Key: <api-key>`. Session cookies are never honored on `/api/v1/*`, so CORS preflight works cleanly without CSRF exposure.
 
-Key endpoints:
+Write-only keys receive the newly created issue on success. Duplicate submissions and updates return only `issue.id`, and new comments return only `comment.id` and `comment.issueId`. Add `issues:read` to receive the full records. Keys stop working if their creator loses the admin role.
+
+## API endpoints
 
 - `GET /api/v1` and `GET /api/v1/openapi.json` — discovery metadata and OpenAPI 3.1 schema.
 - `GET /api/v1/me` — verify authentication and inspect key scope/expiry.
 - `GET /api/v1/projects` — list accessible projects (`issues:read`).
 - `POST /api/v1/issues` — create an issue (`issues:write`). Accepts `title`, optional `projectId` (automatic for project-scoped keys), optional `description`, `page`/`url` (defaults to the project’s first location), `environment` (defaults to `api`), `status`, `assigneeIds`/`assigneeEmails` (or single-assignee `assigneeId`/`assigneeEmail`), `reporter` (`{ email, name }`), `source`, `externalId` (or `Idempotency-Key` header for per-project deduplication), `externalUrl`, `metadata` (up to 20 flat key/value pairs), `pin`, `viewport`, `screenshot` (2 MiB PNG data URL), and `screenshotPin`.
-- `GET /api/v1/issues` and `GET /api/v1/issues/:id` — list and inspect issues (`issues:read`).
+- `GET /api/v1/issues` and `GET /api/v1/issues/:id` — list and inspect issues (`issues:read`). The detail response includes the newest 300 comments in chronological order. While `hasOlderComments` is true, increase `commentOffset` by `commentLimit` to fetch the next older group.
 - `PATCH /api/v1/issues/:id` — update status or assignees (`issues:write`).
 - `POST /api/v1/issues/:id/comments` — add a comment (`issues:write`).
 - `GET /api/v1/issues/:id/screenshot` — download PNG screenshot bytes (`issues:read`).

@@ -163,6 +163,7 @@
 
  <div class="subsection api-docs" aria-labelledby="docs-heading">
   <h2 id="docs-heading">Quick start and API reference</h2>
+  <p class="sub-lead">Write-only keys receive IDs for duplicate issues, updates and comments. Include <code>issues:read</code> to receive full records.</p>
   <p class="sub-lead">Send requests with <code>Authorization: Bearer &lt;api-key&gt;</code> or <code>X-API-Key: &lt;api-key&gt;</code>. Session cookies are ignored on <code>/api/v1/*</code>. Full machine-readable schema: <a href="/api/v1/openapi.json" target="_blank" rel="noreferrer">OpenAPI 3.1 JSON</a>.</p>
 
   {#if projects.length}

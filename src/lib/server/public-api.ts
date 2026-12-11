@@ -73,6 +73,8 @@ export function serializeComment(comment:Record<string,any>){
   ...(comment._id?{id:String(comment._id)}:{}),
   issueId:comment.reportId as string,
   authorId:comment.authorId as string,
+  apiSubmitted:!!comment.apiSubmitted,
+  unverifiedAuthor:!!comment.unverifiedAuthor,
   body:comment.body as string,
   mentions:comment.mentions||[],
   createdAt:comment.createdAt
@@ -262,7 +264,7 @@ export function openApiSpec(portal:string,appName='Field Notes'){
      requestBody:{required:true,content:{'application/json':{schema:{$ref:'#/components/schemas/CreateIssueRequest'}}}},
      responses:{
       '201':{description:'Issue created'},
-      '200':{description:'Existing issue returned for duplicate externalId / Idempotency-Key'},
+      '200':{description:'Duplicate externalId or Idempotency-Key. Only the issue ID is returned without issues:read.'},
       '400':{description:'Validation error'},
       '401':{description:'Invalid or missing API key'},
       '403':{description:'Missing issues:write scope or project restriction'}
@@ -272,14 +274,17 @@ export function openApiSpec(portal:string,appName='Field Notes'){
    '/issues/{id}':{
     get:{
      summary:'Get an issue and its comments (requires issues:read)',
-     parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
+     parameters:[
+      {name:'id',in:'path',required:true,schema:{type:'string'}},
+      {name:'commentOffset',in:'query',schema:{type:'integer',minimum:0},description:'Skip this many newest comments. Up to 300 are returned in chronological order.'}
+     ],
      responses:{'200':{description:'Issue detail and comments'},'404':{description:'Issue not found'}}
     },
     patch:{
      summary:'Update issue status or assignees (requires issues:write)',
      parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
      requestBody:{required:true,content:{'application/json':{schema:{type:'object',properties:{status:{type:'string',enum:['open','in_progress','resolved']},assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true},assigneeId:{type:'string',nullable:true},assigneeEmail:{type:'string',format:'email',nullable:true}}}}}},
-     responses:{'200':{description:'Updated issue'},'404':{description:'Issue not found'}}
+     responses:{'200':{description:'Updated issue. Only the issue ID is returned without issues:read.'},'404':{description:'Issue not found'}}
     }
    },
    '/issues/{id}/comments':{
@@ -287,7 +292,7 @@ export function openApiSpec(portal:string,appName='Field Notes'){
      summary:'Add a comment to an issue (requires issues:write)',
      parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
      requestBody:{required:true,content:{'application/json':{schema:{type:'object',required:['body'],properties:{body:{type:'string',minLength:1,maxLength:5000},author:{type:'object',required:['email'],properties:{email:{type:'string',format:'email'},name:{type:'string',maxLength:80}}}}}}}},
-     responses:{'201':{description:'Comment created'},'404':{description:'Issue not found'}}
+     responses:{'201':{description:'Comment created. Only comment and issue IDs are returned without issues:read.'},'404':{description:'Issue not found'}}
     }
    },
    '/issues/{id}/screenshot':{

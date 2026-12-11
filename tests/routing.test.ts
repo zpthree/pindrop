@@ -66,6 +66,19 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   {const html=await response.text();assert.ok(html.includes('A resolved observation'),'status=all shows resolved feedback');assert.ok(html.includes('A linked observation'),'status=all shows open feedback');}
   response=await fetch(origin+'/inbox/'+resolvedReport._id,{headers});assert.equal(response.status,200);
   assert.ok((await response.text()).includes('A resolved observation'),'resolved feedback detail still renders directly');
+  const batch=Array.from({length:51},(_,i)=>({
+   projectId:String(project._id),title:'Page fixture '+i,status:'open',environment:'staging',
+   page:'https://website.test/fixture',createdAt:new Date(i),feedbackNumber:i+1,reporterId:String(auth.user._id)
+  }));
+  await store.db.collection('reports').insertMany(batch);
+  const firstPage=await (await fetch(origin+'/inbox?q=fixture',{headers})).text();
+  assert.ok(firstPage.includes('Page fixture 50'));
+  assert.ok(firstPage.includes('href="/inbox?q=fixture&amp;page=2"'));
+  const secondPage=await (await fetch(origin+'/inbox?q=fixture&page=2',{headers})).text();
+  assert.ok(secondPage.includes('Page fixture 0'));
+  assert.ok(!secondPage.includes('Page fixture 50'));
+  assert.ok(!secondPage.includes('A linked observation'));
+  assert.ok(secondPage.includes('href="/inbox?q=fixture"'));
   response=await fetch(origin+'/settings',{headers,redirect:'manual'});assert.equal(response.status,303);assert.equal(response.headers.get('location'),'/settings/profile');
   response=await fetch(origin+'/settings/account',{headers,redirect:'manual'});assert.equal(response.status,303);assert.equal(response.headers.get('location'),'/settings/white-labeling');
   response=await fetch(origin+'/api-access',{headers,redirect:'manual'});assert.equal(response.status,303);assert.equal(response.headers.get('location'),'/settings/api-access');

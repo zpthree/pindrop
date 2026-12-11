@@ -12,5 +12,11 @@ export const load:PageLoad=async({fetch,url,parent,depends})=>{
  };
  const params=new URLSearchParams(Object.entries(filters).filter(([,value])=>value));
  if(!filters.status)params.set('status','unresolved');
- return {reports:await loadApi(fetch,'reports?'+params,url),filters};
+ const index=Number(url.searchParams.get('page')||1);
+ const pageNumber=index>0&&Number.isSafeInteger(index)&&Number.isSafeInteger(index*50)?index:1;
+ params.set('paginated','1');
+ params.set('offset',String((pageNumber-1)*50));
+ params.set('limit','50');
+ const {reports,total,limit}=await loadApi(fetch,'reports?'+params,url);
+ return {reports,total,limit,pageNumber,filters};
 };

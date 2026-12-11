@@ -142,13 +142,21 @@ const handler:RequestHandler=async(event)=>{
   if(/^api-keys\/[a-f0-9]{24}$/.test(path)&&method==='DELETE'){portalOnly();await store.revokeApiKey(user,path.split('/')[1]);return reply({ok:true});}
   if(path.startsWith('devices/')&&method==='DELETE'){portalOnly();await store.revoke(user,path.split('/')[1]);return reply({ok:true});}
   if(path==='reports'){
-   if(method==='GET'){if(scope){const projectId=url.searchParams.get('projectId')||scope;await scopeProject(projectId);url.searchParams.set('projectId',projectId);}return reply(await store.reports(url.searchParams));}
+   if(method==='GET'){if(scope){const projectId=url.searchParams.get('projectId')||scope;await scopeProject(projectId);url.searchParams.set('projectId',projectId);}return reply(url.searchParams.get('paginated')==='1'?await store.reportPage(url.searchParams):await store.reports(url.searchParams));}
    if(method==='POST'){await scopeProject(body.projectId);return reply(await store.createReport(user,body),201);}
   }
   const match=/^reports\/([a-f0-9]{24})(?:\/(comments|screenshot))?$/.exec(path);
-  if(match){const [,id,sub]=match;const detail=await store.detail(id);await scopeProject(detail.report.projectId);
+  if(match){const [,id,sub]=match;
+   const report=scope||method==='GET'?await store.report(id):null;
+   if(report)await scopeProject(report.projectId);
    if(method==='GET'&&sub==='screenshot'){const shot=await store.screenshot(id);if(!shot)throw new Problem(404,'No screenshot');return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline'}});}
-   if(method==='GET'&&!sub)return reply({...detail,profileBase:portal+'/users/',guest:!!user.guest,mentionable:user.guest?[]:await store.mentionableUsers(detail.report.projectId)});
+   if(method==='GET'&&!sub&&report){
+    const [thread,mentionable]=await Promise.all([
+     store.reportComments(id,Number(url.searchParams.get('commentOffset')||0)),
+     user.guest?[]:store.mentionableUsers(report.projectId)
+    ]);
+    return reply({report,...thread,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
+   }
    if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot change feedback status or assignment');return reply(await store.updateReport(user,id,body));}
    if(method==='POST'&&sub==='comments')return reply(await store.addComment(user,id,body.body),201);
   }

@@ -34,6 +34,20 @@ test('review emails validate pages, capture separate deliveries and provide revo
   const token=new URL(result.url).pathname.split('/').at(-1)!;
   const stored=await store.db.collection('invitations').findOne({hash:hash(token)});assert.ok(stored);assert.ok(!JSON.stringify(stored).includes(token));
   const guide=await fetch(result.url);assert.equal(guide.status,200);const html=await guide.text();assert.match(html,/Pages to review/);assert.match(html,/Leave feedback/);assert.ok(!html.includes('alex@external.test'));
+  const reviewer=(await store.consumeLogin(await store.issueLogin(payload.recipients[0]),''))!.user;
+  const other=await store.createProject(admin.user,{name:'Home',origins:['https://home.test']});
+  const assertSubmissionOnly=async(guideToken:string)=>{
+   assert.equal(await store.requestExtensionCode(guideToken,reviewer.email),null);
+   assert.equal((await store.extensionProjects(reviewer,String(other._id))).some(p=>String(p._id)===id),false);
+   assert.equal((await store.mentionableUsers(id)).some(u=>u.email===reviewer.email),false);
+   assert.equal((await store.userProfile(String(reviewer._id))).projects.some(p=>String(p._id)===id),false);
+  };
+  await assertSubmissionOnly(token);
+  assert.ok(!html.includes('file:///D:/Shared/'));
+  await store.setVisitorFeedback(admin.user,id,false);
+  const disabled=await (await fetch(result.url)).text();
+  assert.ok(!disabled.includes('Email me a code'));
+  await store.setVisitorFeedback(admin.user,id,true);
   const file='file:///D:/Shared/Sample%20catalog_2027.pdf';
   const fileRequest=await post({...payload,pages:[file]});assert.equal(fileRequest.status,201);
   const fileGuide=await (await fetch((await fileRequest.json()).url)).text();assert.match(fileGuide,/Copy file URL/);
@@ -56,6 +70,10 @@ test('review emails validate pages, capture separate deliveries and provide revo
   await store.setVisitorFeedback(admin.user,id,false);
   const uploadReview=await post({...payload,pages:[uploaded.page]});assert.equal(uploadReview.status,201);const uploadGuide=await uploadReview.json();
   const uploadToken=new URL(uploadGuide.url).pathname.split('/').at(-1)!;
+  await assertSubmissionOnly(uploadToken);
+  // Old upload guides predate the filesOnly flag.
+  await store.db.collection('invitations').updateOne({hash:hash(uploadToken)},{$unset:{filesOnly:''}});
+  await assertSubmissionOnly(uploadToken);
   const fileUrl=uploaded.page+'?review='+uploadToken;
   assert.equal((await fetch(fileUrl)).status,200);
   assert.match(await (await fetch(uploadGuide.url)).text(),/Open file and leave feedback/);
@@ -74,6 +92,15 @@ test('review emails validate pages, capture separate deliveries and provide revo
   await store.setVisitorFeedback(admin.user,id,false);
   assert.equal((await post({...payload,pages:[file]})).status,400);
   const second=await (await post(payload)).json();const extensionGuide=await (await fetch(second.url)).text();
+  const guideToken=new URL(second.url).pathname.split('/').at(-1)!;
+  const code=await store.requestExtensionCode(guideToken,reviewer.email);
+  assert.ok(code);
+  const device=await store.exchangeExtensionCode(reviewer.email,code.code);
+  assert.ok(device&&await store.device(device.token));
+  const pending=await store.requestExtensionCode(guideToken,reviewer.email);
+  await store.db.collection('invitations').updateOne({hash:hash(guideToken)},{$set:{reviewMode:'visitor'}});
+  assert.equal(await store.exchangeExtensionCode(reviewer.email,pending!.code),null);
+  assert.equal(await store.device(device.token),null);
   assert.match(extensionGuide,/Email me a code/);assert.match(mail.at(-1).Text,/install Field Notes/);
  }finally{
   if(app.exitCode===null){const done=new Promise(resolve=>app.once('exit',resolve));app.kill('SIGTERM');await done;}

@@ -33,7 +33,7 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.deepEqual((await store.project(id)).origins,locations);assert.equal((await store.project(id)).visitorFeedback,true);
   await assert.rejects(()=>store.updateProject({...admin.user,role:'member'},id,{origins:locations}),/Admin role required/);
   const script=await fetch(origin+'/widget/'+id);assert.equal(script.status,200);assert.match(script.headers.get('content-type')||'',/javascript/);
-  const scriptText=await script.text();assert.ok(scriptText.includes('Visitor project')===false);assert.ok(!scriptText.includes(admin.token));
+  const scriptText=await script.text();assert.ok(scriptText.includes('Visitor project')===false);assert.ok(!scriptText.includes(admin.token));assert.ok(!scriptText.includes(locations[1]));
   const landing=await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(submission.page));assert.equal(landing.status,200);
   assert.match(landing.headers.get('content-security-policy')||'',/frame-ancestors 'self' https:\/\/website.test/);
   const html=await landing.text();assert.ok(html.includes('No account needed'));assert.ok(!html.includes('Email code'));
