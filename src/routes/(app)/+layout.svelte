@@ -19,7 +19,6 @@
  $: user = data.user;
  $: projects = data.projects;
  $: unreadNotifications = data.unreadNotifications ?? 0;
- $: reports = $page.data.reports || [];
  $: projectId = $page.url.searchParams.get('projectId') || '';
  $: pathname = $page.url.pathname;
  $: view = pathname.startsWith('/inbox') ? 'feedback' : pathname.split('/')[1];
@@ -129,7 +128,7 @@
    <nav class="primary-nav" aria-label="Primary navigation">
     <a href="/inbox" class:active={view === 'feedback'} aria-current={isFeedbackList ? 'page' : undefined}>
      <span>All feedback</span>
-     {#if isFeedbackList && Array.isArray($page.data.reports)}<b class="nav-count">{reports.length}</b>{/if}
+     {#if isFeedbackList && Array.isArray($page.data.reports)}<b class="nav-count">{$page.data.total}</b>{/if}
     </a>
     <a href="/projects" class:active={view === 'projects'} aria-current={view === 'projects' ? 'page' : undefined}>
      <span>Projects</span>

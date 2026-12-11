@@ -13,7 +13,7 @@
  $: environment=data.filters.environment;
  $: query=data.filters.q;
  $: ({projects,users,reports}=data);
- $: resolvedSearch=(()=>{const params=new URLSearchParams($page.url.searchParams);params.set('status','resolved');return params.toString();})();
+ $: resolvedSearch=(()=>{const params=new URLSearchParams($page.url.searchParams);params.delete('page');params.set('status','resolved');return params.toString();})();
  const statusLabels:Record<string,string>={open:'Open',in_progress:'In progress',resolved:'Resolved'};
  const projectName=(id:string)=>projects.find((p:Record<string,any>)=>p._id===id)?.name||'Project';
  const userById=(id:string|null|undefined)=>id?users.find((u:Record<string,any>)=>u._id===id)||null:null;
@@ -31,6 +31,11 @@
   const params=new URLSearchParams();
   for(const [key,value] of Object.entries({projectId,status,assigneeId,q:query,environment}))if(value)params.set(key,value);
   await goto(inboxUrl('',params.toString()),{noScroll:true,keepFocus:true});
+ }
+ function pageUrl(search:string,pageNumber:number){
+  const params=new URLSearchParams(search);
+  if(pageNumber>1)params.set('page',String(pageNumber));else params.delete('page');
+  return inboxUrl('',params.toString());
  }
  function openReport(event:MouseEvent,id:string){
   if(event.defaultPrevented||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button!==0)return;
@@ -101,8 +106,16 @@
   <div class="empty"><div>◈</div><h2>A clear starting point</h2><p>{projects.length?'No feedback matches this view. Capture your first observation.':'Create a project to start collecting feedback.'}</p><div class="empty-actions"><button onclick={()=>{if(projects.length)showNew=true;else void goto('/projects');}}>{projects.length?'New feedback':'View projects'}</button>{#if projects.length&&!data.filters.status}<a class="secondary" href={inboxUrl('',resolvedSearch)}>Show resolved</a>{/if}</div></div>
  {/if}
 </div>
+{#if data.pageNumber>1||data.total>data.limit}
+ <nav class="feedback-pages" aria-label="Feedback pages">
+  {#if data.pageNumber>1}<a rel="prev" href={pageUrl($page.url.search,data.pageNumber-1)}>Previous</a>{/if}
+  <span>Page {data.pageNumber} of {Math.max(1,Math.ceil(data.total/data.limit))}</span>
+  {#if data.pageNumber*data.limit<data.total}<a rel="next" href={pageUrl($page.url.search,data.pageNumber+1)}>Next</a>{/if}
+ </nav>
+{/if}
 {#if showNew}<NewFeedback {projects} initialProject={projectId} search={$page.url.search} onClose={()=>showNew=false}/>{/if}
 <style>
+ .feedback-pages{display:flex;justify-content:center;align-items:center;gap:1rem;padding:1rem}
  .report-avatar{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
  .report-avatar-stack{display:inline-flex;align-items:center;justify-content:center}
  .report-avatar-stack .report-avatar{border-radius:50%;box-shadow:0 0 0 2px var(--fn-surface)}

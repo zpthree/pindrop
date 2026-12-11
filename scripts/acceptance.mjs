@@ -12,7 +12,7 @@ await mkdir('.data/http-acceptance',{recursive:true});
 const mongo=await MongoMemoryServer.create({binary:{downloadDir:resolve('.data/mongodb-binaries')},instance:{dbPath:resolve('.data/http-acceptance'),storageEngine:'wiredTiger',ip:'127.0.0.1'}});
 const client=await new MongoClient(mongo.getUri()).connect();let app;let appOutput='';let mailFile;let extensionMailFile;
 const email='admin@example.test';
-function start(){app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--host','127.0.0.1','--port','5174','--strictPort'],{env:{...process.env,AUTH_CODE_SECRET:'synthetic-acceptance-pepper-32-bytes-minimum',APP_ENV:'development',MAILPIT_API_URL:'',NODE_ENV:'development',MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:database,APP_ORIGIN:origin,ALLOWED_EMAIL_DOMAINS:'example.test',BOOTSTRAP_ADMIN_EMAIL:email,PRIVATE_DEV_SETUP:'true',DEV_FILE_MAIL:'true',EXTENSION_ORIGINS:extension},stdio:['ignore','pipe','pipe']});app.stdout.on('data',()=>{});app.stderr.on('data',()=>{});}
+function start(){app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--host','127.0.0.1','--port','5174','--strictPort'],{env:{...process.env,AUTH_CODE_SECRET:'synthetic-acceptance-pepper-32-bytes-minimum',APP_ENV:'development',MAILPIT_API_URL:'',NODE_ENV:'development',MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:database,APP_ORIGIN:origin,ALLOWED_EMAIL_DOMAINS:'example.test',EXTENSION_WORKSPACE_EMAILS:'',BOOTSTRAP_ADMIN_EMAIL:email,PRIVATE_DEV_SETUP:'true',DEV_FILE_MAIL:'true',EXTENSION_ORIGINS:extension},stdio:['ignore','pipe','pipe']});app.stdout.on('data',()=>{});app.stderr.on('data',()=>{});}
 async function stop(){if(app&&app.exitCode===null){const closed=new Promise(r=>app.once('exit',r));app.kill('SIGTERM');await closed;}}
 async function ready(){for(let i=0;i<100;i++){if(app.exitCode!==null)throw new Error('Acceptance app exited before readiness');try{const r=await fetch(origin+'/api/me');if(r.status===401)return;}catch{}await new Promise(r=>setTimeout(r,100));}throw new Error('App readiness timeout');}
 let cookie='';
@@ -41,12 +41,15 @@ try{
  const detail=await json('reports/'+report._id);assert.equal(detail.report.status,'in_progress');assert.equal(detail.comments.length,1);
  const filtered=await json('reports?'+new URLSearchParams({projectId:project._id,status:'in_progress',assigneeId:me.user._id,environment:'test',q:'durable',page:'https://example.test/settings?mode=edit#other'}));assert.equal(filtered.length,1);
  const shot=await request('reports/'+report._id+'/screenshot');assert.equal(shot.headers.get('content-type'),'image/png');assert.deepEqual(Buffer.from(await shot.arrayBuffer()),Buffer.from(screenshot.split(',')[1],'base64'));
- const invitation=await json('invitations','POST',{projectId:project._id,rules:[email],hours:24});
+ // An internal admin has workspace access. Use an external reviewer to exercise project scope.
+ const reviewer='reviewer@outside.test';
+ const invitation=await json('invitations','POST',{projectId:project._id,rules:[reviewer],hours:24});
  const mailBefore=new Set(await readdir('.private-mail'));
- await json('invitations/'+invitation.url.split('/').pop()+'/request','POST',{email});
+ await json('invitations/'+invitation.url.split('/').pop()+'/request','POST',{email:reviewer});
  extensionMailFile=(await readdir('.private-mail')).find(f=>!mailBefore.has(f));
  const extensionMail=JSON.parse(await readFile('.private-mail/'+extensionMailFile,'utf8'));
- const exchanged=await json('pair/exchange','POST',{email,code:extensionMail.code},{Origin:extension});
+ assert.equal(extensionMail.to,reviewer);
+ const exchanged=await json('pair/exchange','POST',{email:reviewer,code:extensionMail.code},{Origin:extension});
  const bearer={Origin:extension,Authorization:'Bearer '+exchanged.token};
  assert.equal((await json('reports','GET',undefined,bearer)).length,1);
  const other=await json('projects','POST',{name:'Other project',origins:['https://other.test']});

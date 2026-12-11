@@ -44,15 +44,23 @@ async function activation(tab:chrome.tabs.Tab):Promise<Activation>{
  if(!s||s.page!==canonical(tab.url!))throw new Error('Page changed or not activated; activate again');
  await verifyPairing(s);return s;
 }
+async function allReports(filter:Record<string,string>,s:Settings){
+ const reports:any[]=[];
+ for(let offset=0;;offset+=200){
+  const params=new URLSearchParams({...filter,offset:String(offset)});
+  const batch=await api('reports?'+params,'GET',undefined,s);
+  reports.push(...batch);
+  if(batch.length<200)return reports;
+ }
+}
 async function pageData(tab:chrome.tabs.Tab,s:Settings){
  const [projects,account]=await Promise.all([api('projects','GET',undefined,s),api('me','GET',undefined,s)]);
  const origin=new URL(tab.url!).origin;
  const matches=projects.filter((project:any)=>project.origins.includes(origin));
  const project=(s.reportProjectId&&projects.find((project:any)=>project._id===s.reportProjectId))||matches.find((project:any)=>project._id===s.projectId)||matches[0]||projects.find((project:any)=>project._id===s.projectId)||projects[0];
  if(!project)throw new Error('The selected project is no longer accessible. Activate the extension again.');
- const environment=s.environment||'production';const params=new URLSearchParams({origin,projectId:project._id});
- const reports:any[]=[];
- for(let offset=0;;offset+=200){params.set('offset',String(offset));const batch=await api('reports?'+params,'GET',undefined,s);reports.push(...batch);if(batch.length<200)break;}
+ const environment=s.environment||'production';
+ const reports=await allReports({origin,projectId:project._id},s);
  return {theme:(await chrome.storage.local.get('theme')).theme||'system',page:tab.url!,reports,environment,projectId:project._id,projectName:project.name,projects:projects.map((item:any)=>({_id:item._id,name:item.name})),canCreateProjects:account.user?.role==='admin',side:(await chrome.storage.local.get('sidebarSide')).sidebarSide==='left'?'left':'right'};
 }
 async function capture(tab:chrome.tabs.Tab){
@@ -166,8 +174,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
    const project=projects.find((item:any)=>item._id===s.projectId);
    if(!project?.origins.some((location:string)=>fileLocationAllowsPage(s.page,location)))throw new Error('This file is not in the allowed locations for “'+(project?.name||'your paired project')+'”.');
    if(message.type==='pdf-context'){
-    const reports:any[]=[];
-    for(let offset=0;;offset+=200){const batch=await api('reports?'+new URLSearchParams({page:s.page,projectId:s.projectId!,offset:String(offset)}),'GET',undefined,s);reports.push(...batch);if(batch.length<200)break;}
+    const reports=await allReports({page:s.page,projectId:project._id},s);
     return {page:s.page,projectName:project.name,reports,pendingReport:s.pendingReport};
    }
    if(message.type==='pdf-create'){
@@ -235,7 +242,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
      await verifyPairing(s);
      return api('reports','POST',{projectId:s.projectId,page,environment:s.environment||'production',title:message.title,description:message.description},s);
     }
-    return {page,projects,projectId:project?._id||'',projectName:project?.name||'',reports:project?await api('reports?'+new URLSearchParams({page,projectId:project._id}),'GET',undefined,s):[]};
+    return {page,projects,projectId:project?._id||'',projectName:project?.name||'',reports:project?await allReports({page,projectId:project._id},s):[]};
    }
    if(message.type==='settings'){
     const s=await settings();let current:Activation|undefined;

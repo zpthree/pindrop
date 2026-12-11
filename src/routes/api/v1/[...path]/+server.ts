@@ -90,6 +90,7 @@ const handler:RequestHandler=async(event)=>{
    throw new Problem(401,'Invalid, expired, or revoked API key','UNAUTHORIZED');
   }
   const {apiKey,user}=auth;
+  const canRead=apiKey.scopes.includes('issues:read');
   await store.rate(`api-key:${apiKey._id}`,120,60e3);
 
   const body=['POST','PATCH'].includes(method)?await readJsonObject(request):{};
@@ -119,7 +120,8 @@ const handler:RequestHandler=async(event)=>{
     requireScope(apiKey,'issues:write');
     const idempotencyKey=request.headers.get('idempotency-key')?.trim()||undefined;
     const {report,created}=await store.createExternalIssue(apiKey,user,body,idempotencyKey);
-    return reply({created,issue:serializeIssue(report,portal)},created?201:200);
+    const issue=created||canRead?serializeIssue(report,portal):{id:String(report._id)};
+    return reply({created,issue},created?201:200);
    }
   }
 
@@ -128,17 +130,15 @@ const handler:RequestHandler=async(event)=>{
    const [,id,sub]=issueMatch;
    if(method==='GET'&&!sub){
     requireScope(apiKey,'issues:read');
-    const detail=await store.detail(id);
-    if(apiKey.projectId&&detail.report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
-    return reply({
-     issue:serializeIssue(detail.report,portal),
-     comments:detail.comments.map(serializeComment)
-    });
+    const report=await store.report(id);
+    if(apiKey.projectId&&report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
+    const {comments,...pagination}=await store.reportComments(id,Number(url.searchParams.get('commentOffset')||0));
+    return reply({issue:serializeIssue(report,portal),...pagination,comments:comments.map(serializeComment)});
    }
    if(method==='GET'&&sub==='screenshot'){
     requireScope(apiKey,'issues:read');
-    const detail=await store.detail(id);
-    if(apiKey.projectId&&detail.report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
+    const report=await store.report(id);
+    if(apiKey.projectId&&report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
     const shot=await store.screenshot(id);
     if(!shot)throw new Problem(404,'No screenshot','NOT_FOUND');
     return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline'}});
@@ -146,12 +146,12 @@ const handler:RequestHandler=async(event)=>{
    if(method==='PATCH'&&!sub){
     requireScope(apiKey,'issues:write');
     const updated=await store.updateExternalIssue(apiKey,user,id,body);
-    return reply({issue:serializeIssue(updated,portal)});
+    return reply({issue:canRead?serializeIssue(updated,portal):{id}});
    }
    if(method==='POST'&&sub==='comments'){
     requireScope(apiKey,'issues:write');
     const comment=await store.addExternalComment(apiKey,user,id,body);
-    return reply({comment:serializeComment(comment)},201);
+    return reply({comment:canRead?serializeComment(comment):{id:String(comment._id),issueId:id}},201);
    }
   }
 

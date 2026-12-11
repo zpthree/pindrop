@@ -1,6 +1,27 @@
 import { MongoClient } from 'mongodb';
 import { Store } from './store.js';
-let instance:Promise<Store>|undefined;
+
+let instance: Promise<Store> | undefined;
+
+async function connectStore() {
+ const uri = process.env.MONGODB_URI;
+ if (!uri) throw new Error('MONGODB_URI must be configured; run npm run preview:setup for private development');
+ const client = new MongoClient(uri);
+ try {
+  await client.connect();
+  const store = new Store(client.db(process.env.MONGODB_DATABASE || 'internal_feedback'));
+  await store.init();
+  return store;
+ } catch (error) {
+  await client.close();
+  throw error;
+ }
+}
+
 export function getStore() {
- return instance??= (async()=>{if(!process.env.MONGODB_URI)throw new Error('MONGODB_URI must be configured; run npm run preview:setup for private development');const client=await new MongoClient(process.env.MONGODB_URI).connect();const store=new Store(client.db(process.env.MONGODB_DATABASE||'internal_feedback'));await store.init();return store;})();
+ // Share in-flight initialization, but let the next request retry a failed start.
+ return instance ??= connectStore().catch(error => {
+  instance = undefined;
+  throw error;
+ });
 }

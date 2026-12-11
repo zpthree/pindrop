@@ -65,6 +65,22 @@ test('real Mongo: scoped revocable devices, reports, combined filters, screensho
  await assert.rejects(()=>store.updateReport(admin,String(pdf._id),{pdfPin:{...pdfPin,pageNumber:3}}),/set when feedback/);
  await assert.rejects(()=>store.createReport(member,{projectId:String(project._id),title:'Bad PDF',page:'file:///D:/Shared/Book.pdf',environment:'staging',pdfPin}),/screenshot/);
 
+ await assert.rejects(()=>store.updateReport(admin,String(report._id),{}),/Provide status or assignees/);
+ const reportId=String(report._id);
+ await store.db.collection('comments').insertMany(Array.from({length:300},(_,i)=>({
+  reportId,authorId:String(member._id),body:'Older comment '+i,createdAt:new Date(0)
+ })));
+ const latest=await store.addComment(member,reportId,'Latest reply');
+ const thread=await store.detail(reportId);
+ assert.equal(thread.comments.length,300);
+ assert.equal(thread.hasOlderComments,true);
+ const older=await store.reportComments(reportId,thread.commentLimit);
+ assert.equal(older.comments.length,2);
+ assert.equal(older.hasOlderComments,false);
+ assert.equal(older.comments[0].body,'Older comment 0');
+ await assert.rejects(()=>store.reportComments(reportId,-1),/Invalid comment offset/);
+ assert.equal(thread.comments.at(-1)?.body,latest.body);
+ assert.equal(thread.report.updatedAt.getTime(),latest.createdAt.getTime());
  const fixtures=Array.from({length:205},(_,i)=>({projectId:String(project._id),page:'https://example.test/page-'+i,title:'Fixture '+i,environment:i%2?'production':'staging',createdAt:new Date()}));
  await store.db.collection('reports').insertMany([...fixtures,{...fixtures[0],page:'https://example.test.evil.test/page'},{...fixtures[0],page:'http://localhost:3000/page'},{...fixtures[0],projectId:'other-project'}]);
  const siteParams=new URLSearchParams({projectId:String(project._id),origin:'https://example.test'});

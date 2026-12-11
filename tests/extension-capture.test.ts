@@ -309,6 +309,14 @@ test('local file toolbar opens popup and feedback stays bound to the approved fi
  assert.match((await w.send({type:'file-create',expectedPage:page,title:'Wrong file'})).error,/changed/);
  assert.equal(w.posted.length,1);
 });
+test('the local file popup reads all report batches for the selected file',async()=>{
+ const page='file:///D:/Shared/Many.pdf';
+ const w=await worker(Array.from({length:205},(_,i)=>({_id:String(i),page})));
+ w.navigate(page);
+ const result=await w.send({type:'file-feedback',expectedPage:page});
+ assert.equal(result.reports.length,205);
+ assert.equal(result.reports.at(-1)._id,'204');
+});
 test('local file feedback rejects unapproved paths and content-script messages',async()=>{
  const w=await worker();
  w.navigate('file:///D:/Shared-other/test.pdf');
