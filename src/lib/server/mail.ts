@@ -1,7 +1,7 @@
 import {DEFAULT_BRANDING} from '../branding.js';
 import {normalizeEmail} from './policy.js';
 import {reviewEmailText,type ReviewEmail} from '../review-email.js';
-import {accessRequestHtml,emailImages,loginHtml,organizationInviteHtml,reviewEmailHtml} from '../email-html.js';
+import {accessRequestHtml,accessApprovalHtml,emailImages,loginHtml,organizationInviteHtml,reviewEmailHtml} from '../email-html.js';
 import {existsSync} from 'node:fs';
 import {mkdir,writeFile,chmod,readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
@@ -16,10 +16,16 @@ export async function sendLogin(email:string,token:string,origin:string,code?:st
  const text=`Open this single-use link within 15 minutes:\n${link}`+(code?`\n\nOr enter this one-time code: ${code}\nThe link and code expire together in 15 minutes. Requesting another email replaces both.`:'');
  return deliver(email,{subject:`Sign in to ${brand}`,appName:brand,text,html:loginHtml(brand,link,code),link,code});
 }
-export async function sendAccessRequest(email:string) {
+export async function sendAccessRequest(email:string,origin:string) {
  const recipient=normalizeEmail(process.env.ACCESS_REQUEST_EMAIL?.trim() || process.env.BOOTSTRAP_ADMIN_EMAIL);
- const text=`${email} requested access from the pindrop homepage.\n\nThis email address is unverified. No invitation has been sent.`;
- return deliver(recipient,{subject:'pindrop access request',text,html:accessRequestHtml(email)});
+ const link=origin+'/settings/access-requests';
+ const text=`${email} requested access to create an organization on pindrop.\n\nThis email address is unverified. Only the site owner can approve requests.\n${link}`;
+ return deliver(recipient,{subject:'pindrop access request',text,html:accessRequestHtml(email,link)});
+}
+export async function sendAccessApproval(email:string,origin:string) {
+ const link=origin+'/login?next=/organizations';
+ const text=`Your pindrop request was approved. Sign in as ${email} to verify your email and create your own organization.\n\n${link}\n\nIf you didn’t request access, you can ignore this email.`;
+ return deliver(email,{subject:'Your pindrop access request was approved',text,html:accessApprovalHtml(email,link),link});
 }
 export async function sendOrganizationInvite(email:string,name:string,origin:string) {
  const link=origin+'/login?next=/organizations';

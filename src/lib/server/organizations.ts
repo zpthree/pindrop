@@ -5,6 +5,12 @@ export const ORIGINAL_ORG = '000000000000000000000001';
 type Role = 'admin' | 'member';
 type Seat = { email: string; role: Role; expiresAt?: Date };
 type Organization = { _id: string; name: string; members: Seat[]; bootstrapped: boolean };
+type AccessRequest = { email: string; requestedAt: Date; approvedAt?: Date };
+
+export function isSiteOwner(email: string, team?: {id: string; role: string}) {
+ return team?.id === ORIGINAL_ORG && team.role === 'admin' &&
+  email === process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase();
+}
 
 function organizationName(id: string, name: string) {
  return id === ORIGINAL_ORG && name === 'Original workspace' ? 'My organization' : name;
@@ -36,8 +42,10 @@ const live = () => ({ $or: [{ expiresAt: { $exists: false } }, { expiresAt: { $g
 export class Organizations {
  constructor(private db: Db) {}
  private get teams() { return this.db.collection<Organization>('organizations'); }
+ private get requests() { return this.db.collection<AccessRequest>('accessRequests'); }
 
  async upgrade() {
+  await this.requests.createIndex({ email: 1 }, { unique: true });
   // Both fields are on the same array element. All accepted seats have a
   // missing (null) expiry, so concurrent joins and creates cannot both win.
   // Invitations have an expiry and do not reserve an account.
@@ -50,7 +58,7 @@ export class Organizations {
    throw error;
   }
   // Publish the original roster once, after the backfill. A retry must never
-  // re-enrol a removed account or a later sign-in from an approved domain.
+  // re-enrol a removed account. Domains only identify pre-organization members.
   if (await this.teams.findOne({ _id: ORIGINAL_ORG }, { projection: { _id: 1 } })) return;
   // Only the old self-service portal pairing flow stored a string creator.
   await this.db.collection('invitations').updateMany({
@@ -84,14 +92,57 @@ export class Organizations {
   ]).catch(membershipConflict);
  }
 
- canCreate(email: string) {
-  return allowedEmail(email, process.env.ALLOWED_EMAIL_DOMAINS || '');
+ async requestAccess(email: string) {
+  email = normalizeEmail(email);
+  if (await this.teams.findOne({ members: { $elemMatch: { email, expiresAt: { $exists: false } } } }, { projection: { _id: 1 } })) return false;
+  try {
+   const result = await this.requests.updateOne({ email }, {
+    $setOnInsert: { email, requestedAt: new Date() }
+   }, { upsert: true });
+   return result.upsertedCount === 1;
+  } catch (error) {
+   if (error instanceof MongoServerError && error.code === 11000) return false;
+   throw error;
+  }
+ }
+
+ async accessOverview(page: number) {
+  const limit = 50, offset = (page - 1) * limit;
+  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(offset)) throw new Problem(400, 'Invalid page');
+  // Invitations, including expired ones, have an expiry until the recipient joins.
+  const members = { $filter: {
+   input: '$members', as: 'seat', cond: { $eq: [{ $type: '$$seat.expiresAt' }, 'missing'] }
+  } };
+  const [requests, total, usage] = await Promise.all([
+   this.requests.find().sort({ requestedAt: -1, _id: -1 }).skip(offset).limit(limit).toArray(),
+   this.requests.countDocuments(),
+   this.teams.aggregate([
+    { $group: { _id: null, organizations: { $sum: 1 }, members: { $sum: { $size: members } } } }
+   ]).toArray()
+  ]);
+  return { requests, total, limit, organizations: usage[0]?.organizations ?? 0, members: usage[0]?.members ?? 0 };
+ }
+
+ async decideAccess(id: ObjectId, decision: unknown) {
+  const pending = { _id: id, approvedAt: { $exists: false } };
+  if (decision === 'approve') {
+   const request = await this.requests.findOneAndUpdate(pending, { $set: { approvedAt: new Date() } });
+   if (request) return request.email;
+  } else if (decision === 'decline' || decision === 'revoke') {
+   const result = await this.requests.deleteOne({ _id: id, approvedAt: { $exists: decision === 'revoke' } });
+   if (result.deletedCount) return null;
+  } else throw new Problem(400, 'Choose approve, decline or revoke');
+  throw new Problem(409, 'This request changed. Refresh the page and try again.');
+ }
+
+ async canCreate(email: string) {
+  return !!await this.requests.findOne({ email, approvedAt: { $type: 'date' } }, { projection: { _id: 1 } });
  }
 
  async canSignIn(email: string) {
-  return this.canCreate(email) ||
-   email === process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase() ||
-   !!await this.teams.findOne({ members: { $elemMatch: { email, ...live() } } }, { projection: { _id: 1 } });
+  return email === process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase() ||
+   !!await this.teams.findOne({ members: { $elemMatch: { email, ...live() } } }, { projection: { _id: 1 } }) ||
+   this.canCreate(email);
  }
 
  async list(email: string) {
@@ -103,8 +154,13 @@ export class Organizations {
  }
 
  async create(email: string, rawName: unknown) {
+  email = normalizeEmail(email);
+  const name = nameInput(rawName);
+  // Claim the approval atomically so a concurrent revocation or second creation cannot also win.
+  const approval = await this.requests.findOneAndDelete({ email, approvedAt: { $type: 'date' } });
+  if (!approval) throw new Problem(403, 'The site owner must approve your request before you can create an organization.');
   const id = new ObjectId().toHexString();
-  await this.teams.insertOne({ _id: id, name: nameInput(rawName), members: [{ email: normalizeEmail(email), role: 'admin' }], bootstrapped: true }).catch(membershipConflict);
+  await this.teams.insertOne({ _id: id, name, members: [{ email, role: 'admin' }], bootstrapped: true }).catch(membershipConflict);
   return id;
  }
 
@@ -146,6 +202,7 @@ export class Organizations {
   const result = await this.teams.updateOne({ _id: id, members: { $elemMatch: { email, expiresAt: { $gt: new Date() } } } },
    { $unset: { 'members.$.expiresAt': '' } }).catch(membershipConflict);
   if (!result.matchedCount) throw new Problem(404, 'Invitation unavailable or expired');
+  await this.requests.deleteOne({ email });
  }
 
  async change(id: string, actor: string, address: unknown, role: unknown) {

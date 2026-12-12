@@ -27,7 +27,7 @@ try{
  if(!portalOnly){worker=browser.serviceWorkers()[0]||await browser.waitForEvent('serviceworker',{timeout:15000});extensionId=new URL(worker.url()).hostname;await checkpoint('Unpacked built MV3 service worker loads','passed',{extensionId});}
  log.browser=browser.browser()?.version()||'Chromium';
  mongo=await MongoMemoryServer.create({binary:{downloadDir:resolve('.data/mongodb-binaries')},instance:{ip:'127.0.0.1'}});client=await new MongoClient(mongo.getUri()).connect();
- app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5175','--strictPort'],{env:{...process.env,AUTH_CODE_SECRET:'synthetic-acceptance-pepper-32-bytes-minimum',APP_ENV:'development',MAILPIT_API_URL:'',NODE_ENV:'development',MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:database,APP_ORIGIN:origin,ALLOWED_EMAIL_DOMAINS:'example.test',BOOTSTRAP_ADMIN_EMAIL:'admin@example.test',PRIVATE_DEV_SETUP:'true',DEV_FILE_MAIL:'true',DEV_MAIL_DIR:mailDir},stdio:'ignore'});
+ app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5175','--strictPort'],{env:{...process.env,AUTH_CODE_SECRET:'synthetic-acceptance-pepper-32-bytes-minimum',APP_ENV:'development',MAILPIT_API_URL:'',NODE_ENV:'development',MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:database,APP_ORIGIN:origin,BOOTSTRAP_ADMIN_EMAIL:'admin@example.test',PRIVATE_DEV_SETUP:'true',DEV_FILE_MAIL:'true',DEV_MAIL_DIR:mailDir},stdio:'ignore'});
  await wait(async()=>{try{return (await fetch(origin+'/api/me')).status===401}catch{return false}});
  fixture=createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><html><head><title>Synthetic QA fixture</title></head><body style="font:20px system-ui;padding:60px;background:#edf4ef"><h1>Private synthetic test page</h1><button id="save" style="padding:25px;margin:40px">Save synthetic settings</button><p>No customer data.</p></body></html>')});await new Promise(r=>fixture.listen(5176,'127.0.0.1',r));
  const page=browser.pages()[0];page.on('pageerror',e=>log.consoleErrors.push({surface:'portal',message:e.message.replace(/login=[^\s]+/g,'login=[REDACTED]')}));
@@ -91,6 +91,12 @@ try{
   const approval=await opened;
   await approval.getByText(email,{exact:true}).waitFor();
   const original=await browser.cookies(origin);
+  const request=await browser.request.post(origin+'/api/access-requests',{headers:{Origin:origin},data:{email:'other@example.test'}});
+  assert.ok(request.ok());
+  const {requests}=await (await browser.request.get(origin+'/api/access-requests')).json();
+  const pending=requests.find(item=>item.email==='other@example.test');
+  const approved=await browser.request.patch(origin+'/api/access-requests/'+pending._id,{headers:{Origin:origin},data:{decision:'approve'}});
+  assert.ok(approved.ok());
   await browser.clearCookies();
   const other=await requestMail('other@example.test');
   await page.getByLabel('Email code').fill(other.code);

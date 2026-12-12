@@ -53,7 +53,7 @@
    </form>
    <p>Already on a team? Ask its admin to invite this email address, then refresh this page.</p>
   {:else if !data.invitations.length}
-   <p>Ask your team’s admin to invite this email address, then refresh this page.</p>
+   <p>Ask your team’s admin for an invitation or <a href="/#request-access">request access</a> to create your own organization.</p>
   {/if}
  </main>
  <SiteFooter />

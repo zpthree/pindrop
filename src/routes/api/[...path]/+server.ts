@@ -8,7 +8,8 @@ import {normalizeEmail,Problem,requireAdmin} from '#lib/server/policy.ts';
 import {bundledExtensionOrigin} from '#lib/server/bundled-extension.ts';
 import {allowDeviceRoute,deviceIdentity,extensionEnabled,revokeDevice} from '#lib/server/extension-api.ts';
 import {requestGate} from '#lib/server/security.ts';
-import {sendAccessRequest,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
+import {sendAccessRequest,sendAccessApproval,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
+import {isSiteOwner} from '#lib/server/organizations.ts';
 import {oid,presentUser} from '#lib/server/store.ts';
 const handler:RequestHandler=async(event)=>{
  const {request,cookies,params,url}=event;
@@ -52,8 +53,10 @@ const handler:RequestHandler=async(event)=>{
    await root.rate(`access-request-ip:${event.getClientAddress()}`,5,15*60e3);
    const email=normalizeEmail(body.email);
    await root.rate(`access-request-email:${email}`,2,60*60e3);
-   try{await sendAccessRequest(email);}
-   catch{throw new Problem(503,'We couldn’t send your request. Please try again later.');}
+   if(await root.organizations.requestAccess(email)){
+    try{await sendAccessRequest(email,portal);}
+    catch{console.error('Access request saved but owner notification failed');}
+   }
    return reply({ok:true});
   }
   if(path==='auth/request'&&method==='POST'){
@@ -99,11 +102,10 @@ const handler:RequestHandler=async(event)=>{
   if(path==='organizations'&&method==='GET'){
    const team=organization?.role==='admin'?await teams.team(organization.id):null;
    const members=team?.members.filter(m=>!m.expiresAt||m.expiresAt>new Date());
-   return reply({email:user.email,canCreate:teams.canCreate(user.email),invitations:identity.invitations,active:organization,members});
+   return reply({email:user.email,canCreate:!organization&&await teams.canCreate(user.email),invitations:identity.invitations,active:organization,members});
   }
   if(path==='organizations'&&method==='POST'){
    if(organization)throw new Problem(409,'This account already belongs to an organization.');
-   if(!teams.canCreate(user.email))throw new Problem(403,'Only approved email domains can create organizations.');
    await root.rate('organization:'+user._id,10,3600000);
    const id=await teams.create(user.email,body.name);
    await root.bindSessions(user,id);
@@ -140,7 +142,21 @@ const handler:RequestHandler=async(event)=>{
   store=root.forOrganization(organization.id);
   await store.rate(`user:${user._id}`,180);
   if(path==='me'&&method==='PATCH')return reply({user:await store.updateProfile(user,body)});
-  if(path==='me'&&method==='GET')return reply({user:presentUser(user),organization});
+  const siteOwner=!deviceOrigin&&isSiteOwner(user.email,organization);
+  if(path==='me'&&method==='GET')return reply({user:presentUser(user),organization,siteOwner});
+  if(path==='access-requests'&&method==='GET'){
+   if(!siteOwner)throw new Problem(403,'Site owner access required');
+   return reply(await teams.accessOverview(Number(url.searchParams.get('page')||1)));
+  }
+  const accessRequest=/^access-requests\/([a-f0-9]{24})$/.exec(path);
+  if(accessRequest&&method==='PATCH'){
+   if(!siteOwner)throw new Problem(403,'Site owner access required');
+   const email=await teams.decideAccess(oid(accessRequest[1]),body.decision);
+   if(!email)return reply({ok:true});
+   try{await sendAccessApproval(email,portal);}
+   catch{return reply({delivered:false});}
+   return reply({delivered:true});
+  }
   if(path==='notifications'&&method==='GET'){return reply(await store.listNotifications(user,url.searchParams));}
   if(path==='notifications/unread-count'&&method==='GET'){return reply({unreadCount:await store.unreadNotificationCount(user)});}
   if(path==='notifications/read-all'&&method==='POST'){return reply(await store.markAllNotificationsRead(user));}
