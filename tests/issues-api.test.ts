@@ -329,6 +329,15 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.equal(revokeRes.status,200);
   assert.equal((await fetch(origin+'/api/v1/me',{headers:{Authorization:'Bearer '+writeOnly.token}})).status,401);
 
+  for(const collection of ['apiKeys','invitations']){
+   const records=store.db.collection(collection);
+   const fields={...store.scope,createdBy:admin.user._id,expiresAt:new Date(Date.now()+3600000),kind:'review',prefix:'fnk_test'};
+   const oldest=await records.insertOne({...fields,createdAt:new Date(0),hash:'oldest'});
+   await records.insertMany(Array.from({length:201},(_,i)=>({...fields,hash:'newer'+i,createdAt:new Date(),revokedAt:new Date()})));
+   const list=collection==='apiKeys'?await store.listApiKeys(admin.user,'api'):await store.listReviewGuides(admin.user);
+   assert.ok(list.some(item=>String(item._id)===String(oldest.insertedId)));
+   assert.ok(list.every(item=>!('hash' in item)));
+  }
   await store.organizations.change(store.organizationId,admin.user.email,member.user.email,'admin');
   await store.organizations.change(store.organizationId,member.user.email,admin.user.email,'member');
   assert.equal((await fetch(origin+'/api/v1/me',{headers:{'X-API-Key':fullKey.token}})).status,401);

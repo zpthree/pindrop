@@ -1,5 +1,6 @@
+import {reviewTarget} from '../review-target.js';
 import {commentMentionIds} from '../comment-markdown.js';
-import {defaultReviewHours,reviewGuideDays} from '../review-duration.js';
+import {defaultReviewHours,reviewGuideDays,reviewExpiry} from '../review-duration.js';
 import {DEFAULT_BRANDING,normalizeHexColor,type PublicBranding} from '../branding.js';
 import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
@@ -39,10 +40,17 @@ export type ApiKey = { mcpSlot?:number; organizationId:string; _id:ObjectId; nam
 export type NotificationKind = 'mention' | 'assignment';
 export type NotificationFilter = 'all' | 'unread' | 'mention' | 'assignment';
 export type NotificationRecord = { organizationId:string; _id:ObjectId; recipientId:string; actorId:string; kind:NotificationKind; reportId:string; projectId:string; reportTitle:string; commentId?:string; commentBody?:string; mentions?:Array<{_id:string;email:string;username?:string}>; readAt:Date|null; createdAt:Date };
+type ReviewGuideRecord={
+ _id:ObjectId;projectId:string;rules:string[];createdAt?:Date;expiresAt:Date|null;revokedAt?:Date;
+ reviewPages?:string[];fileLabels?:Record<string,string>;
+};
+export function canReviewPages(mode:unknown,visitorFeedback:unknown){
+ return mode==='guide'||(mode==='visitor'&&visitorFeedback===true);
+}
 export function reviewUploadId(page:string){
  const url=new URL(page);
  if(url.origin!==new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin)return null;
- return /^\/files\/([a-f0-9]{24})$/.exec(url.pathname)?.[1]??null;
+ return /^\/files\/([a-f0-9]{24})\/?$/.exec(url.pathname)?.[1]??null;
 }
 function commentText(value:unknown){
  if(typeof value!=='string'||!value.trim()||value.length>5000)throw new Problem(400,'Invalid comment');
@@ -312,15 +320,14 @@ export class Store {
  async createReviewRequest(user:User,input:any){
   requireAdmin(user);const project=await this.project(input.projectId);
   if(!Array.isArray(input.pages)||input.pages.length<1||input.pages.length>20)throw new Problem(400,'Provide 1–20 page URLs');
-  const pages=[...new Set<string>(input.pages.map(canonicalPage))];
-  if(pages.some(page=>page.startsWith('file:'))&&project.visitorFeedback!==true)throw new Problem(400,'Enable visitor feedback for this project to request reviews of local files.');
+  const pages=[...new Set<string>(input.pages.map((value:unknown)=>{
+   const page=canonicalPage(typeof value==='string'?reviewTarget(value):value);
+   return reviewUploadId(page)&&!new URL(page).search?page.replace(/\/$/,''):page;
+  }))];
   const fileLabels=await this.reviewFileNames(String(project._id),pages);
   for(const page of pages){
    const id=reviewUploadId(page);
-   const allowed = id
-    ? !new URL(page).search && Object.hasOwn(fileLabels,id)
-    : projectPageAllowed(page,project.origins);
-   if(!allowed)throw new Problem(400,'Every page or file must belong to this project’s approved locations');
+   if(id && (new URL(page).search || !Object.hasOwn(fileLabels,id)))throw new Problem(400,'Choose an uploaded file from this project');
   }
   if(input.fileLabels!==undefined){
    if(!input.fileLabels||typeof input.fileLabels!=='object'||Array.isArray(input.fileLabels))throw new Problem(400,'Invalid file labels');
@@ -336,11 +343,10 @@ export class Store {
   const notes=textInput(input.notes??'','review notes',2000,0);
   const fileCount=Object.keys(fileLabels).length;
   const filesOnly=fileCount===pages.length;
-  if(!filesOnly&&project.visitorFeedback!==true)throw new Problem(400,'Enable visitor feedback to request a review of website or local file URLs, or upload an image or PDF.');
-  const reviewMode=filesOnly?'files':'visitor';
+  const reviewMode=filesOnly?'files':'guide';
   const hours=input.hours??defaultReviewHours;
-  if(!reviewGuideDays.some(days=>hours===days*24))throw new Problem(400,'Choose 1, 3, 7, or 28 days for the review guide');
-  const token=secret(),expiresAt=new Date(Date.now()+hours*3600000);
+  if(hours!=='until-revoked'&&!reviewGuideDays.some(days=>hours===days*24))throw new Problem(400,'Choose 1, 3, 7, or 28 days, or Until revoked');
+  const token=secret(),expiresAt=reviewExpiry(hours);
   // Publish the access mode and recipient rules in a single write.
   const result=await this.db.collection('invitations').insertOne({
    ...this.scope,hash:hash(token),projectId:input.projectId,rules:recipients,expiresAt,createdAt:new Date(),createdBy:user._id,
@@ -351,13 +357,16 @@ export class Store {
    const id=reviewUploadId(page);
    return id?fileLabels[id]:page;
   });
-  return {...invitation,projectName:project.name as string,pages,pageLabels,recipients,notes,visitorFeedback:project.visitorFeedback===true,uploadedFiles:fileCount>0,filesOnly};
+  return {...invitation,projectName:project.name as string,pages,pageLabels,recipients,notes,uploadedFiles:fileCount>0,filesOnly};
  }
  async recordReviewDelivery(id:string,email:string,status:'sent'|'captured'|'failed'){
   await this.db.collection('invitations').updateOne({...this.scope,_id:oid(id)},{$push:{deliveries:{email,status,at:new Date()}}} as any);
  }
  async invitation(token:string) {
-  return this.db.collection('invitations').findOne({hash:hash(token),expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
+  return this.db.collection('invitations').findOne({
+   hash:hash(token),revokedAt:{$exists:false},
+   $or:[{expiresAt:{$gt:new Date()}},{kind:'review',reviewMode:{$in:['guide','files']},expiresAt:{$type:'null'}}]
+  });
  }
  private async visitorUser(email:string,name:unknown){
   if(email.endsWith('@guest.invalid'))throw new Problem(400,'Invalid email');
@@ -393,6 +402,25 @@ export class Store {
  async visitorProject(id:string){
   const project=await this.db.collection('projects').findOne({_id:oid(id),visitorFeedback:true});
   if(!project)throw new Problem(404,'Visitor feedback is not available for this project');return project;
+ }
+ async reviewProject(id:string,page:string,token:unknown){
+  const invite=typeof token==='string'&&/^[A-Za-z0-9_-]{43}$/.test(token)?await this.invitation(token):null;
+  if(invite?.kind!=='review'||!['guide','visitor'].includes(invite.reviewMode)||invite.projectId!==id||
+     reviewUploadId(page)||!invite.reviewPages?.includes(page)){
+   throw new Problem(410,'This review has expired or is not available for this page.');
+  }
+  const project=await this.forOrganization(invite.organizationId).project(id);
+  if(!canReviewPages(invite.reviewMode,project.visitorFeedback))throw new Problem(410,'This review is no longer available.');
+  return project;
+ }
+ async submitReviewFeedback(id:string,input:any){
+  const page=canonicalPage(input.page);
+  const project=await this.reviewProject(id,page,input.review);
+  const store=this.forOrganization(project.organizationId);
+  const email=normalizeEmail(input.email);
+  return store.createReport(()=>store.visitorUser(email,input.name),{
+   projectId:id,page,title:input.title,description:input.description,environment:'review'
+  });
  }
  async submitVisitorFeedback(id:string,input:any){
   const project=await this.visitorProject(id),page=canonicalPage(input.page);
@@ -527,7 +555,41 @@ export class Store {
   const oauth={prefix:/^mcp_/,createdBy:user._id};
   const rest={prefix:{$not:/^(mcp|pdm)_/}};
   const filter=kind==='mcp'?oauth:kind==='api'?rest:{$or:[oauth,rest]};
-  return this.db.collection<ApiKey>('apiKeys').find({...this.scope,...filter},{projection:{hash:0}}).sort({createdAt:-1}).limit(200).toArray();
+  return this.managementRecords<ApiKey>('apiKeys',filter,{hash:0});
+ }
+ async listReviewGuides(user:User){
+  requireAdmin(user);
+  const guides=await this.managementRecords<ReviewGuideRecord>('invitations',{kind:'review'},{
+   projectId:1,rules:1,expiresAt:1,revokedAt:1,createdAt:1,reviewPages:1,fileLabels:1
+  });
+  const ids=new Set<string>();
+  for(const guide of guides)for(const page of guide.reviewPages??[]){
+   const id=reviewUploadId(page);
+   if(id)ids.add(id);
+  }
+  const files=ids.size?await this.db.collection('uploads').find(
+   {...this.scope,_id:{$in:[...ids].map(oid)}},{projection:{projectId:1,name:1}}
+  ).toArray():[];
+  const names=new Map(files.map(file=>[file.projectId+'/'+file._id,file.name]));
+  return guides.map(({reviewPages=[],fileLabels,...guide})=>({
+   ...guide,targets:reviewPages.map((page:string)=>{
+    const id=reviewUploadId(page);
+    if(!id)return page;
+    const name=names.get(guide.projectId+'/'+id),label=fileLabels?.[id];
+    return (name&&label&&name!==label?label+' ('+name+')':name||label||'Uploaded file')+' · '+id.slice(-6);
+   })
+  }));
+ }
+ // Limit history independently so older live credentials remain revocable.
+ private async managementRecords<T extends Record<string,any>>(collection:string,filter:Record<string,unknown>,projection:Record<string,number>){
+  const active={revokedAt:null,$or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]};
+  const records=this.db.collection(collection);
+  const query={...this.scope,...filter};
+  const [live,past]=await Promise.all([
+   records.find<T>({$and:[query,active]},{projection}).sort({createdAt:-1,_id:-1}).toArray(),
+   records.find<T>({...query,$nor:[active]},{projection}).sort({createdAt:-1,_id:-1}).limit(200).toArray()
+  ]);
+  return [...new Map([...live,...past].map(item=>[String(item._id),item])).values()];
  }
  async revokeApiKey(user:User,id:string){
   const ownConnection={prefix:/^mcp_/,createdBy:user._id};
@@ -769,8 +831,8 @@ export class Store {
   return this.addComment(author,id,body,{apiSubmitted:true,unverifiedAuthor:input.author!=null});
  }
  async createReport(user:User|(()=>Promise<User>),input:any) {
-  const projectId=textInput(input.projectId,'project ID',24);const project=await this.project(projectId);
-  const page=canonicalPage(input.page);if(page.startsWith('file:')&&!projectPageAllowed(page,project.origins))throw new Problem(403,'File location is not allowed for this project');
+  const projectId=textInput(input.projectId,'project ID',24);await this.project(projectId);
+  const page=canonicalPage(input.page);
   const report:any={...this.scope,_id:new ObjectId(),projectId,page,environment:textInput(input.environment,'environment',80),title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status:'open',assigneeId:null,assigneeIds:[],createdAt:new Date(),updatedAt:new Date(),hasScreenshot:false};
   if(input.pdfPin!==undefined){if(!page.startsWith('file:'))throw new Problem(400,'PDF pins require a local file URL');report.pdfPin=pdfPinInput(input.pdfPin);}
   if(input.viewport) {const {width,height}=input.viewport;if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width>20000||height>20000)throw new Problem(400,'Invalid viewport');report.viewport={width,height};}

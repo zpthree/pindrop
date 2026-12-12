@@ -41,9 +41,9 @@ If the button is missing, check the exact website origin, including the port. Vi
 
 Admins can select **Request review** from **All feedback** or a project's actions menu.
 
-1. Choose a project. Add up to 20 pages and files combined. Website and local file URLs require visitor feedback to be enabled. Uploaded files work on any project.
+1. Choose a project. Add up to 20 pages and files combined. Enter website URLs, file URLs, or absolute file paths, one per line. Reviewers use **Leave feedback** in the guide, so you can request reviews of third-party sites without installing a script or configuring project URLs. For local paths, reviewers need access to the same location.
 2. Use **Add files** for PNG, JPEG, GIF, WebP, or PDF uploads up to 10 MiB each. A display name changes the label in the guide and email. Downloads retain the original filename.
-3. Enter up to 20 reviewers’ email addresses and optional notes. Choose 1, 3, 7, or 28 days of access. The default is 3 days.
+3. Enter up to 20 reviewers’ email addresses and optional notes. Choose 1, 3, 7, or 28 days of access, or **Until revoked** for a guide with no expiration date. The default is 3 days.
 4. Preview the message, then select **Send review email**. Check the delivery results. For a link you can share with several people, use **Copy review link**.
 
 Each emailed link includes the recipient's email to prefill the form. **Copy review link** includes the address for a single reviewer and omits it for multiple reviewers. Anyone who receives a working link can view the included files and submit feedback. For PDFs, include the page number in the note.
