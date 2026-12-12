@@ -64,11 +64,8 @@
 .dashboard .card{padding:24px;margin-bottom:18px;overflow-wrap:anywhere}
 .dashboard .card button{margin-top:14px}
 .dashboard .detail{min-width:0;padding:32px;overflow-wrap:anywhere}
-.dashboard .description,.dashboard .comment p{white-space:pre-wrap;color:var(--fn-body)}
+.dashboard .description{white-space:pre-wrap;color:var(--fn-body)}
 .dashboard .muted{color:var(--fn-muted);font-size:12px}
-.dashboard .comment{padding:16px 0;border-bottom:1px solid var(--fn-border)}
-.dashboard .comment b{font-size:12px}
-.dashboard .comment small{float:right}
 .dashboard .page-header>div{min-width:0}
 
 .dashboard .list-content>.filters{margin:0 0 18px;align-items:center}
@@ -95,7 +92,6 @@
  .dashboard .page-header h1{font-size:28px}
  .dashboard .page-header button{font-size:12px;white-space:nowrap}
  .dashboard .detail{padding:24px 20px}
- .dashboard .comment small{float:none;margin-top:4px}
  .dashboard .list-content>.filters{gap:6px}
  .dashboard .list-content>.filters input,.dashboard .list-content>.filters select,.dashboard .list-content>.filters button{padding:7px 10px;font-size:12px}
 }

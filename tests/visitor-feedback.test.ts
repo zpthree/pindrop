@@ -44,6 +44,9 @@ test('website visitors can submit only to enabled projects without access to pri
   const viewport={width:1000,height:800};
   assert.equal((await post('visitor-feedback/'+id,{...submission,pin:{...pin,x:2}})).status,400);
   assert.equal((await post('visitor-feedback/'+id,{...submission,pin,screenshotPin})).status,400);
+  await store.db.collection('contacts').insertMany(Array.from({length:500},(_,i)=>({
+   ...store.scope,email:'a'+i+'@example.test',name:'Earlier visitor',role:'member',guest:true
+  })));
   const response=await post('visitor-feedback/'+id,{...submission,pin,screenshot,screenshotPin,viewport,projectId:String(other._id),status:'resolved',assigneeId:String(admin.user._id)});
   assert.equal(response.status,201);assert.deepEqual(await response.json(),{ok:true});assert.equal(response.headers.get('set-cookie'),null);
   const report=await store.db.collection('reports').findOne({title:submission.title});assert.ok(report);
@@ -59,6 +62,24 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.deepEqual(Buffer.from(await savedScreenshot.arrayBuffer()),Buffer.from(screenshot.split(',')[1],'base64'));
   const guest=await store.db.collection('contacts').findOne({name:'Alex'});assert.ok(guest);assert.equal(guest.guest,true);assert.equal(guest.role,'member');
   assert.equal(guest.contactEmail,'alex@example.test');
+  assert.ok(!(await store.users()).some(user=>user._id.equals(guest._id)));
+  const foreign=await store.db.collection('contacts').insertOne({organizationId:String(new ObjectId()),guest:true,name:'Foreign visitor',email:'other@example.test'});
+  const lookup=await fetch(origin+'/api/users?id='+guest._id+'&id='+foreign.insertedId,{headers:cookie});
+  const people=await lookup.json();
+  assert.deepEqual(people.map((user:any)=>user.name),['Alex']);
+  assert.equal(people[0].email,undefined);assert.equal(people[0].contactEmail,undefined);
+  const authors=Array.from({length:51},(_,i)=>({
+   ...store.scope,_id:new ObjectId(),email:'writer'+i+'@example.test',name:'External author '+i,role:'member',guest:true
+  }));
+  await store.db.collection('contacts').insertMany(authors);
+  await store.db.collection('comments').insertMany(authors.map(author=>({
+   ...store.scope,authorId:String(author._id),reportId:String(report._id),body:'External note',createdAt:new Date(),apiSubmitted:true
+  })));
+  for(const path of ['/inbox','/inbox/'+report._id]){
+   const page=await fetch(origin+path,{headers:cookie});
+   assert.equal(page.status,200);const rendered=await page.text();assert.match(rendered,/Alex/);
+   if(path!=='/inbox')for(const author of authors)assert.ok(rendered.includes(author.name));
+  }
   assert.equal((await store.userProfile(String(guest._id))).person.contactEmail,'alex@example.test');
   assert.equal(report.reporterId,String(guest._id));
   assert.equal((await fetch(origin+'/api/reports')).status,401);
