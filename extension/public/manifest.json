@@ -1,12 +1,13 @@
 {
   "manifest_version": 3,
-  "name": "Field Notes \u00b7 Internal feedback",
-  "version": "0.1.0",
+  "name": "pindrop \u00b7 Internal feedback",
+  "version": "0.2.1",
   "description": "Capture contextual feedback with optional automatic activation on any website.",
   "permissions": [
     "activeTab",
     "scripting",
-    "storage"
+    "storage",
+    "tabs"
   ],
   "optional_host_permissions": [
     "https://*/*",
@@ -17,9 +18,19 @@
     "service_worker": "background.js",
     "type": "module"
   },
+  "icons": {
+    "16": "icons/16.png",
+    "32": "icons/32.png",
+    "48": "icons/48.png",
+    "128": "icons/128.png"
+  },
   "action": {
+    "default_icon": {
+      "16": "icons/16.png",
+      "32": "icons/32.png"
+    },
     "default_popup": "popup.html",
-    "default_title": "Field Notes"
+    "default_title": "pindrop"
   },
   "commands": {
     "set-pin": {
@@ -27,7 +38,7 @@
         "default": "Ctrl+Shift+Y",
         "mac": "Command+Shift+Y"
       },
-      "description": "Place a Field Notes pin"
+      "description": "Place a pindrop pin"
     }
   },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt/yCInZEdyKyIcOcPcgSef4xiFtiDGOLmvzQIrsBsXZD1lVOv+c1P+ngnd62OXR8vrR43hK71rqj4Cb3wuCVIi6JEieMjO/MVIfJe33vGvVapnnsyXE3HFYWzs8uibCKWWNcGZTkmRPgWQ+tX16JON3q6Syivb5hs2fEfekA6R7wi+thXsnHHwbppyY5Sw2kN7fLmKR7CORHEi5ipzoU9N++yllmSMvVFr7T4eWGIVXb2+QJLjlAyGuyn51VVW4Y9rEn71jWR9xmUew7WjBxtWvZoaXaTgFPg/ehkSdy5lWfk590blhqgEh/sRP5sur1YM7H+vqUSYfz/hec/XtEPQIDAQAB",

@@ -2,12 +2,18 @@ import type { LayoutServerLoad } from './$types';
 import { getStore } from '$lib/server/db';
 import { DEFAULT_BRANDING } from '$lib/branding';
 
-export const load: LayoutServerLoad = async ({ depends }) => {
+export const load: LayoutServerLoad = async ({ depends, route, cookies }) => {
  depends('app:branding');
- try {
-  const branding = await (await getStore()).getBranding();
-  return { branding };
- } catch {
-  return { branding: { ...DEFAULT_BRANDING } };
+ // Public pages, including the homepage with a live session, are tenant neutral.
+ if (route.id?.startsWith('/(app)/')) {
+  const root = await getStore();
+  const identity = await root.identity(cookies.get('feedback_session') || '');
+  if (identity?.active) {
+   depends('app:reports');
+   const store = root.forOrganization(identity.active.id);
+   const [branding, feedbackTotal] = await Promise.all([store.getBranding(), store.reportCount()]);
+   return { branding, feedbackTotal };
+  }
  }
+ return { branding: { ...DEFAULT_BRANDING } };
 };

@@ -1,0 +1,329 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { MongoClient } from 'mongodb';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Store, hash } from '../src/lib/server/store.js';
+import { bundledExtensionOrigin } from '../src/lib/server/bundled-extension.js';
+
+const admin = 'owner@shared.test';
+const domain = 'shared.test';
+const pepper = 'synthetic-organization-test-secret-32-bytes';
+Object.assign(process.env, { ALLOWED_EMAIL_DOMAINS: domain, AUTH_CODE_SECRET: pepper });
+const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+const binary = { downloadDir: '.data/mongodb-binaries' };
+
+test('upgrade retains original workspace and sessions once, excluding visitors and external reviewers', async () => {
+ const mongo = await MongoMemoryServer.create({ binary });
+ const client = await new MongoClient(mongo.getUri()).connect();
+ try {
+  const db = client.db('upgrade');
+  const store = new Store(db);
+  const member = 'sam@shared.test';
+  const users = await db.collection('users').insertMany([
+   { email: admin, role: 'admin' }, { email: member, role: 'member' },
+   { email: 'outside@partner.test', role: 'member' },
+   { email: 'guest@shared.test', role: 'member', guest: true }
+  ]);
+  const projectId = String((await db.collection('projects').insertOne({ name: 'Existing site' })).insertedId);
+  const reportId = String((await db.collection('reports').insertOne({ title: 'Existing issue', projectId, page: 'https://example.test/' })).insertedId);
+  await db.collection('comments').insertOne({ reportId, body: 'Keep this' });
+  await db.collection('sessions').insertOne({ userId: users.insertedIds[1], hash: hash('old-session'), expiresAt: new Date(Date.now()+60000) });
+  await db.collection<any>('settings').insertOne({ _id: 'branding', appName: 'Old identity' });
+  const token = 'fnk_' + 'a'.repeat(43);
+  await db.collection('apiKeys').insertOne({ hash: hash(token), createdBy: users.insertedIds[0], expiresAt: null });
+  await store.init();
+  await store.init();
+  assert.equal(await db.collection('organizations').countDocuments(), 1);
+  assert.deepEqual(new Set(await store.memberEmails()), new Set([admin, member]));
+  assert.equal((await store.session('old-session'))?.email, member);
+  assert.equal((await store.authenticateApiKey(token))?.store.organizationId, store.organizationId);
+  assert.equal((await store.detail(reportId)).comments[0].body, 'Keep this');
+  assert.equal((await store.getBranding()).appName, 'Old identity');
+  await assert.rejects(store.organizations.create(member, 'Separate team'), {status:409});
+  await store.organizations.change(store.organizationId, admin, member, null);
+  const id = await store.organizations.create(member, 'Separate team');
+  // An interrupted or malformed later write must never fall back to the original roster.
+  await db.collection('projects').insertOne({ name: 'No tenant' });
+  const separate = store.forOrganization(id);
+  await store.consumeLogin(await store.issueLogin('new@shared.test'), admin);
+  await store.init();
+  assert.equal(await store.session('old-session'), null);
+  assert.deepEqual(await store.memberEmails(), [admin]);
+  assert.deepEqual(await separate.memberEmails(), [member]);
+  assert.deepEqual(await separate.projects(), []);
+  assert.equal((await store.projects()).length, 1);
+  assert.deepEqual(await separate.reportComments(reportId).then(result => result.comments), []);
+  assert.equal((await separate.getBranding()).appName, 'pindrop');
+  assert.equal((await store.project(projectId)).name, 'Existing site');
+
+  // Pre-upgrade guests kept their original ID when verified. Joining the
+  // organization must not duplicate that identity in the team directory.
+  const guestEmail = 'guest@shared.test';
+  await store.organizations.invite(store.organizationId, admin, guestEmail, 'member');
+  const promoted = await store.consumeLogin(await store.issueLogin(guestEmail), admin);
+  assert.ok(promoted);
+  await store.organizations.accept(store.organizationId, guestEmail);
+  const matches = (await store.users()).filter(person => person._id.equals(promoted.user._id));
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].email, guestEmail);
+  assert.ok(!(await separate.users()).some(person => person._id.equals(promoted.user._id)));
+ } finally { await client.close(); await mongo.stop(); }
+});
+
+test('upgrading overlapping rosters stops without dropping either membership and can be retried', async () => {
+ const mongo = await MongoMemoryServer.create({ binary });
+ const client = await new MongoClient(mongo.getUri()).connect();
+ try {
+  const store = new Store(client.db('overlap'));
+  const teams = store.db.collection<{ _id: string; name: string; members: { email: string; role: string }[] }>('organizations');
+  const other = '000000000000000000000002';
+  await teams.createIndex({ 'members.email': 1 });
+  await teams.insertMany([
+   { _id: store.organizationId, name: 'Original workspace', members: [{ email: admin, role: 'admin' }] },
+   { _id: other, name: 'Church', members: [{ email: 'pastor@shared.test', role: 'admin' }, { email: admin, role: 'member' }] }
+  ]);
+  await assert.rejects(store.init(), /duplicate organization memberships/);
+  assert.equal(await teams.countDocuments({ 'members.email': admin }), 2);
+  await teams.updateOne({ _id: other }, { $pull: { members: { email: admin } } });
+  await store.init();
+  assert.equal((await store.organizations.list(admin))[0].name, 'My organization');
+  assert.deepEqual(await store.forOrganization(other).memberEmails(), ['pastor@shared.test']);
+ } finally { await client.close(); await mongo.stop(); }
+});
+
+test('concurrent creates and invitation acceptance only grant one membership', async () => {
+ const mongo = await MongoMemoryServer.create({ binary });
+ const client = await new MongoClient(mongo.getUri()).connect();
+ try {
+  const store = new Store(client.db('race'));
+  await store.init();
+  const teams = store.organizations;
+  const email = 'person@shared.test';
+  const id = await teams.create(admin, 'Team');
+  await teams.invite(id, admin, email, 'member');
+  const attempts = await Promise.allSettled([
+   teams.accept(id, email), teams.create(email, 'Second'), teams.create(email.toUpperCase(), 'Third')
+  ]);
+  assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);
+  for (const result of attempts) if (result.status === 'rejected') assert.equal(result.reason.status, 409);
+  const joined = (await teams.list(email)).filter(team => !team.pending);
+  assert.equal(joined.length, 1);
+  const auth = await store.consumeLogin(await store.issueLogin(email), admin);
+  assert.equal(auth?.needsOrganization, false);
+  assert.equal((await store.identity(auth!.token))?.active?.id, joined[0].id);
+ } finally { await client.close(); await mongo.stop(); }
+});
+
+test('invites expire, can be revoked, and racing admin removals retain one administrator', async () => {
+ const mongo = await MongoMemoryServer.create({ binary });
+ const client = await new MongoClient(mongo.getUri()).connect();
+ try {
+  const store = new Store(client.db('memberships'));
+  await store.init();
+  const teams = store.organizations, second = 'second@external.test';
+  const id = await teams.create(admin, 'New team');
+  await teams.invite(id, admin, second, 'admin');
+  assert.equal(await teams.canSignIn(second), true);
+  await teams.change(id, admin, second, null);
+  assert.equal(await teams.canSignIn(second), false);
+  await assert.rejects(teams.accept(id, second));
+  await teams.invite(id, admin, second, 'admin');
+  await store.db.collection<any>('organizations').updateOne({ _id:id, 'members.email':second }, { $set:{ 'members.$.expiresAt':new Date(0) } });
+  assert.deepEqual(await teams.list(second), []);
+  await assert.rejects(teams.accept(id, second));
+  await teams.invite(id, admin, second, 'admin');
+  await teams.accept(id, second);
+  const results = await Promise.allSettled([teams.change(id,admin,second,null), teams.change(id,second,admin,null)]);
+  assert.equal(results.filter(result=>result.status==='fulfilled').length,1);
+  const remaining = (await teams.team(id)).members;
+  assert.equal(remaining.length,1);
+  assert.equal(remaining[0].role,'admin');
+ } finally { await client.close(); await mongo.stop(); }
+});
+
+test('church team only sees its website, including direct URLs, API keys and files', async () => {
+ const origin = 'http://localhost:5193';
+ const mongo = await MongoMemoryServer.create({ binary });
+ const client = await new MongoClient(mongo.getUri()).connect();
+ const store = new Store(client.db('church'));
+ const mail: any[] = [];
+ const capture = createServer(async (req, res) => {
+  let body = '';
+  for await (const chunk of req) body += chunk;
+  mail.push(JSON.parse(body));
+  res.end(JSON.stringify({ ID: 'fixture' }));
+ });
+ await new Promise<void>(resolve => capture.listen(0, '127.0.0.1', resolve));
+ const port = (capture.address() as { port: number }).port;
+ const app = spawn(process.execPath, ['node_modules/vite/bin/vite.js','dev','--host','127.0.0.1','--port','5193','--strictPort'], {
+  env: { ...process.env, APP_ENV: 'staging', NODE_ENV: 'development', APP_ORIGIN: origin,
+   MAILPIT_API_URL: 'http://127.0.0.1:' + port, BOOTSTRAP_ADMIN_EMAIL: admin,
+   MONGODB_URI: mongo.getUri(), MONGODB_DATABASE: 'church' }, stdio: 'ignore'
+ });
+ type Headers = Record<string, string>;
+ const request = (headers: Headers, path: string, method = 'GET', body?: any) => fetch(origin + path, {
+  method, redirect: 'manual', headers: { Origin: origin, ...headers, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+  body: body ? JSON.stringify(body) : undefined
+ });
+ async function api(headers: Headers, path: string, method = 'GET', body?: any) {
+  const response = await request(headers, '/api/' + path, method, body);
+  assert.ok(response.ok, method + ' ' + path + ' returned ' + response.status);
+  return response.json();
+ }
+ async function login(email: string, byCode = false) {
+  const next = '/inbox?status=all';
+  await api({}, 'auth/request', 'POST', { email, next });
+  const message = mail.at(-1);
+  assert.equal(message.To[0].Email, email);
+  const link = new URL(message.Text.split('\n')[1]);
+  assert.equal(link.searchParams.get('next'), next);
+  const response = byCode
+   ? await request({}, '/api/auth/code', 'POST', { email, code: message.Text.match(/one-time code: (\d{6})/)[1] })
+   : await request({}, '/api/auth/consume', 'POST', { token: link.searchParams.get('login') });
+  assert.equal(response.status, 200);
+  return { Cookie: response.headers.get('set-cookie')!.split(';')[0] };
+ }
+ const denied = async (headers: Headers, path: string, method = 'GET', body?: any) => {
+  const res = await request(headers, path, method, body);
+  assert.ok([401,403,404].includes(res.status), method + ' ' + path + ' returned ' + res.status);
+  assert.doesNotMatch(await res.text(), /Office secrets|Confidential issue|Private comment/);
+ };
+ try {
+  for (let i=0; i<150; i++) {
+   try { if ((await request({}, '/api/me')).status === 401) break; } catch {}
+   await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  const owner = await login(admin);
+  const office = (await api(owner, 'me')).organization.id;
+  const officeSite = await api(owner, 'projects', 'POST', { name: 'Office secrets', origins: ['https://office.test'] });
+  const issue = await api(owner, 'reports', 'POST', { projectId: officeSite._id, title: 'Confidential issue', page: 'https://office.test/', environment: 'test', screenshot: 'data:image/png;base64,' + png });
+  await api(owner, 'reports/' + issue._id + '/comments', 'POST', { body: 'Private comment' });
+  await api(owner, 'branding', 'PATCH', { appName: 'Private Office Brand' });
+  const key = await api(owner, 'api-keys', 'POST', { name: 'Office API' });
+  const file = await (await fetch(origin+'/api/uploads?projectId='+officeSite._id+'&name=office.png', {
+   method:'POST', headers: { ...owner, Origin: origin, 'Content-Type':'application/octet-stream' }, body: Buffer.from(png,'base64')
+  })).json();
+  assert.ok(file.id, file.error || file.message);
+  for (const headers of [{}, owner]) {
+   const home = await request(headers, '/');
+   assert.equal(home.status, 200);
+   const html = await home.text();
+   assert.match(html, /pindrop/);
+   assert.match(html, /href="\/login"/);
+   assert.match(html, /Show feedback 1/);
+   assert.doesNotMatch(html, /Office secrets|Confidential issue|Private Office Brand|owner@shared.test|Original workspace/);
+  }
+
+  const pastor = await login('pastor@shared.test', true);
+  assert.deepEqual((await api(pastor, 'organizations')).invitations, []);
+  const resume = await request(pastor, '/login?next=/projects');
+  assert.equal(resume.status, 303);
+  assert.equal(resume.headers.get('location'), '/organizations?next=%2Fprojects');
+  const chooser = await request(pastor, '/organizations');
+  assert.doesNotMatch(await chooser.text(), /href="\/(inbox|projects)"/);
+  await denied(pastor, '/api/projects');
+  await denied(pastor, '/api/organizations/'+office+'/select','POST',{});
+  const { id: church } = await api(pastor, 'organizations', 'POST', { name: 'Grace Church' });
+  const churchSite = await api(pastor, 'projects', 'POST', { name: 'Church website', origins: ['https://church.test'], organizationId: office });
+  const note = await api(pastor, 'reports', 'POST', { projectId: churchSite._id, page: 'https://church.test/', title: 'Sunday service time', environment: 'test', organizationId: office });
+  const members = 'organizations/'+church+'/members';
+  const volunteer = 'volunteer@external.test';
+  await api(pastor, members, 'POST', { email: volunteer, role: 'member' });
+  assert.match(mail.at(-1).Text, /Grace Church/);
+  const team = await login(volunteer);
+  await denied(team, '/api/projects');
+  await denied(owner, '/api/organizations/'+church+'/accept', 'POST', {});
+  await api(team, 'organizations/'+church+'/accept','POST',{});
+  await denied(team, '/api/organizations/'+church+'/accept','POST',{});
+  await denied(team, '/api/'+members, 'POST', { email: admin, role: 'admin' });
+  await denied(team, '/api/branding', 'PATCH', { appName: 'Wrong' });
+  await denied(team, '/api/projects', 'POST', { name: 'Wrong', origins: ['https://wrong.test'] });
+  const person = (await api(team, 'me')).user;
+  const ownerId = (await api(owner, 'me')).user._id;
+  await api(pastor,'reports/'+note._id,'PATCH',{assigneeId:person._id});
+  assert.equal((await api(team,'notifications')).total,1);
+  assert.equal((await request(pastor,'/api/reports/'+note._id,'PATCH',{assigneeId:ownerId})).status,400);
+  assert.deepEqual((await api(team,'reports')).map((r:any)=>r.title), ['Sunday service time']);
+  assert.deepEqual(await api(team,'reports?projectId='+officeSite._id), []);
+  assert.deepEqual((await api(team,'projects')).map((p:any)=>p.name), ['Church website']);
+  assert.ok(!(await api(team,'users')).some((u:any)=>u._id===ownerId));
+  assert.equal((await api(team,'branding')).appName,'pindrop');
+  const inbox = await (await request(team,'/inbox')).text();
+  assert.match(inbox,/Sunday service time/);
+  assert.doesNotMatch(inbox,/Office secrets|Confidential issue|Private Office Brand/);
+  for (const path of ['/inbox/'+issue._id, '/users/'+ownerId, '/api/users/'+ownerId, '/api/users/'+ownerId+'/avatar',
+    '/api/reports/'+issue._id, '/api/reports/'+issue._id+'/screenshot', '/files/'+file.id, '/files/'+file.id+'/content']) await denied(team,path);
+  await denied(pastor,'/api/reports/'+issue._id+'/comments','POST',{body:'Cross-team'});
+  await denied(pastor,'/api/reports/'+issue._id,'PATCH',{status:'resolved'});
+  await denied(pastor,'/api/projects/'+officeSite._id,'PATCH',{visitorFeedback:true});
+  await denied(pastor,'/api/review-requests','POST',{projectId:officeSite._id,pages:[file.page],recipients:[volunteer]});
+  await denied(pastor,'/api/api-keys/'+key.key._id,'DELETE',{});
+  assert.deepEqual(await api(pastor,'api-keys'),[]);
+  assert.equal((await api(owner,'reports/'+issue._id)).comments.length,1);
+  const integration = { 'X-API-Key': key.token };
+  assert.equal((await api(integration,'v1/issues')).total,1);
+  assert.equal((await api(integration,'v1/projects')).projects.length,1);
+  await denied(integration,'/api/v1/issues/'+note._id);
+  await denied(integration,'/api/v1/issues/'+note._id+'/comments','POST',{body:'External'});
+  await denied(integration,'/api/v1/issues','POST',{projectId:churchSite._id,title:'Wrong'});
+
+  // Visitors sharing a verified account address cannot expose that account or
+  // another organization's submitted name, even across enabled public widgets.
+  for (const [headers,projectId,page,name] of [
+   [owner, officeSite._id, 'https://office.test/', 'Office visitor'],
+   [pastor, churchSite._id, 'https://church.test/', 'Church visitor']
+  ] as const) {
+   await api(headers,'projects/'+projectId,'PATCH',{visitorFeedback:true});
+   await api({},'visitor-feedback/'+projectId,'POST',{page,title:'Visitor note',email:admin,name});
+  }
+  const directory = await api(team,'users');
+  assert.ok(directory.some((u:any)=>u.guest&&u.name==='Church visitor'));
+  assert.ok(!directory.some((u:any)=>u._id===ownerId||u.name==='Office visitor'));
+  assert.deepEqual((await api(team,'reports/'+note._id)).mentionable.map((u:any)=>u.email).sort(),['pastor@shared.test',volunteer]);
+
+  assert.equal((await request(pastor,'/api/'+members,'POST',{email:admin,role:'member'})).status,409);
+  assert.equal((await request(owner,'/api/organizations','POST',{name:'Second team'})).status,409);
+  await denied(owner,'/api/organizations/'+church+'/accept','POST',{});
+  await denied(owner,'/api/organizations/'+office+'/select','POST',{});
+  const memberSettings = await (await request(team,'/settings/profile')).text();
+  assert.doesNotMatch(memberSettings,/Organization settings|White-labeling|href="\/settings\/organization/);
+  for (const path of ['/settings/organization','/settings/organization/members','/settings/white-labeling']) {
+   await denied(team,path);
+   assert.equal((await request(pastor,path)).status,200);
+  }
+  assert.equal((await api(team,'organizations')).members,undefined);
+  await api(pastor,'branding','PATCH',{appName:'Grace Church Feedback'});
+  assert.equal((await api(team,'branding')).appName,'Grace Church Feedback');
+  assert.equal((await api(owner,'branding')).appName,'Private Office Brand');
+  const notification = (await api(team,'notifications')).notifications[0];
+  assert.equal(notification.reportTitle,'Sunday service time');
+  await denied(team,'/api/api-keys');
+  await denied(team,'/api/extension/sign-in','POST',{projectId:churchSite._id});
+  const bearer = { Origin:bundledExtensionOrigin, Authorization:'Bearer '+'a'.repeat(43) };
+  await denied(bearer,'/api/projects');
+  await denied(bearer,'/api/reports/'+issue._id);
+  assert.equal((await api(owner,'me')).user.role,'admin');
+  assert.equal((await api(owner,'reports/'+issue._id)).report.title,'Confidential issue');
+  await denied(owner,'/api/devices');
+  assert.equal((await api(owner,'notifications')).total,0);
+  await denied(owner,'/api/notifications/'+notification._id,'PATCH',{read:true});
+  await denied(bearer,'/api/me');
+  await api(pastor,members,'PATCH',{email:volunteer,role:'admin'});
+  const churchKey = await api(team,'api-keys','POST',{name:'Church key'});
+  await api(pastor,members,'PATCH',{email:volunteer,role:'member'});
+  await denied({'X-API-Key':churchKey.token},'/api/v1/issues');
+  await api(pastor,members,'PATCH',{email:volunteer,role:'admin'});
+  await denied({'X-API-Key':churchKey.token},'/api/v1/issues');
+  await api(pastor,members,'DELETE',{email:volunteer});
+  await denied(bearer,'/api/projects');
+  await denied(team,'/api/reports');
+  await api(team,'auth/logout','POST',{});
+  await denied(team,'/api/organizations');
+  assert.equal((await request(pastor,'/api/'+members,'DELETE',{email:'pastor@shared.test'})).status,409);
+ } finally {
+  if(app.exitCode===null){const done=new Promise(resolve=>app.once('exit',resolve));app.kill('SIGTERM');await done;}
+  capture.close(); await client.close(); await mongo.stop();
+ }
+});

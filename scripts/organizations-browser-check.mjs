@@ -1,0 +1,370 @@
+// Optional end-to-end check. Run with Playwright installed or PLAYWRIGHT_PATH set.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
+import { pathToFileURL } from 'node:url';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+
+const { chromium } = await import(process.env.PLAYWRIGHT_PATH ? pathToFileURL(process.env.PLAYWRIGHT_PATH).href : 'playwright');
+const origin = 'http://localhost:5194';
+const messages = [], errors = [];
+const mail = createServer(async (request, response) => {
+ let body = '';
+ for await (const chunk of request) body += chunk;
+ messages.push(JSON.parse(body));
+ response.end(JSON.stringify({ ID: 'fixture' }));
+});
+const mongo = await MongoMemoryServer.create({ binary: { downloadDir: '.data/mongodb-binaries' } });
+await new Promise(resolve => mail.listen(0, '127.0.0.1', resolve));
+const app = spawn(process.execPath, ['node_modules/vite/bin/vite.js','dev','--host','127.0.0.1','--port','5194','--strictPort'], {
+ env: { ...process.env, APP_ENV:'staging', NODE_ENV:'development', APP_ORIGIN:origin,
+  MAILPIT_API_URL:'http://127.0.0.1:' + mail.address().port, AUTH_CODE_SECRET:'synthetic-browser-organization-secret-32-bytes',
+  ALLOWED_EMAIL_DOMAINS:'shared.test', BOOTSTRAP_ADMIN_EMAIL:'admin@shared.test', MONGODB_DATABASE:'org_ui', MONGODB_URI:mongo.getUri() },
+ stdio:'ignore'
+});
+let browser;
+try {
+ for(let i=0;i<150;i++){
+  try { if((await fetch(origin+'/api/me')).status===401)break; } catch {}
+  await new Promise(resolve=>setTimeout(resolve,100));
+ }
+ browser=await chromium.launch({headless:true});
+ const context=await browser.newContext();
+ const page=await context.newPage();
+ page.setDefaultTimeout(12000);
+ page.on('pageerror',error=>errors.push(error.message));
+ const click = name => page.getByRole('button',{name,exact:true}).click();
+ const fits = async () => assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
+ const checkDivider = async selector => {
+  const divider = await page.locator(selector).evaluate(element => {
+   const rule = element.tagName === 'HR';
+   const style = getComputedStyle(element, rule ? null : '::after');
+   return {
+    width: Math.round(parseFloat(style.width)),
+    expectedWidth: rule ? element.parentElement.clientWidth : document.documentElement.clientWidth,
+    height: style.height,
+    edge: element.tagName === 'HEADER' ? style.bottom : style.top,
+    pattern: style.backgroundImage
+   };
+  });
+  assert.equal(divider.width, divider.expectedWidth);
+  assert.equal(divider.height, '1.5px');
+  if (selector.startsWith('header') || selector.startsWith('footer')) assert.equal(divider.edge, '0px');
+  assert.match(divider.pattern, /repeating-linear-gradient.*10px.*16px/);
+ };
+ const checkButton = async (selector, outline = false) => {
+  const button = page.locator(selector);
+  await page.mouse.move(0, 0);
+  const styles = () => button.evaluate(async element => {
+   const style = getComputedStyle(element);
+   await Promise.all(element.getAnimations().map(animation => animation.finished));
+   return [style.backgroundColor, style.color, style.textDecorationLine, style.gap];
+  });
+  const ink = 'rgb(42, 35, 36)', paper = 'rgb(255, 255, 255)', coral = 'rgb(250, 56, 63)';
+  assert.deepEqual(await styles(), [outline ? 'rgba(0, 0, 0, 0)' : ink, outline ? ink : paper, 'none', '6px']);
+  await button.hover();
+  assert.deepEqual(await styles(), [outline ? ink : coral, paper, 'none', '6px']);
+ };
+ const checkFooter = async () => {
+  await checkDivider('footer.marketing-bar');
+  const footer = page.locator('footer .bar-inner');
+  assert.equal(await footer.locator('a[href="https://zachpatrick.com/"]').innerText(),'Zach Patrick');
+  const {x, width} = await footer.boundingBox();
+  const {viewport, expected} = await page.evaluate(() => {
+   const probe = document.createElement('div');
+   probe.style.cssText = 'width:var(--shell-max-width);max-width:calc(100% - 2 * var(--gutter))';
+   document.body.appendChild(probe);
+   const expected = probe.getBoundingClientRect().width;
+   probe.remove();
+   return {viewport:document.documentElement.clientWidth, expected};
+  });
+  assert.ok(Math.abs(width - expected) < 1 && Math.abs(x - (viewport - expected) / 2) < 1);
+  return {x, width};
+ };
+ const checkMarketing = async () => {
+  await checkDivider('header.marketing-bar');
+  await checkFooter();
+  assert.equal(await page.locator('header a[href="/#how"]').count(), 1);
+  assert.equal(await page.locator('header .wordmark').getAttribute('href'), '/');
+ };
+ const checkDarkPalette = async () => {
+  await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'});
+  await page.evaluate(() => {
+   const background = node => getComputedStyle(node).backgroundColor;
+   const matches = (selector, property, token, pseudo = null) => {
+    const swatch = document.createElement('span');
+    swatch.style.backgroundColor = 'var(' + token + ')';
+    document.body.appendChild(swatch);
+    const expected = background(swatch);
+    swatch.remove();
+    for (const element of document.querySelectorAll(selector)) {
+     if (!getComputedStyle(element, pseudo)[property].includes(expected)) {
+      throw new Error(location.pathname + ' ' + selector + ' should use ' + token);
+     }
+    }
+   };
+   matches('.marketing', 'backgroundColor', '--fn-canvas');
+   matches('.marketing-bar', 'backgroundImage', '--fn-border', '::after');
+   matches('.sign-in .card, .sign-in input', 'backgroundColor', '--fn-surface');
+   matches('.chrome span, .marketing-button:not(.outline, #request-access button)', 'backgroundColor', '--fn-soft');
+  });
+  await page.emulateMedia({colorScheme:'light',reducedMotion:'no-preference'});
+ };
+ const checkStatusTags = async () => {
+  const tags = await page.locator('.status-tags .status-tag').evaluateAll(elements => elements.map(element => {
+   const label = getComputedStyle(element);
+   const dot = getComputedStyle(element, '::before');
+   return {
+    text: element.textContent, background: label.backgroundColor, color: label.color,
+    dot: dot.backgroundColor, width: dot.width, height: dot.height
+   };
+  }));
+  assert.deepEqual(tags.map(tag => tag.text), ['Open', 'In progress', 'Resolved']);
+  assert.equal(new Set(tags.map(tag => tag.color)).size, 1);
+  assert.equal(new Set(tags.map(tag => tag.dot)).size, 3);
+  for (const tag of tags) {
+   assert.equal(tag.background, 'rgba(0, 0, 0, 0)');
+   assert.notEqual(tag.dot, tag.background);
+   assert.equal(tag.width, '8px');
+   assert.equal(tag.height, tag.width);
+  }
+  return tags.map(tag => tag.dot);
+ };
+ await page.goto(origin,{waitUntil:"networkidle"});
+ await page.evaluate(() => document.fonts.ready);
+ assert.ok(await page.evaluate(() => [...document.querySelectorAll('h1,h2')].every(heading =>
+  getComputedStyle(heading).fontFamily.includes('Rubik') && document.fonts.check('600 34px "Rubik Variable"'))));
+ assert.ok(await page.locator('h1').evaluate(title => [title,...title.querySelectorAll('*')].every(element =>
+  getComputedStyle(element).fontStyle==='normal' && getComputedStyle(element).color===getComputedStyle(title).color)));
+ for (const width of [1440, 1024, 851, 850, 600, 390, 320]) {
+  await page.setViewportSize({width,height:900});
+  await fits();
+  await checkMarketing();
+  for (const number of [2,3,1]) {
+   const pin=page.getByRole('button',{name:'Show feedback '+number});
+   await pin.click();
+   const bubble=page.locator('#sample-note');
+   assert.equal(await bubble.locator('.status-tag').textContent(), ['Open','Resolved','In progress'][number-1]);
+   assert.equal(await bubble.getAttribute('data-pin'),String(number));
+   assert.match(await bubble.innerText(),new RegExp('#'+number));
+   const box=await bubble.boundingBox();
+   const frame=await page.locator('.art').boundingBox();
+   assert.ok(box.x>=frame.x && box.y>=frame.y && box.x+box.width<=frame.x+frame.width && box.y+box.height<=frame.y+frame.height);
+   for(const button of await page.locator('.art button').all()){
+    const rect=await button.boundingBox();
+    const dx=Math.max(box.x-rect.x-rect.width,rect.x-box.x-box.width,0);
+    const dy=Math.max(box.y-rect.y-rect.height,rect.y-box.y-box.height,0);
+    assert.ok(dx>0 || dy>0, 'bubble covers a pin at '+width);
+    if(await button.getAttribute('aria-pressed')==='true')assert.ok(Math.hypot(dx,dy)<24,'bubble too far from pin '+number+' at '+width);
+   }
+  }
+ }
+ await checkDarkPalette();
+ await checkButton('header .marketing-button', true);
+ await checkButton('main a.marketing-button');
+ for (const title of ['Privacy Policy','Terms and Conditions']) {
+  await page.locator('footer').getByRole('link',{name:title}).click();
+  await page.getByRole('heading',{name:title,exact:true}).waitFor();
+  await checkDarkPalette();
+  for (const width of [1440, 860, 390, 320]) {
+   await page.setViewportSize({width,height:900});
+   await fits();
+   await checkMarketing();
+  }
+ }
+ await page.getByRole('link',{name:'Style guide'}).click();
+ await page.waitForURL(origin+'/style-guide');
+ await page.getByRole('heading',{name:'Typography'}).waitFor();
+ await checkDarkPalette();
+ await context.grantPermissions(['clipboard-read','clipboard-write'],{origin});
+ for(const width of [1440,980,768,390,320]){
+  await page.setViewportSize({width,height:900});
+  await fits();
+  await checkMarketing();
+  await checkDivider('main > hr');
+  await checkDivider('.examples hr:first-of-type');
+ }
+ await click('Light theme');
+ await checkButton('#buttons .marketing-button:not(.outline)');
+ await checkButton('#buttons .marketing-button.outline', true);
+ const lightDots = await checkStatusTags();
+ const ink=page.getByRole('button',{name:'Copy --fn-ink',exact:true});
+ const lightInk=await ink.locator('small').innerText();
+ await click('Dark theme');
+ await page.waitForFunction(value=>document.querySelector('[aria-label="Copy --fn-ink"] small').innerText!==value,lightInk);
+ assert.notDeepEqual(await checkStatusTags(), lightDots);
+ await ink.click();
+ await page.getByText(/^Copied #/).waitFor();
+ assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),(await ink.locator('small').innerText()).toLowerCase());
+ await click('System theme');
+ for(const filename of ['pindrop.svg','pindrop-horizontal.svg']){
+  const download=page.waitForEvent('download');
+  await page.locator('a[download="'+filename+'"]').click();
+  const asset=await download;
+  assert.equal(asset.suggestedFilename(),filename);
+  assert.equal(await asset.failure(),null);
+ }
+ const liveStatus = page.locator('#buttons [aria-live="polite"]');
+ for (const [action, status] of [['Resolve note','resolved'], ['Reopen note','open']]) {
+  await click(action);
+  const sample = page.locator(`.status-tags [data-status="${status}"]`);
+  const dotColor = element => getComputedStyle(element, '::before').backgroundColor;
+  assert.equal(await liveStatus.textContent(), await sample.textContent());
+  assert.equal(await liveStatus.evaluate(dotColor), await sample.evaluate(dotColor));
+ }
+ await click('Expand');
+ await click('Copy CSS');
+ await page.getByText('CSS copied').waitFor();
+ assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),await page.locator('#css-example').textContent());
+ await click('Collapse');
+ await click('Try submission');
+ assert.equal(await page.locator('form').evaluate(form=>form.checkValidity()),false);
+ await page.getByLabel('First name').fill('Sam');
+ await page.getByLabel('Last name').fill('Rivera');
+ await page.getByLabel('Email address').fill('sam@example.test');
+ await page.getByLabel('Feedback',{exact:true}).fill('Example note');
+ await click('Try submission');
+ await page.getByText(/Nothing was sent/).waitFor();
+ assert.equal(messages.length,0);
+ await click('Clear');
+ assert.equal(await page.getByLabel('Feedback',{exact:true}).inputValue(),'');
+ await page.locator('header .wordmark').click();
+ await page.setViewportSize({width:1280,height:900});
+ await page.getByRole('link',{name:'Sign in to pindrop'}).click();
+ await page.waitForURL(origin+'/login');
+ await page.getByLabel('Email address').waitFor();
+ await checkDarkPalette();
+ await checkMarketing();
+ await checkButton('main .marketing-button');
+ await checkButton('header .marketing-button', true);
+ await page.locator('header .marketing-button').click();
+ await page.locator('#sign-in:focus').waitFor();
+ await page.getByLabel('Email address').fill('admin@shared.test');
+ await click('Send sign-in code');
+ await page.getByLabel('Email code').waitFor();
+ await page.goto(messages.at(-1).Text.split('\n')[1]);
+ await page.waitForURL(origin+'/inbox');
+ await page.waitForLoadState('networkidle');
+ await checkDivider('header.app-topbar');
+ const session = async () => (await context.cookies(origin)).find(cookie=>cookie.name==='feedback_session')?.value;
+ const originalSession = await session();
+ assert.ok(originalSession);
+ const profile = () => page.getByRole('button',{name:/Profile menu for/}).click();
+ const openSettings = async title => {
+  await profile();
+  await page.getByRole('menuitem',{name:title,exact:true}).click();
+ };
+ const checkAppHeader = async () => {
+  const footer = await checkFooter();
+  for (const selector of ['.app-topbar .bar-inner','main.content']) {
+   const {x, width} = await page.locator(selector).boundingBox();
+   assert.deepEqual({x, width}, footer, selector);
+  }
+  assert.equal(await page.locator('.app-topbar a[href="/organizations"], .workspace-badge, .mobile-team').count(),0);
+  assert.ok(await page.evaluate(()=>getComputedStyle(document.querySelector('.app-topbar')).backgroundColor === getComputedStyle(document.querySelector('.dashboard')).backgroundColor));
+ };
+ for (const width of [1600, 1024, 900, 390, 1280]) {
+  await page.setViewportSize({width,height:900});
+  await checkAppHeader();
+  await fits();
+ }
+ await page.emulateMedia({colorScheme:'dark'});
+ await checkAppHeader();
+ await page.emulateMedia({colorScheme:'light'});
+ await openSettings('Organization settings');
+ await page.waitForURL(origin+'/settings/organization');
+ assert.equal(await page.getByLabel('Organization name').inputValue(),'My organization');
+ await page.getByLabel('Organization name').fill('Studio');
+ await click('Save name');
+ await page.getByText('Organization name saved.').waitFor();
+ await page.getByRole('link',{name:'White-labeling',exact:true}).click();
+ await page.getByLabel('App name',{exact:true}).fill('Studio feedback');
+ await click('Emerald');
+ await click('Save branding');
+ await page.getByText('Branding saved.').waitFor();
+ await page.reload({waitUntil:'networkidle'});
+ assert.equal(await page.locator('#brand-color-hex').inputValue(),'#059669');
+ await page.getByRole('link',{name:'Studio feedback home'}).click();
+ await page.waitForURL(origin+'/inbox');
+ await page.getByRole('link',{name:'Projects',exact:true}).click();
+ await page.waitForURL(origin+'/projects');
+ await page.goto(origin,{waitUntil:'networkidle'});
+ await page.getByRole('link',{name:'Sign in to pindrop'}).click();
+ await page.waitForURL(origin+'/inbox');
+ assert.ok(await session()===originalSession, 'navigating through Organizations must keep the session');
+ assert.equal(messages.length,1);
+ // An explicit magic link must still be consumed when another session is active.
+ const challenge=await context.request.post(origin+'/api/auth/request',{
+  headers:{Origin:origin},data:{email:'pastor@shared.test',next:'/projects'}
+ });
+ assert.ok(challenge.ok());
+ await page.goto(messages.at(-1).Text.split('\n')[1]);
+ await page.waitForURL(origin+'/organizations?next=%2Fprojects');
+ await checkFooter();
+ assert.ok(await session() && await session()!==originalSession);
+ await checkDivider('header.app-topbar');
+ await page.getByPlaceholder('Your team’s name').fill('Grace Church');
+ await click('Create organization');
+ await page.waitForURL(origin+'/projects');
+ await page.waitForLoadState('networkidle');
+ await click('New project');
+ await page.getByRole('dialog',{name:'New project'}).waitFor();
+ await page.getByLabel('Project name').fill('Sunday website');
+ await page.getByLabel(/Allowed websites or files/).fill('https://church.test');
+ await click('Create project');
+ await page.getByText('Sunday website',{exact:true}).waitFor();
+ await openSettings('Organization settings');
+ assert.equal(await page.getByLabel('Organization name').inputValue(),'Grace Church');
+ await page.getByRole('link',{name:'Members & invitations'}).click();
+ await page.setViewportSize({width:390,height:900});
+ await fits();
+ await page.getByLabel('Email address').fill('volunteer@elsewhere.test');
+ await click('Send invitation');
+ await page.getByText(/Invitation sent to/).waitFor();
+ const sibling=await page.context().newPage();
+ await sibling.goto(origin+'/projects',{waitUntil:'networkidle'});
+ await sibling.getByText('Sunday website',{exact:true}).waitFor();
+ await fits();
+ await openSettings('Profile settings');
+ await page.waitForURL(origin+'/settings/profile');
+ await checkAppHeader();
+ await page.getByRole('button',{name:/Profile menu for/}).click();
+ await page.getByRole('menuitem',{name:'Log out'}).click();
+ await page.waitForURL(origin+'/login');
+ await sibling.waitForURL(/\/login\?next=/);
+ await sibling.close();
+ await page.waitForLoadState('networkidle');
+ await page.setViewportSize({width:390,height:900});
+ await page.goto(messages.at(-1).Text.split('\n')[2],{waitUntil:'networkidle'});
+ await checkMarketing();
+ await page.getByLabel('Email address').fill('volunteer@elsewhere.test');
+ await click('Send sign-in code');
+ await page.getByLabel('Email code').waitFor();
+ await page.getByLabel('Email code').fill(messages.at(-1).Text.match(/one-time code: (\d{6})/)[1]);
+ await click('Sign in');
+ await page.getByRole('button',{name:'Join'}).waitFor();
+ assert.equal(await page.locator('header .brand-link').getAttribute('href'),'/organizations');
+ await fits();
+ await click('Join');
+ await page.waitForURL(origin+'/inbox');
+ await page.waitForLoadState('networkidle');
+ await checkAppHeader();
+ await profile();
+ assert.equal(await page.getByRole('menuitem',{name:'Organization settings'}).count(),0);
+ await page.getByRole('menuitem',{name:'Profile settings'}).click();
+ await page.waitForURL(origin+'/settings/profile');
+ assert.equal(await page.locator('nav.settings-nav a[href="/settings/white-labeling"], nav.settings-nav a[href^="/settings/organization"]').count(),0);
+ await fits();
+ await page.getByRole('link',{name:'All feedback 0',exact:true}).click();
+ await page.waitForURL(origin+'/inbox');
+ await page.getByRole('link',{name:'Projects',exact:true}).click();
+ await page.getByText('Sunday website',{exact:true}).waitFor();
+ assert.equal(await page.getByRole('button',{name:'New project'}).count(),0);
+ assert.deepEqual(errors,[]);
+ console.log('PASS browser: homepage pins and responsive widths, public style guide, organization navigation, session resume, magic link, create, admin settings, branding, invite, logout, mobile code and join.');
+} finally {
+ await browser?.close();
+ if (app.exitCode===null) { const done=new Promise(resolve=>app.once('exit',resolve)); app.kill('SIGTERM'); await done; }
+ mail.close();
+ await mongo.stop();
+}

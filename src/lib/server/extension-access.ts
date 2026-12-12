@@ -20,3 +20,12 @@ export function approvedExtensionEmail(input:unknown,rules:string[]) {
  let email:string;try{email=normalizeEmail(input);}catch{return false;}
  return rules.includes(email)||rules.includes('@'+email.split('@')[1]);
 }
+
+// Visitor and uploaded-file guides allow submissions only. Older file-only
+// guides were stored as "extension" reviews, so check their pages too.
+export function grantsExtensionAccess(invite: Record<string,unknown>) {
+ if (invite.kind !== 'review') return true;
+ if (invite.reviewMode !== 'extension' || !Array.isArray(invite.reviewPages)) return false;
+ if (invite.filesOnly !== undefined) return invite.filesOnly===false;
+ return invite.reviewPages.some(page => typeof page==='string' && !/\/files\/[a-f0-9]{24}$/.test(page));
+}

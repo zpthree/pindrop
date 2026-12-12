@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { settingsGroups } from '$lib/app/navigation';
  import '$lib/app/settings.css';
  import { page } from '$app/stores';
  import UserAvatar from '$lib/UserAvatar.svelte';
@@ -20,85 +21,45 @@
   </div>
 
   <nav class="settings-nav" aria-label="Settings navigation">
-   <div class="nav-group">
-    <span class="nav-group-label">Profile settings</span>
-    <a
-     href="/settings/profile"
-     class:active={pathname === '/settings/profile'}
-     aria-current={pathname === '/settings/profile' ? 'page' : undefined}
-    >
-     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="12" cy="8" r="4" />
-      <path d="M5 20a7 7 0 0 1 14 0" />
-     </svg>
-     <span>Profile</span>
-    </a>
-    <a
-     href="/settings/appearance"
-     class:active={pathname === '/settings/appearance'}
-     aria-current={pathname === '/settings/appearance' ? 'page' : undefined}
-    >
-     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="12" cy="12" r="4" />
-      <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
-     </svg>
-     <span>Appearance</span>
-    </a>
-   </div>
-
-   <div class="nav-group">
-    <span class="nav-group-label">Account settings</span>
-    <a
-     href="/settings/white-labeling"
-     class:active={pathname === '/settings/white-labeling'}
-     aria-current={pathname === '/settings/white-labeling' ? 'page' : undefined}
-    >
-     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <path d="M12 3a9 9 0 1 0 9 9c0-.7-.5-1.2-1.2-1.2h-2.1a2.2 2.2 0 0 1-2.2-2.2c0-.5.2-1 .5-1.4A9 9 0 0 0 12 3Z" />
-      <circle cx="8.5" cy="10.5" r="1" fill="currentColor" stroke="none" />
-      <circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none" />
-      <circle cx="7.5" cy="14.5" r="1" fill="currentColor" stroke="none" />
-     </svg>
-     <span>White-labeling</span>
-    </a>
-    <a
-     href="/settings/api-access"
-     class:active={pathname === '/settings/api-access'}
-     aria-current={pathname === '/settings/api-access' ? 'page' : undefined}
-    >
-     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <circle cx="7.5" cy="15.5" r="4.5" />
-      <path d="m11 12 9-9m-3 3 2.5 2.5M14.5 8.5 17 11" />
-     </svg>
-     <span>API access</span>
-    </a>
-   </div>
-
-   <div class="nav-group">
-    <span class="nav-group-label">Browser devices</span>
-    <a
-     href="/settings/devices"
-     class:active={pathname === '/settings/devices'}
-     aria-current={pathname === '/settings/devices' ? 'page' : undefined}
-    >
-     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="3" y="4" width="18" height="12" rx="2" />
-      <path d="M8 20h8m-4-4v4" />
-     </svg>
-     <span>Extension &amp; devices</span>
-    </a>
-    <a
-     href="/settings/invitations"
-     class:active={pathname === '/settings/invitations'}
-     aria-current={pathname === '/settings/invitations' ? 'page' : undefined}
-    >
-     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-      <rect x="3" y="5" width="18" height="14" rx="2" />
-      <path d="m3 7 9 6 9-6" />
-     </svg>
-     <span>Invitations</span>
-    </a>
-   </div>
+   {#each settingsGroups(user.role) as group}
+    <div class="nav-group">
+     <span class="nav-group-label">{group.title}</span>
+     {#each group.pages as link}
+      {@const active = pathname === link.href}
+      <a href={link.href} class:active aria-current={active ? 'page' : undefined}>
+       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        {#if link.href === '/settings/profile'}
+         <circle cx="12" cy="8" r="4" />
+         <path d="M5 20a7 7 0 0 1 14 0" />
+        {:else if link.href === '/settings/appearance'}
+         <circle cx="12" cy="12" r="4" />
+         <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M4.93 19.07l1.41-1.41m11.32-11.32 1.41-1.41" />
+        {:else if link.href === '/settings/organization'}
+         <rect x="4" y="3" width="16" height="18" rx="2" />
+         <path d="M9 7h1m4 0h1m-6 4h1m4 0h1m-6 10v-6h6v6" />
+        {:else if link.href === '/settings/organization/members'}
+         <circle cx="9" cy="8" r="4" />
+         <path d="M2 21a7 7 0 0 1 14 0m0-17a4 4 0 0 1 0 8m2 3a6 6 0 0 1 4 6" />
+        {:else if link.href === '/settings/white-labeling'}
+         <path d="M12 3a9 9 0 1 0 9 9c0-.7-.5-1.2-1.2-1.2h-2.1a2.2 2.2 0 0 1-2.2-2.2c0-.5.2-1 .5-1.4A9 9 0 0 0 12 3Z" />
+         <circle cx="8.5" cy="10.5" r="1" fill="currentColor" stroke="none" />
+         <circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none" />
+         <circle cx="7.5" cy="14.5" r="1" fill="currentColor" stroke="none" />
+        {:else if link.href === '/settings/api-access'}
+         <circle cx="7.5" cy="15.5" r="4.5" />
+         <path d="m11 12 9-9m-3 3 2.5 2.5M14.5 8.5 17 11" />
+        {:else if link.href === '/settings/mcp-access'}
+         <path d="M9 3v5m6-5v5M5 8h14M6 8v4a6 6 0 0 0 12 0V8m-6 10v3" />
+        {:else if link.href === '/settings/reviews'}
+         <rect x="3" y="5" width="18" height="14" rx="2" />
+         <path d="m3 7 9 6 9-6" />
+        {/if}
+       </svg>
+       <span>{link.label ?? link.title}</span>
+      </a>
+     {/each}
+    </div>
+   {/each}
   </nav>
  </div>
 

@@ -132,7 +132,7 @@
     <li class="assignee-chip">
      <a class="assignee-person" href={'/users/' + person._id}>
       <UserAvatar user={person} size={22} />
-      <span class="assignee-name">{labelOf(person)}</span>
+      <span class="assignee-name" title={labelOf(person)}>{labelOf(person)}</span>
      </a>
      <button
       type="button"
@@ -229,6 +229,7 @@
 <style>
  .assignee-picker {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-top: 15px;
  }
@@ -268,7 +269,6 @@
   color: var(--fn-muted);
   border: 0;
   padding: 2px 6px;
-  border-radius: 6px;
   font-size: 12px;
   font-weight: 500;
   line-height: 1.3;
@@ -296,7 +296,7 @@
   gap: 8px;
   padding: 5px 6px 5px 8px;
   border: 1px solid var(--fn-border);
-  border-radius: 8px;
+  border-radius: var(--fn-radius);
   background: var(--fn-canvas);
   min-width: 0;
  }
@@ -330,7 +330,6 @@
   height: 22px;
   padding: 0;
   border: 0;
-  border-radius: 6px;
   background: transparent;
   color: var(--fn-muted);
   font-size: 16px;
@@ -359,7 +358,6 @@
   margin: 0;
   padding: 9px 12px;
   border: 1px solid var(--fn-border);
-  border-radius: 7px;
   background: var(--fn-surface);
   color: var(--fn-ink);
   font-size: 13px;
@@ -404,7 +402,7 @@
   z-index: 30;
   padding: 6px;
   border: 1px solid var(--fn-border);
-  border-radius: 10px;
+  border-radius: var(--fn-radius);
   background: var(--fn-surface);
   color: var(--fn-ink);
   box-shadow: 0 12px 36px #2b12142b;
@@ -438,7 +436,6 @@
   width: 100%;
   padding: 8px 9px;
   border: 0;
-  border-radius: 6px;
   background: transparent;
   color: var(--fn-ink);
   font-size: 13px;

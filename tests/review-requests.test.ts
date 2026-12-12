@@ -5,6 +5,10 @@ import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store,hash} from '../src/lib/server/store.js';
 
+function links(html:string,origin:string){
+ return [...html.matchAll(/href="([^"]+)"/g)].map(match=>new URL(match[1].replaceAll('&amp;','&'),origin));
+}
+
 test('review emails validate pages, capture separate deliveries and provide revocable visitor guides',async()=>{
  const origin='http://localhost:5181',pepper='synthetic-review-test-secret-32-bytes';
  const mongo=await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}});
@@ -22,6 +26,13 @@ test('review emails validate pages, capture separate deliveries and provide revo
  const payload={projectId:id,pages:['https://website.test/one','https://website.test/two'],recipients:['alex@external.test','sam@external.test'],notes:'Check mobile layouts',hours:72};
  const post=(body:any,cookie=true)=>fetch(origin+'/api/review-requests',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...(cookie?{Cookie:'feedback_session='+admin.token}:{})},body:JSON.stringify(body)});
  try{
+  for(const hours of [undefined,24,72,168,672]){
+   const start=Date.now();
+   const review=await store.createReviewRequest(admin.user,{...payload,hours});
+   const issued=review.expiresAt.getTime()-(hours??72)*3600000;
+   assert.ok(issued>=start&&issued<=Date.now());
+  }
+  await assert.rejects(store.createReviewRequest(admin.user,{...payload,hours:1}),/Choose 1, 3, 7, or 28 days/);
   let ready=false;for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(resolve=>setTimeout(resolve,100));}assert.ok(ready);
   assert.equal((await post(payload,false)).status,401);
   assert.equal((await post({...payload,pages:['https://other.test/']})).status,400);
@@ -34,6 +45,38 @@ test('review emails validate pages, capture separate deliveries and provide revo
   const token=new URL(result.url).pathname.split('/').at(-1)!;
   const stored=await store.db.collection('invitations').findOne({hash:hash(token)});assert.ok(stored);assert.ok(!JSON.stringify(stored).includes(token));
   const guide=await fetch(result.url);assert.equal(guide.status,200);const html=await guide.text();assert.match(html,/Pages to review/);assert.match(html,/Leave feedback/);assert.ok(!html.includes('alex@external.test'));
+  assert.equal(new URL(result.url).searchParams.has('email'),false);
+  for(const [index,email] of payload.recipients.entries()){
+   const personalized=links(mail[index].HTML,origin).find(url=>url.pathname==='/join/'+token)!;
+   assert.equal(personalized.searchParams.get('email'),email);
+   assert.ok(mail[index].Text.includes(personalized.href));
+   const guideHtml=await (await fetch(personalized)).text();
+   const otherEmail=payload.recipients[1-index];
+   for(const content of [mail[index].HTML,mail[index].Text,guideHtml]){
+    assert.ok(!content.includes(otherEmail)&&!content.includes(encodeURIComponent(otherEmail)));
+   }
+   const urls=links(guideHtml,origin);
+   const forms=urls.filter(url=>url.pathname==='/feedback/'+id);
+   assert.deepEqual(urls.filter(url=>url.origin==='https://website.test').map(url=>url.href),payload.pages);
+   assert.deepEqual(forms.map(url=>url.searchParams.get('page')),payload.pages);
+   assert.ok(forms.every(url=>url.searchParams.get('email')===email));
+   const formHtml=await (await fetch(forms[0])).text();
+   assert.ok(formHtml.match(/<input[^>]*type="email"[^>]*>/)?.[0].includes('value="'+email+'"'));
+  }
+  const reviewer=(await store.consumeLogin(await store.issueLogin(payload.recipients[0]),''))!.user;
+  const other=await store.createProject(admin.user,{name:'Home',origins:['https://home.test']});
+  const assertSubmissionOnly=async(guideToken:string)=>{
+   assert.equal(await store.requestExtensionCode(guideToken,reviewer.email),null);
+   assert.equal((await store.extensionProjects(reviewer,String(other._id))).some(p=>String(p._id)===id),false);
+   assert.equal((await store.mentionableUsers(id)).some(u=>u.email===reviewer.email),false);
+   await assert.rejects(store.userProfile(String(reviewer._id)), /User not found/);
+  };
+  await assertSubmissionOnly(token);
+  assert.ok(!html.includes('file:///D:/Shared/'));
+  await store.setVisitorFeedback(admin.user,id,false);
+  const disabled=await (await fetch(result.url)).text();
+  assert.ok(!disabled.includes('Email me a code'));
+  await store.setVisitorFeedback(admin.user,id,true);
   const file='file:///D:/Shared/Sample%20catalog_2027.pdf';
   const fileRequest=await post({...payload,pages:[file]});assert.equal(fileRequest.status,201);
   const fileGuide=await (await fetch((await fileRequest.json()).url)).text();assert.match(fileGuide,/Copy file URL/);
@@ -54,15 +97,41 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.equal((await fetch(content)).status,401);
   const privateContent=await fetch(content,{headers:{Cookie:'feedback_session='+admin.token}});assert.equal(privateContent.status,200);assert.deepEqual(Buffer.from(await privateContent.arrayBuffer()),png);
   await store.setVisitorFeedback(admin.user,id,false);
-  const uploadReview=await post({...payload,pages:[uploaded.page]});assert.equal(uploadReview.status,201);const uploadGuide=await uploadReview.json();
+  const fileEmail='alex+files@external.test';
+  const fileRequestBody={...payload,pages:[uploaded.page],recipients:[fileEmail]};
+  assert.equal((await post({...fileRequestBody,fileLabels:{unknown:'Another asset'}})).status,400);
+  assert.equal((await post({...fileRequestBody,fileLabels:{[uploaded.id]:'x'.repeat(201)}})).status,400);
+  const uploadReview=await post({...fileRequestBody,fileLabels:{[uploaded.id]:' Header & <logo> '}});
+  assert.equal(uploadReview.status,201);const uploadGuide=await uploadReview.json();
+  assert.match(mail.at(-1).HTML,/Header &amp; &lt;logo&gt;/);
+  assert.match(mail.at(-1).Text,/Header & <logo>/);
+  assert.ok(!mail.at(-1).Text.includes(uploaded.page)&&!mail.at(-1).HTML.includes(uploaded.page));
+  assert.equal(new URL(uploadGuide.url).searchParams.get('email'),fileEmail);
+  assert.ok(mail.at(-1).Text.includes(uploadGuide.url));
   const uploadToken=new URL(uploadGuide.url).pathname.split('/').at(-1)!;
+  await assertSubmissionOnly(uploadToken);
+  // Old upload guides predate the filesOnly flag.
+  await store.db.collection('invitations').updateOne({hash:hash(uploadToken)},{$unset:{filesOnly:''}});
+  await assertSubmissionOnly(uploadToken);
   const fileUrl=uploaded.page+'?review='+uploadToken;
   assert.equal((await fetch(fileUrl)).status,200);
-  assert.match(await (await fetch(uploadGuide.url)).text(),/Open file and leave feedback/);
+  const uploadHtml=await (await fetch(uploadGuide.url)).text();
+  assert.match(uploadHtml,/Header &amp; &lt;logo(?:&gt;|>)<\/a>/);
+  assert.doesNotMatch(uploadHtml,/Open file and leave feedback/);
+  const fileLinks=links(uploadHtml,origin).filter(url=>url.pathname==='/files/'+uploaded.id);
+  assert.equal(fileLinks.length,1);
+  assert.ok(fileLinks.every(url=>url.searchParams.get('review')===uploadToken&&url.searchParams.get('email')===fileEmail));
+  const fileForm=await (await fetch(fileLinks[0])).text();
+  assert.match(fileForm,/<h1[^>]*>Header &amp; &lt;logo/);
+  assert.ok(fileForm.match(/<input[^>]*type="email"[^>]*>/)?.[0].includes('value="'+fileEmail+'"'));
+  assert.ok(links(fileForm,origin).some(url=>url.href===content+'?review='+uploadToken));
   const publicContent=await fetch(content+'?review='+uploadToken);assert.equal(publicContent.status,200);assert.equal(publicContent.headers.get('content-type'),'image/png');assert.deepEqual(Buffer.from(await publicContent.arrayBuffer()),png);
+  assert.match(publicContent.headers.get('content-disposition')!,/Review%20image.png/);
+  await store.db.collection('invitations').updateOne({hash:hash(uploadToken)},{$unset:{fileLabels:''}});
+  assert.match(await (await fetch(uploadGuide.url)).text(),/Review image\.png<\/a>/);
   const missingEmail=await fetch(fileUrl,{method:'POST',headers:{Origin:origin},body:new URLSearchParams({title:'Missing email'})});assert.match(await missingEmail.text(),/Invalid email/);
   assert.equal(await store.db.collection('reports').countDocuments({title:'Missing email'}),0);
-  const feedback=await fetch(fileUrl,{method:'POST',headers:{Origin:origin},body:new URLSearchParams({title:'Uploaded image feedback',description:'Adjust the heading',name:'Reviewer',email:' Reviewer@EXAMPLE.TEST '})});assert.equal(feedback.status,200);
+  const feedback=await fetch(fileLinks[0],{method:'POST',headers:{Origin:origin},body:new URLSearchParams({title:'Uploaded image feedback',description:'Adjust the heading',name:'Reviewer',email:' Reviewer@EXAMPLE.TEST '})});assert.equal(feedback.status,200);
   const report=await store.db.collection('reports').findOne({title:'Uploaded image feedback'});assert.ok(report);assert.equal(report.projectId,id);assert.equal(report.page,uploaded.page);assert.ok(!report.page.includes(uploadToken));
   assert.equal(report.reporterId,visitorReport.reporterId);
   assert.equal((await store.userProfile(report.reporterId)).total,2);
@@ -73,8 +142,14 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.equal((await fetch(fileUrl,{method:'POST',headers:{Origin:origin},body:new URLSearchParams({title:'Revoked'})})).status,410);
   await store.setVisitorFeedback(admin.user,id,false);
   assert.equal((await post({...payload,pages:[file]})).status,400);
-  const second=await (await post(payload)).json();const extensionGuide=await (await fetch(second.url)).text();
-  assert.match(extensionGuide,/Email me a code/);assert.match(mail.at(-1).Text,/install Field Notes/);
+  const privatePages=await post(payload);
+  assert.equal(privatePages.status,400);
+  assert.match((await privatePages.json()).error,/Enable visitor feedback/);
+  assert.doesNotMatch(html+fileGuide+disabled+JSON.stringify(mail),/extension|Email me a code/i);
+  const legacy=await store.createInvitation(admin.user,{projectId:id,rules:payload.recipients});
+  const guides=await (await fetch(origin+'/api/invitations',{headers:{Cookie:'feedback_session='+admin.token}})).json();
+  assert.ok(guides.some((item:any)=>item._id===String(stored._id)));
+  assert.ok(guides.every((item:any)=>item._id!==legacy.id&&!('hash' in item)));
  }finally{
   if(app.exitCode===null){const done=new Promise(resolve=>app.once('exit',resolve));app.kill('SIGTERM');await done;}
   capture.close();await client.close();await mongo.stop();

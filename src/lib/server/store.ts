@@ -1,11 +1,13 @@
 import {mentionParts} from '../mentions.js';
+import {defaultReviewHours,reviewGuideDays} from '../review-duration.js';
 import {DEFAULT_BRANDING,normalizeHexColor,type PublicBranding} from '../branding.js';
 import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
-import {accessExpiry, approvalRules, approvedExtensionEmail} from './extension-access.js';
-import { allowedEmail, extensionWorkspaceEmail, normalizeEmail, Problem, textInput, projectLocation, projectPageAllowed, canonicalPage, pinInput, pdfPinInput, screenshotPinInput, requireAdmin, reportFilter, statuses, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
+import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAccess} from './extension-access.js';
+import { Organizations, ORIGINAL_ORG } from './organizations.js';
+import { normalizeEmail, Problem, textInput, projectLocation, projectPageAllowed, canonicalPage, pinInput, pdfPinInput, screenshotPinInput, requireAdmin, reportFilter, statuses, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
-import { Db, ObjectId, Binary } from 'mongodb';
+import { type Db, ObjectId, Binary } from 'mongodb';
 export const hash = (value:string) => createHash('sha256').update(value).digest('hex');
 export const secret = () => randomBytes(32).toString('base64url');
 export type User = { _id:ObjectId; email:string; role:'admin'|'member'; guest?:boolean; mergedInto?:ObjectId; contactEmail?:string; name?:string; firstName?:string; lastName?:string; username?:string; avatarVersion?:string; avatarUrl?:string|null };
@@ -23,25 +25,55 @@ export function presentReport<T extends Record<string,any>>(report:T):T&{assigne
  const assigneeIds=reportAssigneeIds(report);
  return {...report,assigneeIds,assigneeId:assigneeIds[0]??null};
 }
-export type ApiKey = { _id:ObjectId; name:string; prefix:string; hash?:string; projectId:string|null; scopes:ApiKeyScope[]; createdBy:ObjectId; createdAt:Date; expiresAt:Date|null; lastUsedAt:Date|null; revokedAt?:Date };
+export type ApiKey = { mcpSlot?:number; organizationId:string; _id:ObjectId; name:string; prefix:string; hash?:string; projectId:string|null; scopes:ApiKeyScope[]; createdBy:ObjectId; createdAt:Date; expiresAt:Date|null; lastUsedAt:Date|null; revokedAt?:Date };
 export type NotificationKind = 'mention' | 'assignment';
 export type NotificationFilter = 'all' | 'unread' | 'mention' | 'assignment';
-export type NotificationRecord = { _id:ObjectId; recipientId:string; actorId:string; kind:NotificationKind; reportId:string; projectId:string; reportTitle:string; commentId?:string; commentBody?:string; mentions?:Array<{_id:string;email:string;username?:string}>; readAt:Date|null; createdAt:Date };
+export type NotificationRecord = { organizationId:string; _id:ObjectId; recipientId:string; actorId:string; kind:NotificationKind; reportId:string; projectId:string; reportTitle:string; commentId?:string; commentBody?:string; mentions?:Array<{_id:string;email:string;username?:string}>; readAt:Date|null; createdAt:Date };
+export function reviewUploadId(page:string){
+ const url=new URL(page);
+ if(url.origin!==new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin)return null;
+ return /^\/files\/([a-f0-9]{24})$/.exec(url.pathname)?.[1]??null;
+}
 export class Store {
- constructor(public db:Db) {}
+ readonly organizations:Organizations;
+ constructor(public readonly db:Db,readonly organizationId:string=ORIGINAL_ORG) {
+  this.organizations=new Organizations(db);
+ }
+ // No request mutates the shared Store. Derive a fresh scope from authenticated
+ // credentials, or from the project behind a public submission capability.
+ forOrganization(id:string) {
+  if(typeof id!=='string'||!/^[a-f0-9]{24}$/.test(id))throw new Problem(403,'Organization required');
+  return new Store(this.db,id);
+ }
+ get scope(){return {organizationId:this.organizationId};}
+ private get brandingId(){return this.organizationId===ORIGINAL_ORG?'branding':'branding:'+this.organizationId;}
+ async memberEmails(){
+  return (await this.organizations.team(this.organizationId)).members.filter(m=>!m.expiresAt).map(m=>m.email);
+ }
+ async projects(){
+  return this.db.collection('projects').find(this.scope).toArray();
+ }
  async init() {
   await Promise.all([
-   this.db.collection('comments').createIndex({reportId:1}),
+   this.db.collection('projects').createIndex({organizationId:1}),
+   this.db.collection('reports').createIndex({organizationId:1,createdAt:-1,_id:-1}),
+   this.db.collection('contacts').createIndex({organizationId:1,email:1},{unique:true}),
+   this.db.collection('comments').createIndex({reportId:1,createdAt:-1,_id:-1}),
    this.db.collection('notifications').createIndex({recipientId:1,createdAt:-1,_id:-1}),
    this.db.collection('notifications').createIndex({recipientId:1,readAt:1}),
    this.db.collection('users').createIndex({email:1},{unique:true}),
    this.db.collection('users').createIndex({username:1},{unique:true,partialFilterExpression:{username:{$type:'string'}}}),
    ...['links','sessions','devices','pairings','invitations','apiKeys'].map(c=>this.db.collection(c).createIndex({hash:1},{unique:true})),
-   ...['links','sessions','devices','pairings','rates','invitations','extensionCodes'].map(c=>this.db.collection(c).createIndex({expiresAt:1},{expireAfterSeconds:0})),
+   this.db.collection('apiKeys').createIndex({organizationId:1,createdBy:1,_id:-1}),
+   // Unique numbered slots enforce the personal key cap across simultaneous requests.
+   this.db.collection('apiKeys').createIndex({organizationId:1,createdBy:1,mcpSlot:1},{unique:true,partialFilterExpression:{mcpSlot:{$exists:true}}}),
+   ...['codeHash','refreshHash','accessHash'].map(field=>this.db.collection('mcpGrants').createIndex({[field]:1},{unique:true,sparse:true})),
+   ...['links','sessions','devices','pairings','rates','invitations','extensionCodes','mcpGrants'].map(c=>this.db.collection(c).createIndex({expiresAt:1},{expireAfterSeconds:0})),
    this.db.collection('reports').createIndex({projectId:1,page:1,environment:1,createdAt:-1}),
    this.db.collection('reports').createIndex({projectId:1,externalId:1},{unique:true,partialFilterExpression:{externalId:{$type:'string'}}})
   ]);
   await this.mergeVisitorUsers();
+  await this.organizations.upgrade();
   for await(const user of this.db.collection<User>('users').find({guest:{$ne:true},username:{$exists:false}}))await this.ensureProfile(user);
   // Assign legacy feedback once, oldest first; future list sorting cannot change it.
   for await(const report of this.db.collection('reports').find({feedbackNumber:{$exists:false}},{projection:{projectId:1,page:1}}).sort({createdAt:1,_id:1})){
@@ -112,7 +144,7 @@ export class Store {
   if(/^user_[a-f0-9]{24}$/.test(username)&&username!=='user_'+user._id)throw new Problem(400,'This username is reserved');
   try{
    const updated=await this.db.collection<User>('users').findOneAndUpdate({_id:user._id},{$set:{firstName,lastName,username,name:firstName+' '+lastName}},{returnDocument:'after'});
-   if(!updated)throw new Problem(404,'User not found');return presentUser(updated);
+   if(!updated)throw new Problem(404,'User not found');return presentUser({...updated,role:user.role});
   }catch(error){if((error as {code?:number}).code===11000)throw new Problem(409,'That username is already taken');throw error;}
  }
  async setUserAvatar(user:User,bytes:Buffer){
@@ -131,7 +163,7 @@ export class Store {
    {returnDocument:'after'}
   );
   if(!updated)throw new Problem(404,'User not found');
-  return presentUser(updated);
+  return presentUser({...updated,role:user.role});
  }
  async deleteUserAvatar(user:User){
   if(user.guest)throw new Problem(403,'A member account is required');
@@ -142,17 +174,13 @@ export class Store {
    {returnDocument:'after'}
   );
   if(!updated)throw new Problem(404,'User not found');
-  return presentUser(updated);
+  return presentUser({...updated,role:user.role});
  }
  async getUserAvatar(id:string):Promise<{bytes:Buffer;type:string;version:string}|null>{
   const targetId=oid(id);
-  let doc=await this.db.collection<{_id:ObjectId;[key:string]:any}>('avatars').findOne({_id:targetId});
-  if(!doc){
-   const user=await this.db.collection<User>('users').findOne({_id:targetId},{projection:{mergedInto:1}});
-   if(user?.mergedInto){
-    doc=await this.db.collection<{_id:ObjectId;[key:string]:any}>('avatars').findOne({_id:user.mergedInto});
-   }
-  }
+  const person=await this.directoryUser(targetId);
+  if(!person||person.guest)return null;
+  const doc=await this.db.collection<{_id:ObjectId;[key:string]:any}>('avatars').findOne({_id:person._id});
   if(!doc?.bytes||typeof doc.type!=='string'||typeof doc.version!=='string')return null;
   return {bytes:Buffer.from(doc.bytes.buffer),type:doc.type,version:doc.version};
  }
@@ -197,37 +225,55 @@ export class Store {
   return this.loginSession(link.email,adminEmail);
  }
  private async loginSession(email:string,adminEmail:string) {
-  const user=await this.verifiedUser(email,email===adminEmail.trim().toLowerCase()?'admin':'member');
-  const session=secret(); await this.db.collection('sessions').insertOne({hash:hash(session),userId:user._id,expiresAt:new Date(Date.now()+7*86400e3)});
-  return {token:session,user};
+  const account=await this.verifiedUser(email,'member');
+  if(email===adminEmail.trim().toLowerCase())await this.organizations.bootstrap(email);
+  const teams=await this.organizations.list(email);
+  const active=teams.find(team=>!team.pending);
+  const session=secret();
+  await this.db.collection('sessions').insertOne({hash:hash(session),userId:account._id,organizationId:active?.id??null,expiresAt:new Date(Date.now()+7*86400e3)});
+  return {token:session,user:{...account,role:active?.role??'member' as const},needsOrganization:!active};
+ }
+ async identity(token:string) {
+  if(!token)return null;
+  const session=await this.db.collection('sessions').findOne({hash:hash(token),expiresAt:{$gt:new Date()}});
+  if(!session)return null;
+  const account=await this.db.collection<User>('users').findOne({_id:session.userId,guest:{$ne:true},mergedInto:{$exists:false}});
+  if(!account)return null;
+  const teams=await this.organizations.list(account.email);
+  const active=teams.find(team=>!team.pending);
+  // An old session must never follow an account into a different organization.
+  if(session.organizationId && session.organizationId!==active?.id)return null;
+  return {user:{...account,role:active?.role??'member' as const},invitations:active?[]:teams,active};
  }
  async session(token:string) {
-  const s=await this.db.collection('sessions').findOne({hash:hash(token),expiresAt:{$gt:new Date()}});
-  return s?this.db.collection<User>('users').findOne({_id:s.userId}):null;
+  const identity=await this.identity(token);
+  return identity?.active?identity.user:null;
  }
  async logout(token:string) {await this.db.collection('sessions').deleteOne({hash:hash(token)});}
  async createProject(user:User,input:any) {
   requireAdmin(user); const name=textInput(input.name,'project name',100);
   if(!Array.isArray(input.origins)||input.origins.length<1||input.origins.length>20)throw new Problem(400,'Provide 1–20 website or file locations');
-  const project={_id:new ObjectId(),name,origins:[...new Set(input.origins.map(projectLocation))],createdBy:String(user._id),createdAt:new Date()};await this.db.collection('projects').insertOne(project);return project;
+  const project={...this.scope,_id:new ObjectId(),name,origins:[...new Set(input.origins.map(projectLocation))],createdBy:String(user._id),createdAt:new Date()};await this.db.collection('projects').insertOne(project);return project;
  }
- async project(id:string) {const project=await this.db.collection('projects').findOne({_id:oid(id)});if(!project)throw new Problem(404,'Project not found');return project;}
+ async project(id:string) {const project=await this.db.collection('projects').findOne({...this.scope,_id:oid(id)});if(!project)throw new Problem(404,'Project not found');return project;}
  async createInvitation(user:User,input:any) {
   requireAdmin(user);await this.project(input.projectId);
   const token=secret(),expiresAt=accessExpiry(input.hours),rules=approvalRules(input.rules);
-  const invitation={_id:new ObjectId(),hash:hash(token),projectId:input.projectId,rules,expiresAt,createdAt:new Date(),createdBy:user._id};
+  const invitation={...this.scope,_id:new ObjectId(),hash:hash(token),projectId:input.projectId,rules,expiresAt,createdAt:new Date(),createdBy:user._id};
   await this.db.collection('invitations').insertOne(invitation);
   return {id:String(invitation._id),token,expiresAt};
  }
- async reviewPageAllowed(page:string,project:any){
-  const url=new URL(page),portal=new URL(process.env.APP_ORIGIN||'http://localhost:5173');
-  const match=/^\/files\/([a-f0-9]{24})$/.exec(url.pathname);
-  if(url.origin===portal.origin&&match)return !url.search&&!!await this.db.collection('uploads').findOne({_id:oid(match[1]),projectId:String(project._id)},{projection:{_id:1}});
-  return projectPageAllowed(page,project.origins);
+ async reviewFileNames(projectId:string,pages:string[]):Promise<Record<string,string>>{
+  const ids=pages.map(reviewUploadId).filter(id=>id!==null).map(oid);
+  if(!ids.length)return {};
+  const files=await this.db.collection('uploads').find(
+   {...this.scope,projectId,_id:{$in:ids}},{projection:{name:1}}
+  ).toArray();
+  return Object.fromEntries(files.map(file=>[String(file._id),file.name]));
  }
  async uploadGuestFeedback(projectId:string,page:string,input:any){
-  const project=await this.project(projectId);
-  if(!await this.reviewPageAllowed(page,project))throw new Problem(403,'File is not available');
+  const id=reviewUploadId(page);
+  if(!id||new URL(page).search||!(await this.reviewFileNames(projectId,[page]))[id])throw new Problem(403,'File is not available');
   const email=normalizeEmail(input.email);
   return this.createReport(()=>this.visitorUser(email,input.name),{...input,projectId,page,environment:'review'});
  }
@@ -236,17 +282,47 @@ export class Store {
   if(!Array.isArray(input.pages)||input.pages.length<1||input.pages.length>20)throw new Problem(400,'Provide 1–20 page URLs');
   const pages=[...new Set<string>(input.pages.map(canonicalPage))];
   if(pages.some(page=>page.startsWith('file:'))&&project.visitorFeedback!==true)throw new Problem(400,'Enable visitor feedback for this project to request reviews of local files.');
-  if((await Promise.all(pages.map(page=>this.reviewPageAllowed(page,project)))).some(allowed=>!allowed))throw new Problem(400,'Every page or file must belong to this project’s approved locations');
+  const fileLabels=await this.reviewFileNames(String(project._id),pages);
+  for(const page of pages){
+   const id=reviewUploadId(page);
+   const allowed = id
+    ? !new URL(page).search && Object.hasOwn(fileLabels,id)
+    : projectPageAllowed(page,project.origins);
+   if(!allowed)throw new Problem(400,'Every page or file must belong to this project’s approved locations');
+  }
+  if(input.fileLabels!==undefined){
+   if(!input.fileLabels||typeof input.fileLabels!=='object'||Array.isArray(input.fileLabels))throw new Problem(400,'Invalid file labels');
+   for(const [id,value] of Object.entries(input.fileLabels)){
+    if(!Object.hasOwn(fileLabels,id))throw new Problem(400,'Choose a file in this review to label');
+    const label=textInput(value,'file label',200,0);
+    if(/[\x00-\x1f]/.test(label))throw new Problem(400,'Use a single line for each file label');
+    if(label)fileLabels[id]=label;
+   }
+  }
   if(!Array.isArray(input.recipients)||input.recipients.length<1||input.recipients.length>20)throw new Problem(400,'Provide 1–20 recipient emails');
   const recipients=[...new Set<string>(input.recipients.map(normalizeEmail))];
   const notes=textInput(input.notes??'','review notes',2000,0);
-  const invitation=await this.createInvitation(user,{projectId:input.projectId,rules:recipients,hours:input.hours??72});
-  await this.db.collection('invitations').updateOne({_id:oid(invitation.id)},{$set:{kind:'review',reviewPages:pages,reviewNotes:notes,reviewMode:project.visitorFeedback===true?'visitor':'extension',deliveries:[]}});
-  const uploaded=pages.filter(page=>new URL(page).origin===new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin&&/^\/files\/[a-f0-9]{24}$/.test(new URL(page).pathname));
-  return {...invitation,projectName:project.name as string,pages,recipients,notes,visitorFeedback:project.visitorFeedback===true,uploadedFiles:uploaded.length>0,filesOnly:uploaded.length===pages.length};
+  const fileCount=Object.keys(fileLabels).length;
+  const filesOnly=fileCount===pages.length;
+  if(!filesOnly&&project.visitorFeedback!==true)throw new Problem(400,'Enable visitor feedback to request a review of website or local file URLs, or upload an image or PDF.');
+  const reviewMode=filesOnly?'files':'visitor';
+  const hours=input.hours??defaultReviewHours;
+  if(!reviewGuideDays.some(days=>hours===days*24))throw new Problem(400,'Choose 1, 3, 7, or 28 days for the review guide');
+  const token=secret(),expiresAt=new Date(Date.now()+hours*3600000);
+  // Publish the access mode and recipient rules in a single write.
+  const result=await this.db.collection('invitations').insertOne({
+   ...this.scope,hash:hash(token),projectId:input.projectId,rules:recipients,expiresAt,createdAt:new Date(),createdBy:user._id,
+   kind:'review',reviewPages:pages,fileLabels,reviewNotes:notes,reviewMode,filesOnly,deliveries:[]
+  });
+  const invitation={id:String(result.insertedId),token,expiresAt};
+  const pageLabels=pages.map(page=>{
+   const id=reviewUploadId(page);
+   return id?fileLabels[id]:page;
+  });
+  return {...invitation,projectName:project.name as string,pages,pageLabels,recipients,notes,visitorFeedback:project.visitorFeedback===true,uploadedFiles:fileCount>0,filesOnly};
  }
  async recordReviewDelivery(id:string,email:string,status:'sent'|'captured'|'failed'){
-  await this.db.collection('invitations').updateOne({_id:oid(id)},{$push:{deliveries:{email,status,at:new Date()}}} as any);
+  await this.db.collection('invitations').updateOne({...this.scope,_id:oid(id)},{$push:{deliveries:{email,status,at:new Date()}}} as any);
  }
  async invitation(token:string) {
   return this.db.collection('invitations').findOne({hash:hash(token),expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
@@ -254,7 +330,12 @@ export class Store {
  private async visitorUser(email:string,name:unknown){
   if(email.endsWith('@guest.invalid'))throw new Problem(400,'Invalid email');
   const label=textInput(name??'','name',80,0)||'Guest';
-  return this.emailUser(email,{role:'member',guest:true,name:label,contactEmail:email});
+  // Unverified input must never look up another team's account or contact.
+  const contact=await this.db.collection<User & {organizationId:string}>('contacts').findOneAndUpdate(
+   {...this.scope,email},{$setOnInsert:{role:'member',guest:true,name:label,contactEmail:email}},
+   {upsert:true,returnDocument:'after'});
+  if(!contact)throw new Error('Could not save contact');
+  return contact;
  }
  async updateProject(user:User,id:string,input:any){
   requireAdmin(user);await this.project(id);
@@ -272,26 +353,28 @@ export class Store {
    changes.visitorFeedback=input.visitorFeedback;
   }
   if(!Object.keys(changes).length)throw new Problem(400,'No project settings provided');
-  await this.db.collection('projects').updateOne({_id:oid(id)},{$set:changes});return this.project(id);
+  await this.db.collection('projects').updateOne({...this.scope,_id:oid(id)},{$set:changes});return this.project(id);
  }
  async setVisitorFeedback(user:User,id:string,enabled:unknown){
   return this.updateProject(user,id,{visitorFeedback:enabled});
  }
  async visitorProject(id:string){
-  const project=await this.project(id);if(project.visitorFeedback!==true)throw new Problem(404,'Visitor feedback is not available for this project');return project;
+  const project=await this.db.collection('projects').findOne({_id:oid(id),visitorFeedback:true});
+  if(!project)throw new Problem(404,'Visitor feedback is not available for this project');return project;
  }
  async submitVisitorFeedback(id:string,input:any){
   const project=await this.visitorProject(id),page=canonicalPage(input.page);
   if(!projectPageAllowed(page,project.origins))throw new Problem(403,'Page origin is not allowed for this project');
   const email=normalizeEmail(input.email);
   const title=textInput(input.title,'title',200),description=textInput(input.description??'','description',10000,0);
-  return this.createReport(()=>this.visitorUser(email,input.name),{projectId:id,page,title,description,pin:input.pin,environment:'production',screenshot:input.screenshot,screenshotPin:input.screenshotPin,viewport:input.viewport});
+  const store=this.forOrganization(project.organizationId);
+  return store.createReport(()=>store.visitorUser(email,input.name),{projectId:id,page,title,description,pin:input.pin,environment:'production',screenshot:input.screenshot,screenshotPin:input.screenshotPin,viewport:input.viewport});
  }
  async portalExtensionCode(user:User,projectId:string) {
-  if(user.guest||!allowedEmail(user.email,process.env.ALLOWED_EMAIL_DOMAINS||''))throw new Problem(403,'Workspace sign-in required');
+  if(user.guest||!await this.organizations.role(this.organizationId,user.email))throw new Problem(403,'Workspace sign-in required');
   await this.project(projectId);
   const token=secret(),expiresAt=new Date(Date.now()+7*86400e3);
-  const invitation=await this.db.collection('invitations').insertOne({hash:hash(token),projectId,rules:[user.email],createdBy:String(user._id),createdAt:new Date(),expiresAt});
+  const invitation=await this.db.collection('invitations').insertOne({...this.scope,kind:'portal',hash:hash(token),projectId,rules:[user.email],createdBy:String(user._id),createdAt:new Date(),expiresAt});
   const code=randomInt(0,100000000).toString().padStart(8,'0');
   const codeExpiresAt=new Date(Date.now()+15*60e3);
   await this.db.collection<any>('extensionCodes').replaceOne({_id:hash(user.email)},
@@ -300,7 +383,7 @@ export class Store {
  }
  async requestExtensionCode(token:string,input:string) {
   const email=normalizeEmail(input),invite=await this.invitation(token);
-  if(!invite||!approvedExtensionEmail(email,invite.rules))return null;
+  if(!invite||!grantsExtensionAccess(invite)||!approvedExtensionEmail(email,invite.rules))return null;
   const code=randomInt(0,100000000).toString().padStart(8,'0');
   // One current challenge per email, across invitations. Resends replace the old code.
   await this.db.collection<any>('extensionCodes').replaceOne({_id:hash(email)},
@@ -314,70 +397,149 @@ export class Store {
   const challenge=await this.db.collection<any>('extensionCodes').findOneAndDelete({...query,codeHash});
   if(!challenge){await this.db.collection<any>('extensionCodes').updateOne({...query,codeHash:{$ne:codeHash}},{$inc:{attempts:1}});return null;}
   const invite=await this.db.collection('invitations').findOne({_id:challenge.invitationId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
-  if(!invite||!approvedExtensionEmail(email,invite.rules))return null;
+  if(!invite||!grantsExtensionAccess(invite)||!approvedExtensionEmail(email,invite.rules))return null;
+  if(invite.kind==='portal'&&!await this.organizations.role(invite.organizationId,email))return null;
   const user=await this.verifiedUser(email,'member');
   const token=secret(),id=new ObjectId();
-  await this.db.collection('devices').insertOne({_id:id,hash:hash(token),userId:user._id,email,invitationId:invite._id,projectId:invite.projectId,name:email+' · Chrome',createdAt:new Date(),expiresAt:invite.expiresAt});
+  await this.db.collection('devices').insertOne({organizationId:invite.organizationId,_id:id,hash:hash(token),userId:user._id,email,invitationId:invite._id,projectId:invite.projectId,name:email+' · Chrome',createdAt:new Date(),expiresAt:invite.expiresAt});
   return {token,id:String(id),projectId:invite.projectId,expiresAt:invite.expiresAt};
  }
  async revokeInvitation(user:User,id:string) {
-  requireAdmin(user);await this.db.collection('invitations').updateOne({_id:oid(id)},{$set:{revokedAt:new Date()}});
+  requireAdmin(user);
+  const result=await this.db.collection('invitations').updateOne({...this.scope,_id:oid(id)},{$set:{revokedAt:new Date()}});
+  if(!result.matchedCount)throw new Problem(404,'Invitation not found');
+  await this.db.collection('devices').deleteMany({...this.scope,invitationId:oid(id)});
  }
  async device(token:string) {
   const device=await this.db.collection('devices').findOne({hash:hash(token),expiresAt:{$gt:new Date()}});
   // Devices issued by the old shared pairing flow must sign in with an approved email.
   if(!device?.invitationId)return null;
   const invite=await this.db.collection('invitations').findOne({_id:device.invitationId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
-  return invite&&approvedExtensionEmail(device.email,invite.rules)?device:null;
+  if(!invite||invite.organizationId!==device.organizationId)return null;
+  if(invite.kind==='portal'&&!await this.organizations.role(device.organizationId,device.email))return null;
+  return invite.projectId===device.projectId&&grantsExtensionAccess(invite)&&approvedExtensionEmail(device.email,invite.rules)?device:null;
+ }
+ private async activeExtensionInvitations(email?:string,projectId?:string){
+  const query={
+   ...this.scope,kind:{$ne:'portal'},expiresAt:{$gt:new Date()},revokedAt:{$exists:false},
+   ...(projectId?{projectId}:{}),
+   ...(email?{rules:{$in:[email,'@'+email.split('@')[1]]}}:{})
+  };
+  const invites=await this.db.collection('invitations').find(query,{
+   projection:{projectId:1,rules:1,kind:1,reviewMode:1,reviewPages:1,filesOnly:1}
+  }).toArray();
+  return invites.filter(invite=>grantsExtensionAccess(invite));
+ }
+ // Legacy explicitly named extension reviewers keep their original access
+ // only while paired there. This never grants portal membership or a role.
+ private originalReviewer(email:string){
+  return this.organizationId===ORIGINAL_ORG&&(process.env.EXTENSION_WORKSPACE_EMAILS||'')
+   .split(',').some(value=>value.trim().toLowerCase()===email);
  }
  async extensionProjects(user:User,homeProjectId:string){
-  if(extensionWorkspaceEmail(user.email))return this.db.collection('projects').find({}).toArray();
-  const invitations=await this.db.collection('invitations').find({expiresAt:{$gt:new Date()},revokedAt:{$exists:false}}).toArray();
-  const ids=new Set([homeProjectId,...invitations.filter(invite=>approvedExtensionEmail(user.email,invite.rules)).map(invite=>invite.projectId)]);
-  return this.db.collection('projects').find({$or:[{_id:{$in:[...ids].map(id=>oid(id))}},{memberEmails:user.email},{createdBy:String(user._id)}]}).toArray();
+  if(this.originalReviewer(user.email)||await this.organizations.role(this.organizationId,user.email))return this.projects();
+  const invitations=await this.activeExtensionInvitations(user.email);
+  const ids=new Set([homeProjectId,...invitations.map(invite=>invite.projectId)]);
+  return this.db.collection('projects').find({...this.scope,$or:[{_id:{$in:[...ids].map(id=>oid(id))}},{memberEmails:user.email}]}).toArray();
  }
- async revoke(user:User,id:string) {await this.db.collection('devices').deleteOne({_id:oid(id),...(user.role==='admin'?{}:{userId:user._id})});}
- async createApiKey(user:User,input:any){
-  requireAdmin(user);
-  const name=textInput(input.name,'key name',100);
+ async revoke(user:User,id:string) {
+  const result=await this.db.collection('devices').deleteOne({...this.scope,_id:oid(id),...(user.role==='admin'?{}:{userId:user._id})});
+  if(!result.deletedCount)throw new Problem(404,'Device not found');
+ }
+ async createApiKey(user:User,input:any,kind:'api'|'mcp'|'personal'='api'){
+  if(kind==='api')requireAdmin(user);
+  else if(user.guest||!await this.organizations.role(this.organizationId,user.email))throw new Problem(403,'Organization membership required');
+  const personal=kind==='personal';
+  const name=textInput(input.name,'key name',personal?80:100);
   const projectId=input.projectId!==undefined&&input.projectId!==null&&input.projectId!==''?textInput(input.projectId,'project ID',24):null;
   if(projectId)await this.project(projectId);
   const scopes=apiKeyScopesInput(input.scopes);
-  const expiresAt=apiKeyExpiry(input.days);
-  const token='fnk_'+secret(),prefix=token.slice(0,12);
-  const record:ApiKey={_id:new ObjectId(),name,prefix,hash:hash(token),projectId,scopes,createdBy:user._id,createdAt:new Date(),expiresAt,lastUsedAt:null};
-  await this.db.collection<ApiKey>('apiKeys').insertOne(record);
+  const expiresAt=personal?null:apiKeyExpiry(input.days);
+  // OAuth permission records (mcp_) never act as bearer tokens.
+  const token=personal?'pdm_'+randomBytes(24).toString('base64url'):(kind==='mcp'?'mcp_':'fnk_')+secret();
+  const record:ApiKey={...this.scope,_id:new ObjectId(),name,prefix:token.slice(0,12),hash:hash(token),projectId,scopes,createdBy:user._id,createdAt:new Date(),expiresAt,lastUsedAt:null};
+  const keys=this.db.collection<ApiKey>('apiKeys');
+  if(personal){
+   const used=new Set(await keys.distinct('mcpSlot',{...this.scope,createdBy:user._id,mcpSlot:{$exists:true}}));
+   for(let slot=0;slot<20;slot++){
+    if(used.has(slot))continue;
+    try{
+     await keys.insertOne({...record,mcpSlot:slot});
+     const {hash:_,...key}=record;
+     return {key,token};
+    }catch(error){
+     const duplicate=error as {code?:number;keyPattern?:{mcpSlot?:number}};
+     if(duplicate.code!==11000||!duplicate.keyPattern?.mcpSlot)throw error;
+    }
+   }
+   throw new Problem(409,'You can have up to 20 active MCP keys. Revoke one before creating another.');
+  }
+  await keys.insertOne(record);
   const {hash:_,...key}=record;
   return {key,token};
  }
- async listApiKeys(user:User){
-  requireAdmin(user);
-  return this.db.collection<ApiKey>('apiKeys').find({},{projection:{hash:0}}).sort({createdAt:-1}).limit(200).toArray();
+ async listMcpKeys(user:User){
+  return this.db.collection<ApiKey>('apiKeys').find(
+   {...this.scope,createdBy:user._id,mcpSlot:{$exists:true},revokedAt:{$exists:false}},
+   {projection:{hash:0,mcpSlot:0}}
+  ).sort({_id:-1}).toArray();
+ }
+ async revokeMcpKey(user:User,id:string){
+  const result=await this.db.collection<ApiKey>('apiKeys').updateOne(
+   {...this.scope,createdBy:user._id,mcpSlot:{$exists:true},_id:oid(id),revokedAt:{$exists:false}},
+   {$set:{revokedAt:new Date()},$unset:{mcpSlot:''}}
+  );
+  if(!result.matchedCount)throw new Problem(404,'MCP key not found');
+ }
+ async listApiKeys(user:User,kind:string|null=null){
+  if(kind!=='mcp')requireAdmin(user);
+  const oauth={prefix:/^mcp_/,createdBy:user._id};
+  const rest={prefix:{$not:/^(mcp|pdm)_/}};
+  const filter=kind==='mcp'?oauth:kind==='api'?rest:{$or:[oauth,rest]};
+  return this.db.collection<ApiKey>('apiKeys').find({...this.scope,...filter},{projection:{hash:0}}).sort({createdAt:-1}).limit(200).toArray();
  }
  async revokeApiKey(user:User,id:string){
-  requireAdmin(user);
-  const result=await this.db.collection<ApiKey>('apiKeys').updateOne({_id:oid(id)},{$set:{revokedAt:new Date()}});
+  const ownConnection={prefix:/^mcp_/,createdBy:user._id};
+  const filter=user.role==='admin'?{$or:[ownConnection,{prefix:{$not:/^(mcp|pdm)_/}}]}:ownConnection;
+  const result=await this.db.collection<ApiKey>('apiKeys').updateOne({...this.scope,...filter,_id:oid(id),revokedAt:{$exists:false}},{$set:{revokedAt:new Date()}});
   if(!result.matchedCount)throw new Problem(404,'API key not found');
  }
- async authenticateApiKey(rawToken:string){
-  if(!/^fnk_[A-Za-z0-9_-]{43}$/.test(rawToken))return null;
+ async authenticateApiKey(rawToken:string,mcpResource?:string){
   const now=new Date();
-  const apiKey=await this.db.collection<ApiKey>('apiKeys').findOneAndUpdate(
-   {hash:hash(rawToken),revokedAt:{$exists:false},$or:[{expiresAt:null},{expiresAt:{$gt:now}}]},
-   {$set:{lastUsedAt:now}},
-   {projection:{hash:0},returnDocument:'after'}
+  let filter;
+  const personal=!!mcpResource&&/^pdm_[A-Za-z0-9_-]{32}$/.test(rawToken);
+  const oauth=!!mcpResource&&/^fnm_[A-Za-z0-9_-]{43}$/.test(rawToken);
+  if(/^fnk_[A-Za-z0-9_-]{43}$/.test(rawToken)){
+   filter={hash:hash(rawToken)};
+  }else if(personal){
+   filter={hash:hash(rawToken),mcpSlot:{$exists:true}};
+  }else if(oauth){
+   const grant=await this.db.collection('mcpGrants').findOne({accessHash:hash(rawToken),resource:mcpResource,accessUntil:{$gt:now}});
+   if(!grant)return null;
+   filter={_id:grant.keyId,prefix:/^mcp_/};
+  }else return null;
+  const keys=this.db.collection<ApiKey>('apiKeys');
+  const apiKey=await keys.findOne(
+   {...filter,revokedAt:{$exists:false},$or:[{expiresAt:null},{expiresAt:{$gt:now}}]},
+   {projection:{hash:0,mcpSlot:0}}
   );
   if(!apiKey)return null;
   const creator=await this.db.collection<User>('users').findOne({_id:apiKey.createdBy});
-  if(!creator)return null;
-  const user=await this.ensureProfile(creator);
-  return {apiKey,user};
+  if(!creator||creator.guest||creator.mergedInto)return null;
+  const role=await this.organizations.role(apiKey.organizationId,creator.email);
+  if(!role||(!personal&&!oauth&&role!=='admin'))return null;
+  const user={...await this.ensureProfile(creator),role};
+  apiKey.lastUsedAt=now;
+  const touch=keys.updateOne({_id:apiKey._id},{$max:{lastUsedAt:now}});
+  if(mcpResource)void touch.catch(()=>{});else await touch;
+  return {apiKey,user,store:this.forOrganization(apiKey.organizationId)};
  }
  private async resolveAssigneeIds(input:any,allowEmails=true):Promise<string[]|undefined>{
   const keys=allowEmails?(['assigneeIds','assigneeEmails','assigneeId','assigneeEmail'] as const):(['assigneeIds','assigneeId'] as const);
   const present=keys.filter(key=>input[key]!==undefined);
   if(!present.length)return undefined;
   if(present.length>1)throw new Problem(400,allowEmails?'Provide only one of assigneeIds, assigneeEmails, assigneeId, or assigneeEmail':'Provide either assigneeIds or assigneeId, not both');
+  const members=await this.memberEmails();
   const key=present[0];
   const value=input[key];
   if(key==='assigneeIds'){
@@ -390,7 +552,7 @@ export class Store {
     if(!ids.includes(id))ids.push(id);
    }
    if(!ids.length)return [];
-   const found=await this.db.collection<User>('users').find({_id:{$in:ids.map(id=>oid(id))},guest:{$ne:true}},{projection:{_id:1}}).toArray();
+   const found=await this.db.collection<User>('users').find({_id:{$in:ids.map(id=>oid(id))},email:{$in:members},guest:{$ne:true}},{projection:{_id:1}}).toArray();
    if(found.length!==ids.length)throw new Problem(400,'Unknown assignee');
    return ids;
   }
@@ -403,7 +565,7 @@ export class Store {
     if(!emails.includes(email))emails.push(email);
    }
    if(!emails.length)return [];
-   const found=await this.db.collection<User>('users').find({email:{$in:emails},guest:{$ne:true}},{projection:{_id:1,email:1}}).toArray();
+   const found=await this.db.collection<User>('users').find({email:{$in:emails.filter(email=>members.includes(email))},guest:{$ne:true}},{projection:{_id:1,email:1}}).toArray();
    const byEmail=new Map(found.map(u=>[u.email,String(u._id)]));
    const ids:string[]=[];
    for(const email of emails){
@@ -415,18 +577,28 @@ export class Store {
   }
   if(key==='assigneeId'){
    if(value===null||value==='')return [];
-   const assignee=await this.db.collection<User>('users').findOne({_id:oid(value),guest:{$ne:true}},{projection:{_id:1}});
+   const assignee=await this.db.collection<User>('users').findOne({_id:oid(value),email:{$in:members},guest:{$ne:true}},{projection:{_id:1}});
    if(!assignee)throw new Problem(400,'Unknown assignee');
    return [String(assignee._id)];
   }
   if(key==='assigneeEmail'){
    if(value===null||value==='')return [];
    const email=normalizeEmail(value);
+   if(!members.includes(email))throw new Problem(400,'Unknown assignee');
    const assignee=await this.db.collection<User>('users').findOne({email,guest:{$ne:true}},{projection:{_id:1}});
    if(!assignee)throw new Problem(400,'Unknown assignee');
    return [String(assignee._id)];
   }
   return undefined;
+ }
+ async externalProjects(apiKey:ApiKey){
+  const filter=apiKey.projectId?{...this.scope,_id:oid(apiKey.projectId)}:this.scope;
+  return this.db.collection('projects').find(filter).sort({createdAt:-1}).limit(200).toArray();
+ }
+ async externalIssue(apiKey:ApiKey,id:string){
+  const report=await this.report(id);
+  if(apiKey.projectId&&report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
+  return report;
  }
  async createExternalIssue(apiKey:ApiKey,creator:User,input:any,idempotencyKey?:string){
   let projectId:string;
@@ -442,13 +614,13 @@ export class Store {
   const rawExternalId=input.externalId!==undefined&&input.externalId!==null&&input.externalId!==''?input.externalId:idempotencyKey;
   const externalId=rawExternalId!==undefined&&rawExternalId!==null&&rawExternalId!==''?textInput(rawExternalId,'externalId',200):undefined;
   if(externalId){
-   const existing=await this.db.collection('reports').findOne({projectId,externalId},{projection:{screenshot:0}});
+   const existing=await this.db.collection('reports').findOne({...this.scope,projectId,externalId},{projection:{screenshot:0}});
    if(existing)return {report:presentReport(existing),created:false};
   }
   const rawPage=input.page!==undefined&&input.page!==null&&input.page!==''?input.page:(input.url!==undefined&&input.url!==null&&input.url!==''?input.url:undefined);
   const defaultOrigin=(project.origins as string[]).find(o=>!o.startsWith('file:'))||(project.origins as string[])[0];
   const page=canonicalPage(rawPage??defaultOrigin);
-  if(page.startsWith('file:')&&!await this.reviewPageAllowed(page,project))throw new Problem(403,'File location is not allowed for this project');
+  if(page.startsWith('file:')&&!projectPageAllowed(page,project.origins))throw new Problem(403,'File location is not allowed for this project');
   const environment=input.environment!==undefined&&input.environment!==null&&input.environment!==''?textInput(input.environment,'environment',80):'api';
   const source=input.source!==undefined&&input.source!==null&&input.source!==''?textInput(input.source,'source',60):undefined;
   const externalUrl=optionalExternalUrl(input.externalUrl);
@@ -469,7 +641,7 @@ export class Store {
    const email=normalizeEmail(input.reporterEmail);
    reporterResolver=()=>this.visitorUser(email,input.reporterName);
   }
-  const report:any={_id:new ObjectId(),projectId,page,environment,title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status,assigneeId,assigneeIds,createdAt:new Date(),updatedAt:new Date(),hasScreenshot:false,apiSubmitted:true,apiKeyId:String(apiKey._id)};
+  const report:any={...this.scope,_id:new ObjectId(),projectId,page,environment,title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status,assigneeId,assigneeIds,createdAt:new Date(),updatedAt:new Date(),hasScreenshot:false,apiSubmitted:true,apiKeyId:String(apiKey._id)};
   if(source)report.source=source;
   if(externalId)report.externalId=externalId;
   if(externalUrl)report.externalUrl=externalUrl;
@@ -492,7 +664,7 @@ export class Store {
    await this.db.collection('reports').insertOne({...report,...(shot?{screenshot:new Binary(shot)}:{})});
   }catch(error){
    if((error as {code?:number}).code===11000&&externalId){
-    const existing=await this.db.collection('reports').findOne({projectId,externalId},{projection:{screenshot:0}});
+    const existing=await this.db.collection('reports').findOne({...this.scope,projectId,externalId},{projection:{screenshot:0}});
     if(existing)return {report:presentReport(existing),created:false};
    }
    throw error;
@@ -518,12 +690,18 @@ export class Store {
    if(requested&&requested!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
    scoped.set('projectId',apiKey.projectId);
   }
+  return this.reportPage(scoped);
+ }
+ async reportCount(){
+  return this.db.collection('reports').countDocuments(this.scope);
+ }
+ async reportPage(scoped:URLSearchParams){
   const offset=Number(scoped.get('offset')||0);
   if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid offset');
   const rawLimit=scoped.get('limit');
   const limit=rawLimit===null||rawLimit===''?50:Number(rawLimit);
   if(!Number.isSafeInteger(limit)||limit<1||limit>200)throw new Problem(400,'Limit must be between 1 and 200');
-  const filter=reportFilter(scoped);
+  const filter={...reportFilter(scoped),...this.scope};
   const [reports,total]=await Promise.all([
    this.db.collection('reports').find(filter,{projection:{screenshot:0}}).sort({createdAt:-1,_id:-1}).skip(offset).limit(limit).toArray(),
    this.db.collection('reports').countDocuments(filter)
@@ -531,8 +709,7 @@ export class Store {
   return {reports:reports.map(presentReport),total,limit,offset};
  }
  async updateExternalIssue(apiKey:ApiKey,creator:User,id:string,input:any){
-  const detail=await this.detail(id);
-  if(apiKey.projectId&&detail.report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
+  await this.externalIssue(apiKey,id);
   const assigneeIds=await this.resolveAssigneeIds(input,true);
   const payload:Record<string,unknown>={};
   if(input.status!==undefined)payload.status=input.status;
@@ -543,20 +720,20 @@ export class Store {
   return this.updateReport(creator,id,payload);
  }
  async addExternalComment(apiKey:ApiKey,creator:User,id:string,input:any){
-  const detail=await this.detail(id);
-  if(apiKey.projectId&&detail.report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
+  await this.externalIssue(apiKey,id);
+  const body=textInput(input.body,'comment',5000);
   let author:User=creator;
   if(input.author!==undefined&&input.author!==null){
    if(typeof input.author!=='object'||Array.isArray(input.author))throw new Problem(400,'author must be an object with email and optional name');
    const email=normalizeEmail(input.author.email);
    author=await this.visitorUser(email,input.author.name);
   }
-  return this.addComment(author,id,input.body);
+  return this.addComment(author,id,body,{apiSubmitted:true,unverifiedAuthor:input.author!=null});
  }
  async createReport(user:User|(()=>Promise<User>),input:any) {
   const projectId=textInput(input.projectId,'project ID',24);const project=await this.project(projectId);
-  const page=canonicalPage(input.page);if(page.startsWith('file:')&&!await this.reviewPageAllowed(page,project))throw new Problem(403,'File location is not allowed for this project');
-  const report:any={_id:new ObjectId(),projectId,page,environment:textInput(input.environment,'environment',80),title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status:'open',assigneeId:null,assigneeIds:[],createdAt:new Date(),updatedAt:new Date(),hasScreenshot:false};
+  const page=canonicalPage(input.page);if(page.startsWith('file:')&&!projectPageAllowed(page,project.origins))throw new Problem(403,'File location is not allowed for this project');
+  const report:any={...this.scope,_id:new ObjectId(),projectId,page,environment:textInput(input.environment,'environment',80),title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status:'open',assigneeId:null,assigneeIds:[],createdAt:new Date(),updatedAt:new Date(),hasScreenshot:false};
   if(input.pdfPin!==undefined){if(!page.startsWith('file:'))throw new Problem(400,'PDF pins require a local file URL');report.pdfPin=pdfPinInput(input.pdfPin);}
   if(input.viewport) {const {width,height}=input.viewport;if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width>20000||height>20000)throw new Problem(400,'Invalid viewport');report.viewport={width,height};}
   let shot:Buffer|undefined;
@@ -576,51 +753,88 @@ export class Store {
  }
  async reports(params:URLSearchParams) {
   const offset=Number(params.get('offset')||0);if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid report offset');
-  return (await this.db.collection('reports').find(reportFilter(params),{projection:{screenshot:0}}).sort({createdAt:-1,_id:-1}).skip(offset).limit(200).toArray()).map(presentReport);
+  return (await this.db.collection('reports').find({...reportFilter(params),...this.scope},{projection:{screenshot:0}}).sort({createdAt:-1,_id:-1}).skip(offset).limit(200).toArray()).map(presentReport);
+ }
+ async report(id:string) {
+  const report=await this.db.collection('reports').findOne({...this.scope,_id:oid(id)},{projection:{screenshot:0}});if(!report)throw new Problem(404,'Report not found');
+  return presentReport(report);
  }
  async detail(id:string) {
-  const report=await this.db.collection('reports').findOne({_id:oid(id)},{projection:{screenshot:0}});if(!report)throw new Problem(404,'Report not found');
-  const comments=await this.db.collection('comments').find({reportId:id}).sort({createdAt:1}).limit(300).toArray();
+  return {report:await this.report(id),...await this.reportComments(id)};
+ }
+ async reportComments(id:string,offset=0,limit=300) {
+  if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid comment offset');
+  if(!Number.isSafeInteger(limit)||limit<1||limit>300)throw new Problem(400,'Invalid comment limit');
+  const recent=await this.db.collection('comments').find({...this.scope,reportId:id}).sort({createdAt:-1,_id:-1}).skip(offset).limit(limit+1).toArray();
+  const comments=recent.slice(0,limit).reverse();
   const ids=comments.flatMap(comment=>(comment.mentions||[]).filter((person:any)=>!person.username&&/^[a-f0-9]{24}$/.test(person._id)).map((person:any)=>oid(person._id)));
-  const people=ids.length?await this.db.collection<User>('users').find({_id:{$in:ids}},{projection:{username:1}}).toArray():[];
+  const people=ids.length?await this.directory(ids,false):[];
   for(const comment of comments)comment.mentions=(comment.mentions||[]).map((person:any)=>({...person,username:person.username||people.find(user=>String(user._id)===person._id)?.username}));
-  return {report:presentReport(report),comments};
+  return {comments,commentOffset:offset,commentLimit:limit,hasOlderComments:recent.length>limit};
+ }
+ // Account profiles are shared only with teams the account has joined or
+ // explicitly paired with. A domain rule or typed project email isn't proof.
+ private async directory(ids?:ObjectId[],includeContacts=true):Promise<Array<User & {reviewer?:boolean}>>{
+  const team=await this.organizations.team(this.organizationId);
+  const roles=new Map(team.members.filter(m=>!m.expiresAt).map(m=>[m.email,m.role]));
+  const paired=await this.db.collection('devices').distinct('userId',{...this.scope,expiresAt:{$gt:new Date()}});
+  const filter=ids?{_id:{$in:ids}}:{};
+  const accounts=await this.db.collection<User>('users').find({...filter,guest:{$ne:true},mergedInto:{$exists:false},
+   $or:[{email:{$in:[...roles.keys()]}},{_id:{$in:paired}}]
+  }).toArray();
+  const contacts=includeContacts?await this.db.collection<User & {organizationId:string}>('contacts').find({...filter,...this.scope}).limit(500).toArray():[];
+  // A promoted pre-upgrade contact can share its historical ID with an account.
+  // Prefer the verified profile only when it is visible to this organization.
+  const verifiedIds=new Set(accounts.map(user=>String(user._id)));
+  return [
+   ...accounts.map(account=>({...account,role:roles.get(account.email)??'member' as const,reviewer:!roles.has(account.email)})),
+   ...contacts.filter(contact=>!verifiedIds.has(String(contact._id)))
+  ];
+ }
+ private async directoryUser(id:ObjectId):Promise<User|undefined>{
+  if(this.organizationId===ORIGINAL_ORG){
+   const legacy=await this.db.collection<User>('users').findOne({_id:id,mergedInto:{$exists:true}});
+   if(legacy?.mergedInto)id=legacy.mergedInto;
+  }
+  return (await this.directory([id]))[0];
+ }
+ async users(){
+  return (await this.directory()).map(user=>({...presentUser(user),email:user.guest?undefined:user.email,contactEmail:undefined}));
  }
  async userProfile(id:string,page=1){
-  const users=this.db.collection<User>('users');
-  const projection={email:1,contactEmail:1,name:1,firstName:1,lastName:1,username:1,role:1,guest:1,mergedInto:1,avatarVersion:1};
-  let person=await users.findOne({_id:oid(id)},{projection});
-  if(person?.mergedInto)person=await users.findOne({_id:person.mergedInto},{projection});
+  const person=await this.directoryUser(oid(id));
   if(!person)throw new Problem(404,'User not found');
   id=String(person._id);
   if(!Number.isSafeInteger(page)||page<1)throw new Problem(400,'Invalid profile page');
   const [result]=await this.db.collection('reports').aggregate([
+   {$match:this.scope},
    {$project:{screenshot:0}},
-   {$lookup:{from:'comments',let:{reportId:{$toString:'$_id'}},pipeline:[{$match:{$expr:{$eq:['$reportId','$$reportId']},$or:[{authorId:id},{'mentions._id':id}]}},{$project:{authorId:1,mentions:1}}],as:'participation'}},
+   {$lookup:{from:'comments',let:{reportId:{$toString:'$_id'}},pipeline:[{$match:{...this.scope,$expr:{$eq:['$reportId','$$reportId']},$or:[{authorId:id},{'mentions._id':id}]}},{$project:{authorId:1,mentions:1}}],as:'participation'}},
    {$set:{involvement:{reported:{$eq:['$reporterId',id]},assigned:{$or:[{$eq:['$assigneeId',id]},{$in:[id,{$ifNull:['$assigneeIds',[]]}]}]},commented:{$in:[id,'$participation.authorId']},mentioned:{$anyElementTrue:{$map:{input:'$participation',as:'comment',in:{$in:[id,{$ifNull:['$$comment.mentions._id',[]]}]}}}}}}},
    {$match:{$or:[{'involvement.reported':true},{'involvement.assigned':true},{'involvement.commented':true},{'involvement.mentioned':true}]}},
    {$facet:{feedback:[{$sort:{updatedAt:-1,_id:-1}},{$skip:(page-1)*50},{$limit:50},{$project:{title:1,page:1,projectId:1,status:1,updatedAt:1,involvement:1,visitorSubmitted:1}}],projects:[{$group:{_id:'$projectId',feedbackCount:{$sum:1}}}],total:[{$count:'count'}]}}
   ]).toArray();
-  const invites=person.guest?[]:await this.db.collection('invitations').find({expiresAt:{$gt:new Date()},revokedAt:{$exists:false}},{projection:{projectId:1,rules:1}}).toArray();
+  const invites=person.guest?[]:await this.activeExtensionInvitations(person.email);
   const ids=new Set<string>(result.projects.map((project:any)=>project._id));
-  for(const invite of invites)if(approvedExtensionEmail(person.email,invite.rules))ids.add(invite.projectId);
-  const projects=await this.db.collection('projects').find({$or:[{_id:{$in:[...ids].filter(id=>/^[a-f0-9]{24}$/.test(id)).map(id=>oid(id))}},{createdBy:{$in:[id,person._id]}},{memberEmails:person.email}]},{projection:{name:1}}).sort({name:1}).toArray();
+  for(const invite of invites)ids.add(invite.projectId);
+  const projects=await this.db.collection('projects').find({...this.scope,$or:[{_id:{$in:[...ids].filter(id=>/^[a-f0-9]{24}$/.test(id)).map(id=>oid(id))}},{createdBy:{$in:[id,person._id]}},{memberEmails:person.email}]},{projection:{name:1}}).sort({name:1}).toArray();
   return {person:{...presentUser(person),email:person.guest?undefined:person.email},projects:projects.map(project=>({...project,feedbackCount:result.projects.find((item:any)=>item._id===String(project._id))?.feedbackCount||0})),feedback:result.feedback,total:result.total[0]?.count||0,page,pageSize:50};
  }
  async mentionableUsers(projectId:string) {
   const project=await this.project(projectId);
-  const invites=await this.db.collection('invitations').find({projectId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}}).toArray();
-  const users=await this.db.collection<User>('users').find({guest:{$ne:true}},{projection:{email:1,name:1,firstName:1,lastName:1,username:1,role:1,avatarVersion:1}}).limit(500).toArray();
-  return users.filter(user=>extensionWorkspaceEmail(user.email)||(project.memberEmails||[]).includes(user.email)||invites.some(invite=>approvedExtensionEmail(user.email,invite.rules))).map(user=>({_id:String(user._id),email:user.email,username:user.username,firstName:user.firstName,lastName:user.lastName,avatarUrl:avatarUrlFor(user._id,user.avatarVersion)}));
+  const invites=await this.activeExtensionInvitations(undefined,projectId);
+  const users=await this.directory(undefined,false);
+  return users.filter(user=>!user.guest&&(!user.reviewer||this.originalReviewer(user.email)||(project.memberEmails||[]).includes(user.email)||invites.some(invite=>approvedExtensionEmail(user.email,invite.rules)))).map(user=>({_id:String(user._id),email:user.email,username:user.username,firstName:user.firstName,lastName:user.lastName,avatarUrl:avatarUrlFor(user._id,user.avatarVersion)}));
  }
- async addComment(user:User,id:string,body:unknown) {
-  const {report}=await this.detail(id),text=textInput(body,'comment',5000);
+ async addComment(user:User,id:string,body:unknown,source?:{apiSubmitted:true;unverifiedAuthor:boolean}) {
+  const text=textInput(body,'comment',5000),report=await this.report(id);
   const people=await this.mentionableUsers(report.projectId);
   const ids=new Set(mentionParts(text,people).map(part=>part.userId).filter(Boolean));
   const mentions=people.filter(person=>ids.has(person._id)).map(({_id,email,username,firstName,lastName})=>({_id,email,username,firstName,lastName}));
   const now=new Date();
-  const comment={_id:new ObjectId(),reportId:id,authorId:String(user._id),body:text,mentions,createdAt:now};
+  const comment={...this.scope,_id:new ObjectId(),reportId:id,authorId:String(user._id),body:text,mentions,createdAt:now,...source};
   await this.db.collection('comments').insertOne(comment);
+  await this.db.collection('reports').updateOne({...this.scope,_id:report._id},{$max:{updatedAt:now}});
   const actorId=String(user._id);
   const recipients=mentions.filter(person=>person._id!==actorId);
   if(recipients.length){
@@ -640,18 +854,23 @@ export class Store {
   return comment;
  }
  async updateReport(user:User,id:string,input:any) {
-  const {report:previous}=await this.detail(id);const now=new Date();const update:Record<string,unknown>={updatedAt:now};
+  const now=new Date();const update:Record<string,unknown>={updatedAt:now};
   if(input.pdfPin!==undefined)throw new Problem(400,'PDF pins are set when feedback is captured');
   if(input.screenshotPin!==undefined)throw new Problem(400,'Screenshot pin positions are set when feedback is captured');
   if(input.status!==undefined){if(!statuses.includes(input.status))throw new Problem(400,'Invalid status');update.status=input.status;}
-  const previousAssignees=new Set(reportAssigneeIds(previous));
   const nextAssignees=await this.resolveAssigneeIds(input,false);
   if(nextAssignees!==undefined){
    update.assigneeIds=nextAssignees;
    update.assigneeId=nextAssignees[0]??null;
   }
-  await this.db.collection('reports').updateOne({_id:oid(id)},{$set:update});
-  const updated=(await this.detail(id)).report;
+  if(input.status===undefined&&nextAssignees===undefined)throw new Problem(400,'Provide status or assignees to update');
+  // Compare against the document this write actually replaced, even for overlapping assignments.
+  const previous=await this.db.collection('reports').findOneAndUpdate(
+   {...this.scope,_id:oid(id)},{$set:update},{returnDocument:'before',projection:{screenshot:0}}
+  );
+  if(!previous)throw new Problem(404,'Report not found');
+  const previousAssignees=new Set(reportAssigneeIds(previous));
+  const updated=presentReport({...previous,...update});
   if(nextAssignees!==undefined){
    const actorId=String(user._id);
    const added=nextAssignees.filter(assigneeId=>!previousAssignees.has(assigneeId)&&assigneeId!==actorId);
@@ -669,12 +888,12 @@ export class Store {
   }
   return updated;
  }
- private async createNotifications(items:Array<Omit<NotificationRecord,'_id'|'readAt'|'createdAt'>&{createdAt?:Date}>){
+ private async createNotifications(items:Array<Omit<NotificationRecord,'organizationId'|'_id'|'readAt'|'createdAt'>&{createdAt?:Date}>){
   const docs:NotificationRecord[]=items
    .filter(item=>item.recipientId&&item.recipientId!==item.actorId)
    .map(item=>({
     _id:new ObjectId(),
-    recipientId:item.recipientId,
+    ...this.scope,recipientId:item.recipientId,
     actorId:item.actorId,
     kind:item.kind,
     reportId:item.reportId,
@@ -689,7 +908,7 @@ export class Store {
   if(docs.length)await this.db.collection<NotificationRecord>('notifications').insertMany(docs);
  }
  async unreadNotificationCount(user:User):Promise<number>{
-  return this.db.collection<NotificationRecord>('notifications').countDocuments({recipientId:String(user._id),readAt:null});
+  return this.db.collection<NotificationRecord>('notifications').countDocuments({...this.scope,recipientId:String(user._id),readAt:null});
  }
  async listNotifications(user:User,params?:URLSearchParams){
   const recipientId=String(user._id);
@@ -700,14 +919,14 @@ export class Store {
   const rawLimit=params?.get('limit');
   const limit=rawLimit===null||rawLimit===undefined||rawLimit===''?50:Number(rawLimit);
   if(!Number.isSafeInteger(limit)||limit<1||limit>200)throw new Problem(400,'Limit must be between 1 and 200');
-  const query:Record<string,unknown>={recipientId};
+  const query:Record<string,unknown>={...this.scope,recipientId};
   if(filter==='unread')query.readAt=null;
   else if(filter==='mention'||filter==='assignment')query.kind=filter;
   const col=this.db.collection<NotificationRecord>('notifications');
   const [items,total,unreadCount]=await Promise.all([
    col.find(query).sort({createdAt:-1,_id:-1}).skip(offset).limit(limit).toArray(),
    col.countDocuments(query),
-   col.countDocuments({recipientId,readAt:null})
+   col.countDocuments({...this.scope,recipientId,readAt:null})
   ]);
   const isHexId=(v:unknown):v is string=>typeof v==='string'&&/^[a-f0-9]{24}$/.test(v);
   const reportIds=[...new Set(items.map(item=>item.reportId).filter(isHexId))].map(id=>oid(id));
@@ -717,9 +936,9 @@ export class Store {
    ...items.flatMap(item=>(item.mentions||[]).map(m=>m._id).filter(isHexId))
   ])].map(id=>oid(id));
   const [reports,projects,users]=await Promise.all([
-   reportIds.length?this.db.collection('reports').find({_id:{$in:reportIds}},{projection:{title:1,status:1,projectId:1,environment:1,page:1}}).toArray():Promise.resolve([]),
-   projectIds.length?this.db.collection('projects').find({_id:{$in:projectIds}},{projection:{name:1}}).toArray():Promise.resolve([]),
-   userIds.length?this.db.collection<User>('users').find({_id:{$in:userIds}},{projection:{email:1,role:1,name:1,firstName:1,lastName:1,username:1,guest:1,avatarVersion:1}}).toArray():Promise.resolve([])
+   reportIds.length?this.db.collection('reports').find({...this.scope,_id:{$in:reportIds}},{projection:{title:1,status:1,projectId:1,environment:1,page:1}}).toArray():Promise.resolve([]),
+   projectIds.length?this.db.collection('projects').find({...this.scope,_id:{$in:projectIds}},{projection:{name:1}}).toArray():Promise.resolve([]),
+   userIds.length?this.directory(userIds):Promise.resolve([])
   ]);
   const reportsById=new Map(reports.map(r=>[String(r._id),r]));
   const projectsById=new Map(projects.map(p=>[String(p._id),p]));
@@ -757,7 +976,7 @@ export class Store {
  async markNotificationRead(user:User,id:string,read=true){
   const readAt=read?new Date():null;
   const notification=await this.db.collection<NotificationRecord>('notifications').findOneAndUpdate(
-   {_id:oid(id),recipientId:String(user._id)},
+   {...this.scope,_id:oid(id),recipientId:String(user._id)},
    {$set:{readAt}},
    {returnDocument:'after'}
   );
@@ -767,14 +986,14 @@ export class Store {
  }
  async markAllNotificationsRead(user:User){
   await this.db.collection<NotificationRecord>('notifications').updateMany(
-   {recipientId:String(user._id),readAt:null},
+   {...this.scope,recipientId:String(user._id),readAt:null},
    {$set:{readAt:new Date()}}
   );
   return {ok:true,unreadCount:0};
  }
- async screenshot(id:string) {const report=await this.db.collection('reports').findOne({_id:oid(id)},{projection:{screenshot:1}});return report?.screenshot?{bytes:Buffer.from(report.screenshot.buffer),type:'image/png'}:null;}
+ async screenshot(id:string) {const report=await this.db.collection('reports').findOne({...this.scope,_id:oid(id)},{projection:{screenshot:1}});return report?.screenshot?{bytes:Buffer.from(report.screenshot.buffer),type:'image/png'}:null;}
  async getBranding():Promise<PublicBranding> {
-  const doc=await this.db.collection<{_id:string;[key:string]:any}>('settings').findOne({_id:'branding'},{projection:{'logo.bytes':0,'favicon.bytes':0}});
+  const doc=await this.db.collection<{_id:string;[key:string]:any}>('settings').findOne({_id:this.brandingId},{projection:{'logo.bytes':0,'favicon.bytes':0}});
   if(!doc)return {...DEFAULT_BRANDING};
   const accentColor=normalizeHexColor(doc.accentColor)||DEFAULT_BRANDING.accentColor;
   return {
@@ -818,7 +1037,7 @@ export class Store {
    changes.logoIncludesName=input.logoIncludesName;
   }
   if(!Object.keys(changes).length)throw new Problem(400,'No branding settings provided');
-  await this.db.collection<{_id:string;[key:string]:any}>('settings').updateOne({_id:'branding'},{$set:{...changes,updatedAt:new Date(),updatedBy:String(user._id)}},{upsert:true});
+  await this.db.collection<{_id:string;[key:string]:any}>('settings').updateOne({_id:this.brandingId},{$set:{...changes,updatedAt:new Date(),updatedBy:String(user._id)}},{upsert:true});
   return this.getBranding();
  }
  async setBrandingAsset(user:User,kind:BrandAssetKind,bytes:Buffer):Promise<PublicBranding> {
@@ -826,7 +1045,7 @@ export class Store {
   const type=validateBrandAsset(kind,bytes);
   const version=randomBytes(8).toString('hex');
   await this.db.collection<{_id:string;[key:string]:any}>('settings').updateOne(
-   {_id:'branding'},
+   {_id:this.brandingId},
    {$set:{[kind]:{bytes:new Binary(bytes),type,size:bytes.length,version},updatedAt:new Date(),updatedBy:String(user._id)}},
    {upsert:true}
   );
@@ -835,20 +1054,20 @@ export class Store {
  async deleteBrandingAsset(user:User,kind:BrandAssetKind):Promise<PublicBranding> {
   requireAdmin(user);
   await this.db.collection<{_id:string;[key:string]:any}>('settings').updateOne(
-   {_id:'branding'},
+   {_id:this.brandingId},
    {$unset:{[kind]:''},$set:{updatedAt:new Date(),updatedBy:String(user._id)}}
   );
   return this.getBranding();
  }
  async getBrandingAsset(kind:BrandAssetKind):Promise<{bytes:Buffer;type:string;version:string}|null> {
-  const doc=await this.db.collection<{_id:string;[key:string]:any}>('settings').findOne({_id:'branding'},{projection:{[kind]:1}});
+  const doc=await this.db.collection<{_id:string;[key:string]:any}>('settings').findOne({_id:this.brandingId},{projection:{[kind]:1}});
   const asset=doc?.[kind];
   if(!asset?.bytes||typeof asset.type!=='string'||typeof asset.version!=='string')return null;
   return {bytes:Buffer.from(asset.bytes.buffer),type:asset.type,version:asset.version};
  }
  async resetBranding(user:User):Promise<PublicBranding> {
   requireAdmin(user);
-  await this.db.collection<{_id:string}>('settings').deleteOne({_id:'branding'});
+  await this.db.collection<{_id:string}>('settings').deleteOne({_id:this.brandingId});
   return this.getBranding();
  }
  async rate(key:string,max:number,windowMs=60e3) {

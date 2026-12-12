@@ -1,5 +1,6 @@
+import {DEFAULT_BRANDING} from '../branding.js';
 import {Problem,type ApiKeyScope} from './policy.js';
-import type {ApiKey} from './store.js';
+import type {ApiKey,Store} from './store.js';
 
 export const publicApiHeaders:Record<string,string>={
  'Cache-Control':'no-store',
@@ -21,6 +22,54 @@ export function extractApiKey(request:Request):string|null{
  }
  if(bearer&&headerKey&&bearer!==headerKey)throw new Problem(400,'Conflicting Authorization and X-API-Key headers','CONFLICTING_AUTH');
  return bearer||headerKey||null;
+}
+
+export async function authenticateApiRequest(root:Store,request:Request,getClientAddress:()=>string,mcpResource?:string){
+ // Both MCP and the Issues API require a key, even with a portal session.
+ let rawKey:string|null=null;
+ try{rawKey=extractApiKey(request);}
+ catch(error){
+  await root.rate(`api-auth-ip:${getClientAddress()}`,30,15*60e3);
+  throw error;
+ }
+ if(!rawKey){
+  await root.rate(`api-auth-ip:${getClientAddress()}`,30,15*60e3);
+  throw new Problem(401,'API key required. Pass Authorization: Bearer <key> or X-API-Key: <key>.','UNAUTHORIZED');
+ }
+ const auth=await root.authenticateApiKey(rawKey,mcpResource);
+ if(!auth){
+  await root.rate(`api-auth-ip:${getClientAddress()}`,30,15*60e3);
+  throw new Problem(401,'Invalid, expired, or revoked API key','UNAUTHORIZED');
+ }
+ const {apiKey,store}=auth;
+ if(!mcpResource)await store.rate(`api-key:${apiKey._id}`,120,60e3);
+ return auth;
+}
+
+export async function readBoundedText(request:Request,maxBytes:number){
+ const reader=request.body?.getReader();
+ let total=0;
+ const chunks:Uint8Array[]=[];
+ if(reader){
+  while(true){
+   const {done,value}=await reader.read();
+   if(done)break;
+   total+=value.length;
+   if(total>maxBytes){reader.releaseLock();throw new Problem(413,`Payload too large (${maxBytes} bytes max)`,'PAYLOAD_TOO_LARGE');}
+   chunks.push(value);
+  }
+ }
+ return Buffer.concat(chunks).toString();
+}
+
+export async function readJsonObject(request:Request,maxBytes=2900000):Promise<Record<string,any>>{
+ if(!request.headers.get('content-type')?.startsWith('application/json'))throw new Problem(415,'Content-Type: application/json required','UNSUPPORTED_MEDIA_TYPE');
+ const raw=await readBoundedText(request,maxBytes);
+ let body:unknown;
+ try{body=JSON.parse(raw||'{}');}
+ catch{throw new Problem(400,'Invalid JSON body','INVALID_JSON');}
+ if(!body||typeof body!=='object'||Array.isArray(body))throw new Problem(400,'JSON object required','INVALID_JSON');
+ return body as Record<string,any>;
 }
 
 export function requireScope(apiKey:ApiKey,scope:ApiKeyScope){
@@ -73,6 +122,8 @@ export function serializeComment(comment:Record<string,any>){
   ...(comment._id?{id:String(comment._id)}:{}),
   issueId:comment.reportId as string,
   authorId:comment.authorId as string,
+  apiSubmitted:!!comment.apiSubmitted,
+  unverifiedAuthor:!!comment.unverifiedAuthor,
   body:comment.body as string,
   mentions:comment.mentions||[],
   createdAt:comment.createdAt
@@ -104,7 +155,7 @@ export function defaultErrorCode(status:number):string{
  return 'INTERNAL_ERROR';
 }
 
-export function openApiSpec(portal:string,appName='Field Notes'){
+export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
  return {
   openapi:'3.1.0',
   info:{
@@ -262,7 +313,7 @@ export function openApiSpec(portal:string,appName='Field Notes'){
      requestBody:{required:true,content:{'application/json':{schema:{$ref:'#/components/schemas/CreateIssueRequest'}}}},
      responses:{
       '201':{description:'Issue created'},
-      '200':{description:'Existing issue returned for duplicate externalId / Idempotency-Key'},
+      '200':{description:'Duplicate externalId or Idempotency-Key. Only the issue ID is returned without issues:read.'},
       '400':{description:'Validation error'},
       '401':{description:'Invalid or missing API key'},
       '403':{description:'Missing issues:write scope or project restriction'}
@@ -272,14 +323,17 @@ export function openApiSpec(portal:string,appName='Field Notes'){
    '/issues/{id}':{
     get:{
      summary:'Get an issue and its comments (requires issues:read)',
-     parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
+     parameters:[
+      {name:'id',in:'path',required:true,schema:{type:'string'}},
+      {name:'commentOffset',in:'query',schema:{type:'integer',minimum:0},description:'Skip this many newest comments. Up to 300 are returned in chronological order.'}
+     ],
      responses:{'200':{description:'Issue detail and comments'},'404':{description:'Issue not found'}}
     },
     patch:{
      summary:'Update issue status or assignees (requires issues:write)',
      parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
      requestBody:{required:true,content:{'application/json':{schema:{type:'object',properties:{status:{type:'string',enum:['open','in_progress','resolved']},assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true},assigneeId:{type:'string',nullable:true},assigneeEmail:{type:'string',format:'email',nullable:true}}}}}},
-     responses:{'200':{description:'Updated issue'},'404':{description:'Issue not found'}}
+     responses:{'200':{description:'Updated issue. Only the issue ID is returned without issues:read.'},'404':{description:'Issue not found'}}
     }
    },
    '/issues/{id}/comments':{
@@ -287,7 +341,7 @@ export function openApiSpec(portal:string,appName='Field Notes'){
      summary:'Add a comment to an issue (requires issues:write)',
      parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
      requestBody:{required:true,content:{'application/json':{schema:{type:'object',required:['body'],properties:{body:{type:'string',minLength:1,maxLength:5000},author:{type:'object',required:['email'],properties:{email:{type:'string',format:'email'},name:{type:'string',maxLength:80}}}}}}}},
-     responses:{'201':{description:'Comment created'},'404':{description:'Issue not found'}}
+     responses:{'201':{description:'Comment created. Only comment and issue IDs are returned without issues:read.'},'404':{description:'Issue not found'}}
     }
    },
    '/issues/{id}/screenshot':{

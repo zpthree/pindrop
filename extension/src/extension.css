@@ -1,0 +1,50 @@
+* {scrollbar-width:thin;scrollbar-color:var(--fn-scroll) transparent}
+.dashboard {overflow-wrap:anywhere}
+.extension-header {
+ position:relative;
+ display:flex;
+ gap:12px;
+ align-items:center;
+ justify-content:space-between;
+ min-height:60px;
+ padding:10px 28px;
+ background:var(--fn-surface);
+}
+.extension-header::after {
+ position:absolute;
+ content:'';
+ inset:auto 0 0;
+ height:1.5px;
+ background:repeating-linear-gradient(to right,var(--fn-border) 0 10px,transparent 10px 16px);
+}
+.extension-brand {display:inline-flex;align-items:center;font-size:18px;line-height:1.15}
+.dashboard .icon-control {
+ display:inline-grid;
+ place-items:center;
+ width:36px;
+ height:36px;
+ padding:7px;
+ background:transparent;
+ color:var(--fn-body);
+}
+.icon-control svg {display:block;width:20px;height:20px;pointer-events:none}
+.dashboard .icon-control:hover {background:var(--fn-soft);color:var(--fn-accent-ink);filter:none}
+.dashboard .toggle {
+ display:flex;
+ align-items:center;
+ gap:8px;
+ margin:14px 0 6px;
+ cursor:pointer;
+}
+.dashboard .toggle input {flex:none;width:16px;height:16px;margin:0;accent-color:var(--fn-accent)}
+.dashboard .resolved-toggle {font-weight:500;color:var(--fn-body)}
+.dashboard :is(input,textarea):not([type=checkbox]) {font-weight:400}
+.dashboard [aria-label="Mention suggestions"] button {
+ padding:6px 10px;
+ margin:6px 6px 0 0;
+ background:var(--fn-soft);
+ color:var(--fn-accent-ink);
+}
+@media(max-width:700px) {
+ .extension-header {padding-inline:16px}
+}

@@ -1,0 +1,20 @@
+.status-tag {
+ display: inline-flex;
+ align-items: center;
+ gap: 7px;
+ font-size: 12px;
+ font-weight: 600;
+ line-height: 1.4;
+ white-space: nowrap;
+}
+.status-tag::before {
+ content: '';
+ flex: none;
+ width: 8px;
+ height: 8px;
+ border-radius: 50%;
+ background: var(--fn-muted);
+}
+.status-tag[data-status="open"]::before {background:var(--fn-warning-ink)}
+.status-tag[data-status="in_progress"]::before {background:var(--fn-info-ink)}
+.status-tag[data-status="resolved"]::before {background:var(--fn-success-ink)}

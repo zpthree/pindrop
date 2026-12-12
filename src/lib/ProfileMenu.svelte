@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { settingsGroups } from '$lib/app/navigation';
  import { onMount } from 'svelte';
  import { page } from '$app/stores';
  import { afterNavigate, goto } from '$app/navigation';
@@ -24,9 +25,6 @@
 
  $: displayName = user.name || user.email;
  $: pathname = $page.url.pathname;
- $: isProfile = pathname === '/settings/profile' || pathname === '/settings/appearance';
- $: isAccount = pathname === '/settings/white-labeling' || pathname === '/settings/api-access' || pathname === '/settings/account';
- $: isDevices = pathname === '/settings/devices' || pathname === '/settings/invitations';
 
  function position() {
   if (!panel?.matches(':popover-open') || !trigger) return;
@@ -152,39 +150,24 @@
   </div>
  </div>
 
- <div class="profile-divider" role="separator"></div>
+ <hr />
 
  <div class="profile-group">
-  <a
-   href="/settings/profile"
-   role="menuitem"
-   class="profile-item"
-   class:current={isProfile}
-   aria-current={isProfile ? 'page' : undefined}
-  >
-   <span>Profile settings</span>
-  </a>
-  <a
-   href="/settings/white-labeling"
-   role="menuitem"
-   class="profile-item"
-   class:current={isAccount}
-   aria-current={isAccount ? 'page' : undefined}
-  >
-   <span>Account settings</span>
-  </a>
-  <a
-   href="/settings/devices"
-   role="menuitem"
-   class="profile-item"
-   class:current={isDevices}
-   aria-current={isDevices ? 'page' : undefined}
-  >
-   <span>Browser devices</span>
-  </a>
+  {#each settingsGroups(user.role) as group}
+   {@const current = group.pages.some(page => pathname === page.href)}
+   <a
+    href={group.pages[0].href}
+    role="menuitem"
+    class="profile-item"
+    class:current
+    aria-current={current ? 'page' : undefined}
+   >
+    <span>{group.title}</span>
+   </a>
+  {/each}
  </div>
 
- <div class="profile-divider" role="separator"></div>
+ <hr />
 
  <div class="profile-group">
   <button
@@ -251,11 +234,11 @@
   padding: 6px;
   overflow: auto;
   border: 1px solid var(--fn-border);
-  border-radius: 12px;
+  border-radius: var(--fn-radius);
   background: var(--fn-surface);
   color: var(--fn-ink);
   box-shadow: 0 12px 36px #0002;
-  font: 14px/1.45 'Inter', ui-sans-serif, system-ui, sans-serif;
+  font: 14px/1.45 var(--fn-font-body);
  }
 
  .profile-header {
@@ -294,11 +277,7 @@
   font-size: 11px !important;
  }
 
- .profile-divider {
-  height: 1px;
-  background: var(--fn-border);
-  margin: 4px 0;
- }
+ hr {margin:4px 0}
 
  .profile-group {
   display: flex;
@@ -315,7 +294,7 @@
   margin: 0;
   padding: 9px 10px;
   border: 0;
-  border-radius: 7px;
+  border-radius: var(--fn-radius);
   background: transparent;
   color: var(--fn-ink);
   font: 500 13px/1.35 inherit;

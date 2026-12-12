@@ -1,11 +1,12 @@
 import type {RequestHandler} from './$types';
 import {json} from '@sveltejs/kit';
+import {DEFAULT_BRANDING} from '$lib/branding';
 import {getStore} from '$lib/server/db';
 import {Problem} from '$lib/server/policy';
-import {oid} from '$lib/server/store';
 import {
  defaultErrorCode,
- extractApiKey,
+ authenticateApiRequest,
+ readJsonObject,
  openApiSpec,
  publicApiHeaders,
  requireScope,
@@ -14,27 +15,6 @@ import {
  serializeIssue,
  serializeProject
 } from '$lib/server/public-api';
-
-async function readJsonObject(request:Request):Promise<Record<string,any>>{
- if(!request.headers.get('content-type')?.startsWith('application/json'))throw new Problem(415,'Content-Type: application/json required','UNSUPPORTED_MEDIA_TYPE');
- const reader=request.body?.getReader();
- let total=0;
- const chunks:Uint8Array[]=[];
- if(reader){
-  while(true){
-   const {done,value}=await reader.read();
-   if(done)break;
-   total+=value.length;
-   if(total>2900000){await reader.cancel();throw new Problem(413,'Payload too large (2.9 MB max)','PAYLOAD_TOO_LARGE');}
-   chunks.push(value);
-  }
- }
- let body:unknown;
- try{body=JSON.parse(Buffer.concat(chunks).toString()||'{}');}
- catch{throw new Problem(400,'Invalid JSON body','INVALID_JSON');}
- if(!body||typeof body!=='object'||Array.isArray(body))throw new Problem(400,'JSON object required','INVALID_JSON');
- return body as Record<string,any>;
-}
 
 const handler:RequestHandler=async(event)=>{
  const {request,params,url}=event;
@@ -47,8 +27,7 @@ const handler:RequestHandler=async(event)=>{
   const method=request.method;
 
   if(path===''&&method==='GET'){
-   let appName='Field Notes';
-   try{appName=(await (await getStore()).getBranding()).appName;}catch{}
+   const appName=DEFAULT_BRANDING.appName;
    return reply({
     name:`${appName} Issues API`,
     version:'v1',
@@ -67,40 +46,19 @@ const handler:RequestHandler=async(event)=>{
    });
   }
   if(path==='openapi.json'&&method==='GET'){
-   let appName='Field Notes';
-   try{appName=(await (await getStore()).getBranding()).appName;}catch{}
-   return reply(openApiSpec(portal,appName));
+   return reply(openApiSpec(portal));
   }
 
-  const store=await getStore();
-  // Never honor session cookies on /api/v1/* — API keys only.
-  let rawKey:string|null=null;
-  try{rawKey=extractApiKey(request);}
-  catch(error){
-   await store.rate(`api-auth-ip:${event.getClientAddress()}`,30,15*60e3);
-   throw error;
-  }
-  if(!rawKey){
-   await store.rate(`api-auth-ip:${event.getClientAddress()}`,30,15*60e3);
-   throw new Problem(401,'API key required. Pass Authorization: Bearer <key> or X-API-Key: <key>.','UNAUTHORIZED');
-  }
-  const auth=await store.authenticateApiKey(rawKey);
-  if(!auth){
-   await store.rate(`api-auth-ip:${event.getClientAddress()}`,30,15*60e3);
-   throw new Problem(401,'Invalid, expired, or revoked API key','UNAUTHORIZED');
-  }
-  const {apiKey,user}=auth;
-  await store.rate(`api-key:${apiKey._id}`,120,60e3);
-
+  const root=await getStore();
+  const {apiKey,user,store}=await authenticateApiRequest(root,request,()=>event.getClientAddress());
+  const canRead=apiKey.scopes.includes('issues:read');
   const body=['POST','PATCH'].includes(method)?await readJsonObject(request):{};
 
   if(path==='me'&&method==='GET')return reply({key:serializeApiKeySummary(apiKey)});
 
   if(path==='projects'&&method==='GET'){
    requireScope(apiKey,'issues:read');
-   const projects=apiKey.projectId
-    ?await store.db.collection('projects').find({_id:oid(apiKey.projectId)}).toArray()
-    :await store.db.collection('projects').find({}).sort({createdAt:-1}).limit(200).toArray();
+   const projects=await store.externalProjects(apiKey);
    return reply({projects:projects.map(serializeProject)});
   }
 
@@ -119,7 +77,8 @@ const handler:RequestHandler=async(event)=>{
     requireScope(apiKey,'issues:write');
     const idempotencyKey=request.headers.get('idempotency-key')?.trim()||undefined;
     const {report,created}=await store.createExternalIssue(apiKey,user,body,idempotencyKey);
-    return reply({created,issue:serializeIssue(report,portal)},created?201:200);
+    const issue=created||canRead?serializeIssue(report,portal):{id:String(report._id)};
+    return reply({created,issue},created?201:200);
    }
   }
 
@@ -128,17 +87,13 @@ const handler:RequestHandler=async(event)=>{
    const [,id,sub]=issueMatch;
    if(method==='GET'&&!sub){
     requireScope(apiKey,'issues:read');
-    const detail=await store.detail(id);
-    if(apiKey.projectId&&detail.report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
-    return reply({
-     issue:serializeIssue(detail.report,portal),
-     comments:detail.comments.map(serializeComment)
-    });
+    const report=await store.externalIssue(apiKey,id);
+    const {comments,...pagination}=await store.reportComments(id,Number(url.searchParams.get('commentOffset')||0));
+    return reply({issue:serializeIssue(report,portal),...pagination,comments:comments.map(serializeComment)});
    }
    if(method==='GET'&&sub==='screenshot'){
     requireScope(apiKey,'issues:read');
-    const detail=await store.detail(id);
-    if(apiKey.projectId&&detail.report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
+    await store.externalIssue(apiKey,id);
     const shot=await store.screenshot(id);
     if(!shot)throw new Problem(404,'No screenshot','NOT_FOUND');
     return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline'}});
@@ -146,12 +101,12 @@ const handler:RequestHandler=async(event)=>{
    if(method==='PATCH'&&!sub){
     requireScope(apiKey,'issues:write');
     const updated=await store.updateExternalIssue(apiKey,user,id,body);
-    return reply({issue:serializeIssue(updated,portal)});
+    return reply({issue:canRead?serializeIssue(updated,portal):{id}});
    }
    if(method==='POST'&&sub==='comments'){
     requireScope(apiKey,'issues:write');
     const comment=await store.addExternalComment(apiKey,user,id,body);
-    return reply({comment:serializeComment(comment)},201);
+    return reply({comment:canRead?serializeComment(comment):{id:String(comment._id),issueId:id}},201);
    }
   }
 
