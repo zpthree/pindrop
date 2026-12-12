@@ -1,0 +1,55 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { commentMentionIds, renderComment } from '../src/lib/comment-markdown.js';
+
+const sam = { _id: 'a'.repeat(24), username: 'sam_lee', email: 'sam@example.test' };
+const users = [sam];
+
+test('comment Markdown renders blocks, inline styles, tasks, tables and scoped footnotes', () => {
+ const html = renderComment([
+  '## Release', '', '> **Bold** and *italic* with ~~removed~~ text', '',
+  '- [x] Done', '- [ ] Pending', '  - Nested', '', '1. One', '2. Two', '',
+  '| Item | Status |', '| --- | --- |', '| Test | OK |', '',
+  '~~~js', 'a < b', '~~~', '', 'Line one', 'Line two[^note]', '', '[^note]: Detail'
+ ].join('\n'), [], 'issue-1');
+ for (const part of ['<h2>Release</h2>', '<blockquote>', '<strong>Bold</strong>', '<em>italic</em>',
+  '<s>removed</s>', 'checkbox" disabled checked', 'checkbox" disabled>', '<ul>', '<ol>', '<table>',
+  '<td>OK</td>', '<code class="language-js">a &lt; b', 'Line one<br>', 'href="#fn-issue-1-1"']) {
+  assert.ok(html.includes(part), part);
+ }
+});
+
+test('mentions work in formatted prose but never notify or create nested links in code, images or links', () => {
+ const ignored = ['`@sam_lee`', '[@sam_lee](https://example.test)', '![ @sam_lee](https://example.test/p.png)',
+  '', '~~~', '@sam_lee', '~~~'].join('\n');
+ assert.equal(commentMentionIds(ignored, users).size, 0);
+ assert.doesNotMatch(renderComment(ignored, users), /class="mention"/);
+ const body = '**@sam_lee**\n\n> @sam@example.test\n\n- [x] @sam_lee';
+ assert.deepEqual([...commentMentionIds(body, users)], [sam._id]);
+ assert.equal(renderComment(body, users).split('href="/users/' + sam._id + '"').length, 4);
+ assert.ok(renderComment(body, users, 'pdf', 'https://app.test/users/').includes('href="https://app.test/users/' + sam._id + '"'));
+});
+
+test('comment rendering escapes HTML and limits navigation while supporting Markdown images and autolinks', () => {
+ const html = renderComment('<script>alert(1)</script> @sam_lee\n\n[bad](javascript:alert(1)) ![bad](data:text/html,hi)\n\nhttps://example.test ![ok](https://example.test/image.png)', users);
+ assert.doesNotMatch(html, /<script|href="javascript:|src="data:/i);
+ assert.match(html, /&lt;script&gt;/);
+ assert.match(html, /href="https:\/\/example.test"/);
+ assert.match(html, /rel="noopener noreferrer nofollow ugc"/);
+ assert.match(html, /<img src="https:\/\/example.test\/image.png" alt="ok".*referrerpolicy="no-referrer"/);
+});
+
+test('API comments and notification excerpts link images without contacting their hosts', () => {
+ const html = renderComment('![Diagram](https://images.test/a.png)', [], 'comment', '/users/', true);
+ assert.doesNotMatch(html, /<img/);
+ assert.ok(html.includes('href="https://images.test/a.png"'));
+ assert.ok(html.includes('>Diagram</a>'));
+});
+
+test('extension links and images resolve on the portal while local fragments stay local',()=>{
+ const html=renderComment('[Report](/inbox/123) ![Diagram](files/graph.png) [Note](#note) [Link](https://elsewhere.test/path)', [], '1', 'https://portal.test/users/');
+ assert.ok(html.includes('href="https://portal.test/inbox/123"'));
+ assert.ok(html.includes('src="https://portal.test/files/graph.png"'));
+ assert.ok(html.includes('href="#note"'));
+ assert.ok(html.includes('href="https://elsewhere.test/path"'));
+});
