@@ -1,4 +1,8 @@
 <script lang="ts">
+ import StatusBadge from '$lib/app/StatusBadge.svelte';
+ import { assigneeIds, formatDate, projectName, statusLabels } from '$lib/app/feedback';
+ import { createFormAction } from '$lib/app/action';
+ import FormMessages from '$lib/app/FormMessages.svelte';
  import { issueLocationUrl } from '$lib/issue-location';
  import PageLink from '$lib/PageLink.svelte';
  import MentionText from '$lib/MentionText.svelte';
@@ -14,38 +18,10 @@
  type Item = Record<string, any>;
 
  let comment = '',
-  error = '',
-  busy = false,
-  reportId = '',
-  pdfError = '',
-  openingPdf = false;
+  reportId = '';
 
- const statusLabels: Record<string, string> = {
-  open: 'Open',
-  in_progress: 'In progress',
-  resolved: 'Resolved'
- };
-
- async function openPdf() {
-  pdfError = '';
-  openingPdf = true;
-  try {
-   if (!globalThis.chrome?.runtime?.sendMessage)
-    throw new Error('Install or reload the Field Notes extension in Chrome, then refresh this page.');
-   const result = await chrome.runtime.sendMessage(data.extensionId, {
-    type: 'open-pdf-feedback',
-    id: selected._id
-   });
-   if (result?.error) throw new Error(result.error);
-  } catch (cause) {
-   const message = (cause as Error).message;
-   pdfError = /Receiving end|Could not establish connection/.test(message)
-    ? 'Install or reload the Field Notes extension, sign in to this portal, then refresh this page.'
-    : message;
-  } finally {
-   openingPdf = false;
-  }
- }
+ const action = createFormAction();
+ const chatCopy = createFormAction();
 
  function threadSearch(search:string,offset=0) {
   const params=new URLSearchParams(search);
@@ -53,6 +29,7 @@
   return params.toString();
  }
  $: selected = data.detail.report;
+ $: chatPrompt = `Use the pindrop MCP tools to review ${$page.url.origin}${inboxUrl(selected._id)} and the team's comments. Check the screenshot if available. What is the likely cause, and how would you fix and test it? Keep your answer in this chat.`;
  $: offset = data.detail.commentOffset;
  $: limit = data.detail.commentLimit;
  $: comments = data.detail.comments;
@@ -60,16 +37,12 @@
  $: if (selected._id !== reportId) {
   reportId = selected._id;
   comment = '';
-  error = '';
-  pdfError = '';
+  action.clear();
+  chatCopy.clear();
  }
  $: users = data.users;
  $: projects = data.projects;
- $: selectedAssigneeIds = Array.isArray(selected.assigneeIds)
-  ? selected.assigneeIds
-  : selected.assigneeId
-   ? [selected.assigneeId]
-   : [];
+ $: selectedAssigneeIds = assigneeIds(selected);
 
  const userById = (id: string) => users.find((u: Item) => u._id === id) || null;
  const person = (id: string) => {
@@ -78,22 +51,6 @@
    ? (found.name || 'Guest') + ' · Visitor'
    : found?.name || found?.username || found?.email || 'Unassigned';
  };
- const projectName = (id: string) => projects.find((p: Item) => p._id === id)?.name || 'Project';
- const statusLabel = (value: string) => statusLabels[value] || value.replace('_', ' ');
- const date = (value: string) =>
-  new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
-
- async function act(fn: () => Promise<void>) {
-  error = '';
-  busy = true;
-  try {
-   await fn();
-  } catch (e) {
-   error = (e as Error).message;
-  } finally {
-   busy = false;
-  }
- }
 
  async function update(values: Item) {
   await api('reports/' + selected._id, 'PATCH', values);
@@ -118,7 +75,7 @@
 </script>
 
 <svelte:head>
- <title>{selected.title} · {data.branding?.appName || 'Field Notes'}</title>
+ <title>{selected.title} · {data.branding?.appName || 'pindrop'}</title>
 </svelte:head>
 
 {#key selected._id}
@@ -142,10 +99,10 @@
    </a>
   </nav>
 
-  <header class="detail-header">
+  <header class="detail-header dashed-divider">
    <div class="detail-eyebrow-row">
-    <span class="eyebrow">{projectName(selected.projectId)} / {selected.environment}</span>
-    <span class="badge {selected.status}">{statusLabel(selected.status)}</span>
+    <span class="eyebrow">{projectName(projects, selected.projectId)} / {selected.environment}</span>
+    <StatusBadge status={selected.status} />
    </div>
    <h1>{selected.title}</h1>
    <p class="muted reporter-line">
@@ -158,13 +115,13 @@
     {#if selected.apiSubmitted} · Via API{/if}
     {#if selected.source} · {selected.source}{/if}
     {#if selected.externalId} · <code>{selected.externalId}</code>{/if}
-    · <time datetime={selected.createdAt}>{date(selected.createdAt)}</time>
+    · <time datetime={selected.createdAt}>{formatDate(selected.createdAt)}</time>
    </p>
   </header>
 
   <div class="detail-grid">
    <div class="detail-main">
-    <section class="detail-card" aria-label="Feedback summary">
+    <section class="panel detail-card" aria-label="Feedback summary">
      <div class="location-block">
       {#if selected.pin && !selected.page.startsWith('file:')}
        <a
@@ -174,18 +131,6 @@
        >Open issue on page</a>
       {:else}
        <PageLink url={selected.page} />
-      {/if}
-      {#if selected.page.startsWith('file:') && /\.pdf(?:[?#]|$)/i.test(selected.page)}
-       <p>
-        <button class="secondary" disabled={openingPdf} onclick={openPdf}>
-         {openingPdf ? 'Opening PDF…' : 'Open in PDF reviewer'}
-        </button>
-       </p>
-       {#if pdfError}
-        <p class="error" role="alert">
-         {pdfError} <a href="/settings/devices">Extension setup</a>
-        </p>
-       {/if}
       {/if}
      </div>
 
@@ -200,7 +145,7 @@
      {/if}
     </section>
 
-    <section id="conversation" class="detail-card" aria-label="Conversation">
+    <section id="conversation" class="panel detail-card" aria-label="Conversation">
      <h2 class="section-heading">Conversation <span class="muted">{comments.length}</span></h2>
      {#if data.detail.hasOlderComments}
       <a href={inboxUrl(selected._id,threadSearch($page.url.search,offset+limit))+'#conversation'}>Older comments</a>
@@ -214,7 +159,7 @@
           <span>{person(c.authorId)}</span>
          </a>
         </b>
-        <small>{#if c.apiSubmitted}Via API · {/if}{#if c.unverifiedAuthor}Email unverified · {/if}{date(c.createdAt)}</small>
+        <small>{#if c.apiSubmitted}Via API · {/if}{#if c.unverifiedAuthor}Email unverified · {/if}{formatDate(c.createdAt)}</small>
        </div>
        <p><MentionText body={c.body} mentions={c.mentions || []} /></p>
       </article>
@@ -228,7 +173,7 @@
      <form
       onsubmit={(e) => {
        e.preventDefault();
-       act(async () => {
+       action.run(async () => {
         await api('reports/' + selected._id + '/comments', 'POST', { body: comment });
         comment = '';
         if(offset>0)await goto(inboxUrl(selected._id,threadSearch($page.url.search))+'#conversation');
@@ -260,9 +205,9 @@
        {/if}
        <small>Type @ to tag a project participant.</small>
       </label>
-      <button disabled={busy}>Post comment</button>
+      <button disabled={$action.busy}>Post comment</button>
      </form>
-     {#if error}<p class="error">{error}</p>{/if}
+     <FormMessages error={$action.error} />
     </section>
    </div>
 
@@ -273,20 +218,24 @@
       <select
        use:searchSelect={selected.status}
        value={selected.status}
-       onchange={(e) => act(() => update({ status: e.currentTarget.value }))}
+       onchange={(e) => action.run(() => update({ status: e.currentTarget.value }))}
       >
-       <option value="open">Open</option>
-       <option value="in_progress">In progress</option>
-       <option value="resolved">Resolved</option>
+       {#each Object.entries(statusLabels) as [value, label]}<option {value}>{label}</option>{/each}
       </select>
      </label>
 
      <AssigneePicker
-      {users}
+      users={users.filter((u:Record<string,any>)=>!u.reviewer)}
       selectedIds={selectedAssigneeIds}
-      disabled={busy}
-      onChange={(assigneeIds) => act(() => update({ assigneeIds }))}
+      disabled={$action.busy}
+      onChange={(assigneeIds) => action.run(() => update({ assigneeIds }))}
      />
+    </div>
+
+    <div class="sidebar-extra">
+     <button type="button" class="secondary" onclick={() => chatCopy.copy(chatPrompt, 'Prompt copied. Paste it into your connected chat.')}>Copy AI review prompt</button>
+     <p class="muted">Copies a question and the issue link for a chat <a href="/settings/mcp-access">connected via MCP</a>.</p>
+     <FormMessages error={$chatCopy.error} notice={$chatCopy.notice} />
     </div>
 
     {#if selected.externalUrl || selected.pdfPin || selected.pin || (selected.metadata && Object.keys(selected.metadata).length)}
@@ -353,6 +302,8 @@
  }
 
  .detail-header {
+  position: relative;
+  padding-bottom: 24px;
   margin-bottom: 24px;
  }
 
@@ -370,8 +321,7 @@
 
  .detail-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 300px;
-  gap: 24px;
+  grid-template-columns: minmax(0, 1fr) 324px;
   align-items: start;
  }
 
@@ -383,9 +333,6 @@
  }
 
  .detail-card {
-  background: var(--fn-surface);
-  border: 1px solid var(--fn-border);
-  border-radius: 12px;
   padding: 28px;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -394,7 +341,7 @@
  .detail-sidebar {
   position: sticky;
   top: 84px;
-  padding: 22px 24px;
+  padding: 0 24px;
  }
 
  .sidebar-fields label:first-child {
@@ -501,7 +448,7 @@
  @media (max-width: 900px) {
   .detail-grid {
    grid-template-columns: minmax(0, 1fr);
-   gap: 18px;
+   row-gap: 18px;
   }
 
   .detail-sidebar {
@@ -516,6 +463,10 @@
 
   .detail-card {
    padding: 20px;
+  }
+
+  .detail-sidebar {
+   padding-block: 0;
   }
  }
 </style>
