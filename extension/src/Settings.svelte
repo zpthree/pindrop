@@ -6,6 +6,7 @@
  import type {ThemeChoice} from '../../src/lib/theme';
  import FormMessages from '../../src/lib/app/FormMessages.svelte';
  import {onMount} from 'svelte';
+ const privacyUrl=new URL('/chrome-extension-privacy',import.meta.env.VITE_PORTAL_ORIGIN).href;
  let ready=false,busy=false,paired=false,activeByDefault=false,hideBubble=false,permissionGranted=false,error='',notice='',projectName='',shortcut='Not assigned';
  let signingOut=false;
  async function signOut(){
@@ -100,10 +101,12 @@
   <p>Choose your preferred key combination in Chrome’s extension shortcut settings. For screenshot capture after an automatic start, use this shortcut or click the extension toolbar icon once.</p>
   <button class="secondary" onclick={()=>chrome.tabs.create({url:'chrome://extensions/shortcuts'})}>Change shortcut</button>
  </section>
+ <footer><a href={privacyUrl} target="_blank" rel="noopener noreferrer">Chrome Extension Privacy Policy</a></footer>
 </main>
 
 <style>
  main {max-width:664px;margin:0 auto;padding:36px 32px 72px}
+ footer {margin-top:32px;font-size:14px}
  .settings-section + .settings-section {margin-top:32px;padding-top:28px;border-top:1px solid var(--fn-border)}
  .settings-section p {margin:4px 0 16px}
  .sign-out {margin:20px 0 6px}
