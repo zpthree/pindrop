@@ -10,39 +10,33 @@
  flex-wrap: wrap;
 }
 
-.settings-main .settings-section h1 {
+.settings-main .settings-section :is(h1, h2, h3) {
  margin: 0 0 6px;
- font-size: 22px;
- font-weight: 600;
- letter-spacing: -0.4px;
  color: var(--fn-ink);
+}
+
+.settings-main .settings-section h1 {
+ font-size: 22px;
+ letter-spacing: -0.4px;
 }
 
 .settings-main .settings-section h2 {
- margin: 0 0 6px;
  font-size: 16px;
- font-weight: 600;
  letter-spacing: -0.2px;
- color: var(--fn-ink);
 }
 
 .settings-main .settings-section h3 {
- margin: 0 0 6px;
  font-size: 15px;
- font-weight: 600;
- color: var(--fn-ink);
 }
 
-.settings-main .section-lead {
- margin: 0 0 24px;
- font-size: 14px;
- color: var(--fn-muted);
-}
-
-.settings-main .sub-lead {
+.settings-main :is(.section-lead, .sub-lead) {
  margin: 0 0 18px;
  font-size: 14px;
  color: var(--fn-muted);
+}
+
+.settings-main .section-lead {
+ margin-bottom: 24px;
 }
 
 .settings-main .settings-form-wide {
@@ -53,7 +47,7 @@
  max-width: 520px;
 }
 
-.settings-main .settings-form label {
+.settings-main :is(.settings-form, .result-box) label {
  margin: 0 0 18px;
  gap: 6px;
  font-size: 13px;
@@ -68,14 +62,6 @@
 .settings-main .field-hint {
  margin: -10px 0 20px;
  line-height: 1.5;
-}
-
-.settings-main .form-actions {
- display: flex;
- align-items: center;
- gap: 12px;
- flex-wrap: wrap;
- margin-top: 20px;
 }
 
 .settings-main .inline-status {
@@ -131,11 +117,7 @@
 }
 
 .settings-main .result-box label {
- margin: 0 0 14px;
- gap: 6px;
- font-size: 13px;
- font-weight: 500;
- color: var(--fn-body);
+ margin-bottom: 14px;
 }
 
 .settings-main .result-actions {
