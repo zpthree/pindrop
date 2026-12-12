@@ -81,7 +81,6 @@ export function serializeProject(project:Record<string,any>){
  return {
   id:String(project._id),
   name:project.name as string,
-  origins:project.origins as string[],
   createdAt:project.createdAt
  };
 }
@@ -184,11 +183,10 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
     },
     Project:{
      type:'object',
-     required:['id','name','origins','createdAt'],
+     required:['id','name','createdAt'],
      properties:{
       id:{type:'string'},
       name:{type:'string'},
-      origins:{type:'array',items:{type:'string'}},
       createdAt:{type:'string',format:'date-time'}
      }
     },
@@ -199,7 +197,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       projectId:{type:'string',description:'24-character project ID. Optional when the API key is scoped to a single project.'},
       title:{type:'string',minLength:1,maxLength:200,description:'Short issue summary.'},
       description:{type:'string',maxLength:10000,description:'Detailed feedback description.'},
-      page:{type:'string',maxLength:2048,description:'Page or file URL (alias: url). Defaults to the project’s first configured location.'},
+      page:{type:'string',maxLength:2048,description:'Page or file URL (alias: url). Defaults to the issue URL.'},
       url:{type:'string',maxLength:2048,description:'Alias for page.'},
       environment:{type:'string',maxLength:80,default:'api',description:'Environment label (e.g. production, staging, ios, api).'},
       status:{type:'string',enum:['open','in_progress','resolved'],default:'open'},

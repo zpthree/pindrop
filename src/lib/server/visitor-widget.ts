@@ -3,7 +3,7 @@ import {findPinAnchor,pinForPosition,selectorForPin,type PagePin} from '../pin-a
 import {feedbackPng} from '../feedback-image';
 import {readIssueLocation} from '../issue-location';
 
-type WidgetConfig={projectId:string;portal:string;origins:string[];accentColor?:string;accentContrast?:string;borderColor?:string};
+type WidgetConfig={projectId:string;portal:string;accentColor?:string;accentContrast?:string;borderColor?:string};
 type CaptureDevices=MediaDevices&{setCaptureHandleConfig(config:{handle?:string;permittedOrigins?:string[]}):void};
 type CaptureTrack=MediaStreamTrack&{getCaptureHandle():{handle:string}|null};
 
@@ -46,7 +46,7 @@ async function captureViewport(anchor:Element,pin:PagePin,host:HTMLElement,isCur
 }
 
 function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorForPin,makePin:typeof pinForPosition,findAnchor:typeof findPinAnchor,capture:typeof captureViewport,encode:typeof feedbackPng,readLocation:typeof readIssueLocation,select:typeof selectArea,position:typeof positionMarker,project:typeof viewportPin,scroll:typeof scrollToPin,measure:typeof pinBounds){
- if(!config.origins.includes(location.origin)||document.getElementById('fieldnotes-visitor-'+config.projectId))return;
+ if(document.getElementById('fieldnotes-visitor-'+config.projectId))return;
  const host=document.createElement('div');host.id='fieldnotes-visitor-'+config.projectId;
  const shadow=host.attachShadow({mode:'open'});
  const accent=config.accentColor||'#fa383f';

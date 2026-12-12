@@ -12,8 +12,8 @@ test('real Mongo: scoped revocable devices, reports, combined filters, screensho
  const admin=(await store.consumeLogin(await store.issueLogin('admin@example.test'),'admin@example.test'))!.user;
  await addTeammate(store,'member@example.test');
  const member=(await store.consumeLogin(await store.issueLogin('member@example.test'),'admin@example.test'))!.user;
- await assert.rejects(()=>store.createProject(member,{name:'No',origins:['https://example.test']}));
- const project=await store.createProject(admin,{name:'Website',origins:['https://example.test','http://localhost:3000','file:///D:/Shared/']});
+ await assert.rejects(()=>store.createProject(member,{name:'No'}));
+ const project=await store.createProject(admin,{name:'Website'});
  const invite=await store.createInvitation(admin,{projectId:String(project._id),rules:[admin.email]});
  const challenge=(await store.requestExtensionCode(invite.token,admin.email))!;
  const device=await store.exchangeExtensionCode(admin.email,challenge.code); assert.ok(device); assert.equal(await store.exchangeExtensionCode(admin.email,challenge.code),null);
@@ -23,7 +23,10 @@ test('real Mongo: scoped revocable devices, reports, combined filters, screensho
  const inspiration=await store.createReport(member,{projectId:String(project._id),title:'Feature I like',page:'https://inspiration.test/feature#heading',environment:'prod'});
  assert.equal(inspiration.page,'https://inspiration.test/feature');
  await assert.rejects(()=>store.createReport(member,{projectId:String(project._id),title:'Bad',page:'javascript:alert(1)',environment:'prod'}));
- await assert.rejects(()=>store.createReport(member,{projectId:String(project._id),title:'Private file',page:'file:///E:/Private/file.pdf',environment:'prod'}));
+ const proofs=await store.createProject(admin,{name:'Proofs'});
+ const fileInput={projectId:String(proofs._id),title:'PDF proof',page:'file:///E:/Private/Proof%201.pdf#page=2',environment:'prod',screenshot,pdfPin:{pageNumber:2,x:.2,y:.3,documentId:'a'.repeat(64)}};
+ const fileReport=await store.createReport(member,fileInput);
+ assert.equal((await store.detail(String(fileReport._id))).report.page,'file:///E:/Private/Proof%201.pdf');
  await store.addComment(member,String(report._id),'Reproduced');
  await store.updateReport(admin,String(report._id),{status:'in_progress',assigneeIds:[String(admin._id),String(member._id),String(admin._id)]});
  await client.close(); client=await new MongoClient(mongo.getUri()).connect();store=new Store(client.db('feedback'));

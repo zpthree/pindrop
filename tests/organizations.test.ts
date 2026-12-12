@@ -84,12 +84,17 @@ test('upgrading overlapping rosters stops without dropping either membership and
    { _id: store.organizationId, name: 'Original workspace', members: [{ email: admin, role: 'admin' }] },
    { _id: other, name: 'Church', members: [{ email: 'pastor@shared.test', role: 'admin' }, { email: admin, role: 'member' }] }
   ]);
+  const projects=store.db.collection('projects');
+  const origins=['https://legacy.test'];
+  const {insertedId}=await projects.insertOne({organizationId:store.organizationId,origins});
   await assert.rejects(store.init(), /duplicate organization memberships/);
+  assert.deepEqual((await projects.findOne({_id:insertedId}))?.origins,origins);
   assert.equal(await teams.countDocuments({ 'members.email': admin }), 2);
   await teams.updateOne({ _id: other }, { $pull: { members: { email: admin } } });
   await store.init();
   assert.equal((await store.organizations.list(admin))[0].name, 'My organization');
   assert.deepEqual(await store.forOrganization(other).memberEmails(), ['pastor@shared.test']);
+  assert.equal((await projects.findOne({_id:insertedId}))?.origins,undefined);
  } finally { await client.close(); await mongo.stop(); }
 });
 
@@ -197,7 +202,7 @@ test('church team only sees its website, including direct URLs, API keys and fil
   }
   const owner = await login(admin);
   const office = (await api(owner, 'me')).organization.id;
-  const officeSite = await api(owner, 'projects', 'POST', { name: 'Office secrets', origins: ['https://office.test'] });
+  const officeSite = await api(owner, 'projects', 'POST', { name: 'Office secrets' });
   const issue = await api(owner, 'reports', 'POST', { projectId: officeSite._id, title: 'Confidential issue', page: 'https://office.test/', environment: 'test', screenshot: 'data:image/png;base64,' + png });
   await api(owner, 'reports/' + issue._id + '/comments', 'POST', { body: 'Private comment' });
   await api(owner, 'branding', 'PATCH', { appName: 'Private Office Brand' });
@@ -226,7 +231,7 @@ test('church team only sees its website, including direct URLs, API keys and fil
   await denied(pastor, '/api/projects');
   await denied(pastor, '/api/organizations/'+office+'/select','POST',{});
   const { id: church } = await api(pastor, 'organizations', 'POST', { name: 'Grace Church' });
-  const churchSite = await api(pastor, 'projects', 'POST', { name: 'Church website', origins: ['https://church.test'], organizationId: office });
+  const churchSite = await api(pastor, 'projects', 'POST', { name: 'Church website', organizationId: office });
   const note = await api(pastor, 'reports', 'POST', { projectId: churchSite._id, page: 'https://church.test/', title: 'Sunday service time', environment: 'test', organizationId: office });
   const members = 'organizations/'+church+'/members';
   await api(pastor, members, 'POST', { email: 'invited@shared.test', role: 'member' });

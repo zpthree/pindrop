@@ -51,7 +51,7 @@ test('profile pictures upload, replace, serve securely, propagate to user endpoi
  await addTeammate(store,'member@example.test');
  const member = (await store.consumeLogin(await store.issueLogin('member@example.test'), 'admin@example.test'))!;
  await store.updateProfile(member.user, { firstName: 'Sam', lastName: 'Lee', username: 'sam_lee' });
- const project = await store.createProject(admin.user, { name: 'Avatar Demo', origins: ['https://demo.example.test'] });
+ const project = await store.createProject(admin.user, { name: 'Avatar Demo' });
  const report = await store.createReport(member.user, {
   projectId: String(project._id),
   page: 'https://demo.example.test/',

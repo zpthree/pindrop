@@ -9,7 +9,7 @@ test('invitations: approved identities, single use, expiry, revocation, member r
  try{
   const store=new Store(client.db('invites'));await store.init();
   const admin=(await store.consumeLogin(await store.issueLogin('admin@internal.test'),'admin@internal.test'))!.user;
-  const project=await store.createProject(admin,{name:'Website',origins:['https://example.test']});
+  const project=await store.createProject(admin,{name:'Website'});
   const invite=await store.createInvitation(admin,{projectId:String(project._id),rules:['guest@external.test','team.test']});
   assert.ok(Math.abs(invite.expiresAt.getTime()-Date.now()-86400000)<5000);
   const stored=await store.db.collection('invitations').findOne({hash:hash(invite.token)});assert.ok(stored);assert.ok(!JSON.stringify(stored).includes(invite.token));

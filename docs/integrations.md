@@ -10,7 +10,7 @@ Admins can create a key in **Account settings → API access**. Choose a project
 
 ### Send your first issue
 
-Create a project-scoped key with write access. Set `PINDROP_URL` to the origin of your instance, without a trailing slash, and supply `PINDROP_KEY` through your secret manager. The first request checks the key. The second creates a report using the project's first website or, for file-only projects, its first file location.
+Create a project-scoped key with write access. Set `PINDROP_URL` to the origin of your instance, without a trailing slash, and supply `PINDROP_KEY` through your secret manager. The first request checks the key. The second creates a report with its own issue URL as the page when you omit `page`.
 
 ```sh
 curl --fail-with-body "$PINDROP_URL/api/v1/me" \

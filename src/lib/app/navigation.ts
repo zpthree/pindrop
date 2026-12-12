@@ -44,7 +44,7 @@ const sections: Record<string, PageHeader> = {
   subtitle: 'Track, filter, and respond to feedback across your projects.'
  },
  notifications: { title: 'Notifications', subtitle: 'Mentions and feedback assigned to you.' },
- projects: { title: 'Projects', subtitle: 'Keep each product and its allowed origins together.' },
+ projects: { title: 'Projects', subtitle: 'Manage project members and visitor feedback.' },
  users: { title: 'User profile', subtitle: 'Projects and feedback this person participates in.' }
 };
 

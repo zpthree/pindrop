@@ -22,7 +22,6 @@
 .dashboard .data-table tbody th {min-width:160px;max-width:260px;overflow-wrap:anywhere;font-weight:600}
 .dashboard .data-table tbody tr:last-child > :is(th, td) {border-bottom:0}
 
-.dashboard .project-origins code{display:block;min-width:180px;max-width:320px;margin-bottom:4px;color:var(--fn-body)}
 .dashboard .projects-empty{text-align:center;color:var(--fn-muted);padding:36px!important}
 .dashboard .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .dashboard .visitor-toggle{display:flex;align-items:flex-start;gap:10px}

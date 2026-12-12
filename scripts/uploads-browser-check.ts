@@ -1,13 +1,15 @@
+import {once} from 'node:events';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 import {MongoMemoryServer} from 'mongodb-memory-server';
 import {MongoClient} from 'mongodb';
 import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
+import {registerClient} from '../src/lib/server/mcp-oauth.js';
 import {Store} from '../src/lib/server/store.js';
 const {chromium}=await import(process.env.PLAYWRIGHT_PATH?pathToFileURL(process.env.PLAYWRIGHT_PATH).href:'playwright');
 process.env.AUTH_CODE_SECRET='synthetic-inbox-check-secret-at-least-32-bytes';
-const origin='http://localhost:5177';
+const origin='http://localhost:5192';
 let mongo,client,app,browser;
 const mail=createServer(async(req,res)=>{for await(const chunk of req){}res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ID:'fixture'}));});
 await new Promise<void>(resolve=>mail.listen(0,'127.0.0.1',resolve));
@@ -16,16 +18,36 @@ try {
  client=await new MongoClient(mongo.getUri()).connect();
  const store=new Store(client.db('inbox_check'));await store.init();
  const auth=(await store.consumeLogin(await store.issueLogin('admin@example.test'),'admin@example.test'))!;
- const project=await store.createProject(auth.user,{name:'Alpha',origins:['https://example.test']});
- const other=await store.createProject(auth.user,{name:'Beta',origins:['https://example.test']});
+ const project=await store.createProject(auth.user,{name:'Alpha'});
+ const other=await store.createProject(auth.user,{name:'Beta'});
  for(const [p,title,status] of [[project,'Open Alpha','open'],[project,'Resolved Alpha','resolved'],[other,'Open Beta','open']] as const){const r=await store.createReport(auth.user,{projectId:String(p._id),title,page:'https://example.test',environment:'staging'});await store.updateReport(auth.user,String(r._id),{status,assigneeId:String(auth.user._id)});}
- app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5177','--strictPort'],{env:{...process.env,NODE_ENV:'development',APP_ENV:'development',MAILPIT_API_URL:'http://127.0.0.1:'+(mail.address() as any).port,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'inbox_check',APP_ORIGIN:origin,ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
- for(let i=0;i<100;i++){try{if((await fetch(origin+'/api/me')).status===401)break;}catch{}await new Promise(r=>setTimeout(r,100));}
- console.log('Browser start');browser=await chromium.launch({headless:true,args:['--no-sandbox']});const context=await browser.newContext();await context.addCookies([{name:'feedback_session',value:auth.token,url:origin}]);const page=await context.newPage();page.on('pageerror',e=>console.log('BROWSER ERROR',e.message));
+ app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5192','--strictPort'],{env:{...process.env,NODE_ENV:'development',APP_ENV:'development',MAILPIT_API_URL:'http://127.0.0.1:'+(mail.address() as any).port,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'inbox_check',APP_ORIGIN:origin,ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:['ignore','ignore','inherit']});
+ let ready=false;
+ for(let i=0;i<150&&!ready;i++){
+  assert.equal(app.exitCode,null,'app exited before readiness');
+  try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}
+  if(!ready)await new Promise(r=>setTimeout(r,100));
+ }
+ assert.ok(ready,'app readiness timeout');
+ console.log('Browser start');browser=await chromium.launch({headless:true,args:['--no-sandbox']});const context=await browser.newContext();await context.addCookies([{name:'feedback_session',value:auth.token,url:origin}]);const page=await context.newPage();page.on('pageerror',(e:Error)=>console.log('BROWSER ERROR',e.message));
  await page.goto(origin+'/inbox');await page.locator('.report-row').first().waitFor();
  await page.locator('button.fn-select').first().waitFor();console.log('Inbox ready');await page.getByRole('button',{name:'Request review',exact:true}).click();
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
- const pdf=Buffer.from('%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]/Contents 4 0 R>>endobj\n4 0 obj<</Length 0>>stream\n\nendstream\nendobj\ntrailer<</Root 1 0 R>>\n%%EOF');
+ // An 8×8 solid red JPEG 2000 image. A blank canvas would still pass a page-count check.
+ const jpx=Buffer.from('AAAADGpQICANCocKAAAAFGZ0eXBqcDIgAAAAAGpwMiAAAAAtanAyaAAAABZpaGRyAAAACAAAAAgAAwcHAAAAAAAPY29scgEAAAAAABAAAACfanAyY/9P/1EALwAAAAAACAAAAAgAAAAAAAAAAAAAAAgAAAAIAAAAAAAAAAAAAwcBAQcBAQcBAf9SAAwAAAABAQEEBAAB/1wAB0BASEhQ/2QAJQABQ3JlYXRlZCBieSBPcGVuSlBFRyB2ZXJzaW9uIDIuNS40/5AACgAAAAAAJAAB/5PPtCARUEmKZSAABYDfgCAUAFyvgICA/9k=','base64');
+ const paint='q 300 0 0 300 0 0 cm /Scan Do Q';
+ const pdf=Buffer.concat([
+  Buffer.from(`%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
+3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 300]/Resources<</XObject<</Scan 5 0 R>>>>/Contents 4 0 R>>endobj
+4 0 obj<</Length ${paint.length}>>stream
+${paint}
+endstream
+endobj
+5 0 obj<</Type/XObject/Subtype/Image/Width 8/Height 8/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/JPXDecode/Length ${jpx.length}>>stream
+`),jpx,Buffer.from('\nendstream\nendobj\ntrailer<</Root 1 0 R>>\n%%EOF')
+ ]);
  console.log('Upload dialog');
  const selectFiles=async(button:string,files:{name:string;mimeType:string;buffer:Buffer}[])=>{
   const picker=page.waitForEvent('filechooser');
@@ -47,7 +69,12 @@ try {
  const duration=page.getByRole('combobox',{name:'Review guide availability',exact:true});
  assert.equal(await duration.innerText(),'3 days');
  await duration.click();
- assert.deepEqual(await page.getByRole('option').evaluateAll(options=>options.map(option=>option.firstElementChild?.textContent)),['1 day','3 days','7 days','28 days']);
+ assert.deepEqual(await page.getByRole('option').evaluateAll((options:Element[])=>options.map(option=>option.firstElementChild?.textContent)),['1 day','3 days','7 days','28 days','Until revoked']);
+ await page.getByRole('option',{name:'Until revoked',exact:true}).click();
+ await page.locator('summary').click();
+ assert.match((await page.locator('iframe').getAttribute('srcdoc'))!,/available until revoked/);
+ await page.locator('summary').click();
+ await duration.click();
  await page.getByRole('option',{name:'28 days',exact:true}).click();
  const requestTime=Date.now();
  console.log('Files uploaded');await page.getByLabel('Reviewers’ emails').fill('reviewer@example.test');await page.getByRole('button',{name:'Send review email',exact:true}).click();await page.getByLabel('Review guide',{exact:true}).waitFor();
@@ -59,10 +86,42 @@ try {
  assert.deepEqual(await links.allTextContents(),['Homepage concept','Brochure.pdf']);
  const imageLink=await links.nth(0).getAttribute('href'),pdfLink=await links.nth(1).getAttribute('href');
  await reviewPage.goto(origin+imageLink);await reviewPage.getByRole('heading',{name:'Homepage concept'}).waitFor();await reviewPage.locator('img').waitFor();assert.ok(await reviewPage.locator('img').evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth>0));
- assert.equal(await reviewPage.getByLabel('Email',{exact:true}).inputValue(),'reviewer@example.test');await reviewPage.getByLabel('Summary',{exact:true}).fill('Image browser review');await reviewPage.getByLabel('Details',{exact:true}).fill('Please update the heading');await reviewPage.getByRole('button',{name:'Send feedback',exact:true}).click();await reviewPage.getByRole('status').waitFor();
- await reviewPage.goto(origin+pdfLink);await reviewPage.getByText('Page 1 of 1',{exact:true}).waitFor();await reviewPage.getByRole('status').waitFor({state:'hidden'});assert.ok(await reviewPage.locator('canvas').evaluate((canvas:HTMLCanvasElement)=>canvas.width>0));const source=new URL(await reviewPage.getByRole('link',{name:'Open original file'}).getAttribute('href'),origin).pathname+new URL(reviewPage.url()).search;const response=await reviewer.request.get(origin+source);assert.equal(response.status(),200);assert.equal(response.headers()['content-type'],'application/pdf');assert.deepEqual(await response.body(),pdf);
- await reviewPage.waitForTimeout(1000);await reviewPage.screenshot({path:'/tmp/uploaded-pdf-review.png'});
+ assert.equal(await reviewPage.getByLabel('Email',{exact:true}).inputValue(),'reviewer@example.test');await reviewPage.getByLabel('Summary',{exact:true}).fill('Image browser review');await reviewPage.getByLabel('Details',{exact:true}).fill('Please update the heading');await reviewPage.waitForLoadState('networkidle');
+ await reviewPage.locator('form').evaluate((form:HTMLFormElement)=>{form.requestSubmit();form.requestSubmit();});
+ await reviewPage.getByRole('status').waitFor();
+ assert.equal(await store.db.collection('reports').countDocuments({title:'Image browser review'}),1);
+ await reviewPage.goto(origin+pdfLink);await reviewPage.getByText('Page 1 of 1',{exact:true}).waitFor();await reviewPage.getByRole('status').waitFor({state:'hidden'});const [red,green,blue]=await reviewPage.locator('canvas').evaluate((canvas:HTMLCanvasElement)=>Array.from(canvas.getContext('2d')!.getImageData(canvas.width/2,canvas.height/2,1,1).data));
+ assert.ok(red>240&&green<15&&blue<15,'JPEG 2000 image rendered in the uploaded PDF');
+ const source=new URL(await reviewPage.getByRole('link',{name:'Open original file'}).getAttribute('href'),origin).pathname+new URL(reviewPage.url()).search;const response=await reviewer.request.get(origin+source);assert.equal(response.status(),200);assert.equal(response.headers()['content-type'],'application/pdf');assert.deepEqual(await response.body(),pdf);
+
  assert.equal(await reviewPage.getByLabel('Email',{exact:true}).inputValue(),'reviewer@example.test');await reviewPage.getByLabel('Summary',{exact:true}).fill('PDF browser review');await reviewPage.getByRole('button',{name:'Send feedback',exact:true}).click();await reviewPage.getByRole('status').waitFor();
  await page.goto(origin+'/inbox');await page.getByText('Image browser review',{exact:true}).waitFor();await page.getByText('PDF browser review',{exact:true}).waitFor();
+ await page.goto(origin+'/settings/reviews',{waitUntil:'networkidle'});
+ const guideRow=page.locator('.settings-list-row').filter({hasText:'Brochure.pdf'});
+ assert.match(await guideRow.innerText(),/Created .*Homepage concept \(Design.png\)/);
+ await guideRow.getByRole('button',{name:'Revoke guide'}).click();
+ const confirmation=page.getByRole('dialog',{name:'Revoke review guide?'});
+ assert.match(await confirmation.innerText(),/Created .*Homepage concept \(Design.png\).*Brochure.pdf/);
+ await page.keyboard.press('Escape');
+ console.log('PASS: guide row and confirmation identify shared files and creation date');
+ const privateFile=await context.newPage(),consent=await context.newPage();
+ await privateFile.goto(origin+new URL(pdfLink,origin).pathname,{waitUntil:'networkidle'});
+ await privateFile.locator('canvas').first().waitFor();
+ await privateFile.getByLabel('Summary').fill('Private draft');
+ const callback='https://client.example.test/callback';
+ const registration=await registerClient(store,{client_name:'Test consent',redirect_uris:[callback]});
+ const params=new URLSearchParams({client_id:registration.client_id,response_type:'code',redirect_uri:callback,code_challenge:'a'.repeat(43),code_challenge_method:'S256'});
+ await consent.goto(origin+'/oauth/authorize?'+params,{waitUntil:'networkidle'});
+ await consent.getByRole('button',{name:'Allow access'}).waitFor();
+ await page.getByRole('button',{name:/Profile menu for/}).click();
+ await page.getByRole('menuitem',{name:'Log out'}).click();
+ await consent.waitForURL(/\/login\?next=/);
+ await privateFile.getByText('Sign in to an organization.',{exact:false}).first().waitFor({timeout:6000});
+ assert.equal(await privateFile.locator('canvas,textarea,input[name=title]').count(),0);
+ assert.equal(await reviewPage.locator('canvas').count(),1);
+ console.log('PASS: logout clears private preview, form and OAuth consent');
  console.log('PASS: image and PDF uploads, review guide, anonymous image preview, PDF bytes, feedback forms and inbox delivery');
-}finally{await browser?.close();app?.kill('SIGTERM');await client?.close();await mongo?.stop();mail.close();}
+}finally{await browser?.close();if(app&&app.exitCode===null&&app.signalCode===null){
+  const done=once(app,'exit');app.kill('SIGTERM');await done;
+ }
+ await client?.close();await mongo?.stop();mail.close();}

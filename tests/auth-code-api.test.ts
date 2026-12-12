@@ -71,7 +71,7 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
    assert.equal(request.status,401);
    assert.equal(request.headers.get('access-control-allow-origin'),bundledExtensionOrigin);
   }
-  const project=await fetch(origin+'/api/projects',{method:'POST',headers:{Origin:portalOrigin,Cookie:sessionCookie,'Content-Type':'application/json'},body:JSON.stringify({name:'Preview',origins:['https://sample.test']})});
+  const project=await fetch(origin+'/api/projects',{method:'POST',headers:{Origin:portalOrigin,Cookie:sessionCookie,'Content-Type':'application/json'},body:JSON.stringify({name:'Preview'})});
   assert.equal(project.status,201);
   const callback='/auth/extension-callback?state='+'a'.repeat(64);
   const login=await fetch(origin+callback,{redirect:'manual'});

@@ -16,7 +16,7 @@ test('review emails validate pages, capture separate deliveries and provide revo
  const client=await new MongoClient(mongo.getUri()).connect(),store=new Store(client.db('reviews'));await store.init();
  process.env.AUTH_CODE_SECRET=pepper;
  const admin=(await store.consumeLogin(await store.issueLogin('admin@example.test'),'admin@example.test'))!;
- const project=await store.createProject(admin.user,{name:'Review website',origins:['https://website.test','file:///D:/Shared/']});
+ const project=await store.createProject(admin.user,{name:'Review website'});
  const id=String(project._id);await store.setVisitorFeedback(admin.user,id,true);
  // Local HTTP capture fixture: no external email is delivered.
  const {createServer}=await import('node:http');const mail:any[]=[];
@@ -66,7 +66,7 @@ test('review emails validate pages, capture separate deliveries and provide revo
    assert.ok(formHtml.match(/<input[^>]*type="email"[^>]*>/)?.[0].includes('value="'+email+'"'));
   }
   const reviewer=(await store.consumeLogin(await store.issueLogin(payload.recipients[0]),''))!.user;
-  const other=await store.createProject(admin.user,{name:'Home',origins:['https://home.test']});
+  const other=await store.createProject(admin.user,{name:'Home'});
   const assertSubmissionOnly=async(guideToken:string)=>{
    assert.equal(await store.requestExtensionCode(guideToken,reviewer.email),null);
    assert.equal((await store.extensionProjects(reviewer,String(other._id))).some(p=>String(p._id)===id),false);
@@ -175,7 +175,7 @@ test('review emails validate pages, capture separate deliveries and provide revo
   const report=await store.db.collection('reports').findOne({title:'Uploaded image feedback'});assert.ok(report);assert.equal(report.projectId,id);assert.equal(report.page,uploaded.page);assert.ok(!report.page.includes(uploadToken));
   assert.equal(report.reporterId,visitorReport.reporterId);
   assert.equal((await store.userProfile(report.reporterId)).total,2);
-  const unrelated=await store.createProject(admin.user,{name:'Other project',origins:['https://other.test']});
+  const unrelated=await store.createProject(admin.user,{name:'Other project'});
   assert.equal((await post({...payload,projectId:String(unrelated._id),pages:[uploaded.page]})).status,400);
   const uploadInvite=await store.invitation(uploadToken);await store.revokeInvitation(admin.user,String(uploadInvite!._id));
   assert.equal((await fetch(content+'?review='+uploadToken)).status,410);
