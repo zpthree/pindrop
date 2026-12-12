@@ -1,4 +1,4 @@
-import {mentionParts} from '../mentions.js';
+import {commentMentionIds} from '../comment-markdown.js';
 import {defaultReviewHours,reviewGuideDays} from '../review-duration.js';
 import {DEFAULT_BRANDING,normalizeHexColor,type PublicBranding} from '../branding.js';
 import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
@@ -44,6 +44,10 @@ export function reviewUploadId(page:string){
  if(url.origin!==new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin)return null;
  return /^\/files\/([a-f0-9]{24})$/.exec(url.pathname)?.[1]??null;
 }
+function commentText(value:unknown){
+ if(typeof value!=='string'||!value.trim()||value.length>5000)throw new Problem(400,'Invalid comment');
+ return value; // Leading whitespace can turn Markdown prose into code.
+}
 export class Store {
  readonly organizations:Organizations;
  constructor(public readonly db:Db,readonly organizationId:string=ORIGINAL_ORG) {
@@ -68,12 +72,15 @@ export class Store {
    this.db.collection('projects').createIndex({organizationId:1}),
    this.db.collection('reports').createIndex({organizationId:1,createdAt:-1,_id:-1}),
    this.db.collection('contacts').createIndex({organizationId:1,email:1},{unique:true}),
+   this.db.collection('reportActivity').createIndex({organizationId:1,reportId:1,createdAt:-1,_id:-1}),
    this.db.collection('comments').createIndex({organizationId:1,authorId:1,reportId:1}),
    this.db.collection('comments').createIndex({organizationId:1,'mentions._id':1,reportId:1}),
    ...['reporterId','assigneeId','assigneeIds'].map(field=>this.db.collection('reports').createIndex({organizationId:1,[field]:1})),
    this.db.collection('comments').createIndex({reportId:1,createdAt:-1,_id:-1}),
+   this.db.collection('comments').createIndex({organizationId:1,reportId:1,parentId:1,createdAt:-1,_id:-1}),
    this.db.collection('notifications').createIndex({recipientId:1,createdAt:-1,_id:-1}),
    this.db.collection('notifications').createIndex({recipientId:1,readAt:1}),
+   this.db.collection('notifications').createIndex({organizationId:1,reportId:1,commentId:1}),
    this.db.collection('users').createIndex({email:1},{unique:true}),
    this.db.collection('users').createIndex({username:1},{unique:true,partialFilterExpression:{username:{$type:'string'}}}),
    ...['links','sessions','devices','pairings','invitations','apiKeys'].map(c=>this.db.collection(c).createIndex({hash:1},{unique:true})),
@@ -693,11 +700,18 @@ export class Store {
    }
    throw error;
   }
-  const notifyRecipients=assigneeIds.filter(id=>id!==report.reporterId);
+  if(assigneeIds.length){
+   await this.db.collection('reportActivity').insertOne({
+    ...this.scope,reportId:String(report._id),authorId:String(creator._id),createdAt:report.createdAt,
+    kind:'assignment',added:assigneeIds,removed:[],apiSubmitted:true
+   });
+  }
+  const actorId=String(creator._id);
+  const notifyRecipients=assigneeIds.filter(id=>id!==actorId);
   if(notifyRecipients.length){
    await this.createNotifications(notifyRecipients.map(recipientId=>({
     recipientId,
-    actorId:report.reporterId,
+    actorId,
     kind:'assignment' as const,
     reportId:String(report._id),
     projectId:report.projectId,
@@ -741,11 +755,11 @@ export class Store {
   if(input.pdfPin!==undefined)payload.pdfPin=input.pdfPin;
   if(input.screenshotPin!==undefined)payload.screenshotPin=input.screenshotPin;
   if(!Object.keys(payload).length)throw new Problem(400,'Provide status or assignees to update');
-  return this.updateReport(creator,id,payload);
+  return this.updateReport(creator,id,payload,true);
  }
  async addExternalComment(apiKey:ApiKey,creator:User,id:string,input:any){
   await this.externalIssue(apiKey,id);
-  const body=textInput(input.body,'comment',5000);
+  const body=commentText(input.body);
   let author:User=creator;
   if(input.author!==undefined&&input.author!==null){
    if(typeof input.author!=='object'||Array.isArray(input.author))throw new Problem(400,'author must be an object with email and optional name');
@@ -786,15 +800,64 @@ export class Store {
  async detail(id:string) {
   return {report:await this.report(id),...await this.reportComments(id)};
  }
+ async reportActivity(id:string,offset=0,limit=300,focus?:string|null) {
+  // The merged timeline sorts offset + limit rows in each branch before paging.
+  const maxOffset=100_000;
+  if(!Number.isSafeInteger(offset)||offset<0||offset>maxOffset)throw new Problem(400,'Invalid activity offset');
+  if(!Number.isSafeInteger(limit)||limit<1||limit>300)throw new Problem(400,'Invalid activity limit');
+  const collection=this.db.collection('comments');
+  const filter={...this.scope,reportId:id};
+  // Page changes and root comments together, then attach complete reply threads.
+  const sort={createdAt:-1,_id:-1};
+  // Keep stripped roots durable so a reply racing deletion always has an anchor.
+  // Only deleted roots with surviving replies take up a place in the timeline.
+  const rootsPipeline=[
+   {$match:{...filter,parentId:null,deletedAt:null}},
+   {$unionWith:{coll:'comments',pipeline:[
+    {$match:{...filter,parentId:null,deletedAt:{$ne:null}}},
+    {$lookup:{from:'comments',let:{root:{$toString:'$_id'}},pipeline:[
+     {$match:{...filter,deletedAt:null,$expr:{$eq:['$parentId','$$root']}}},{$limit:1},{$project:{_id:1}}
+    ],as:'children'}},{$match:{'children.0':{$exists:true}}},{$unset:'children'}
+   ]}}
+  ];
+  if(focus&&/^[a-f0-9]{24}$/.test(focus)){
+   const target=await collection.findOne({...filter,_id:oid(focus)});
+   const root=target?.parentId?await collection.findOne({...filter,_id:oid(target.parentId)}):target;
+   if(root){
+    const newer={$or:[{createdAt:{$gt:root.createdAt}},{createdAt:root.createdAt,_id:{$gt:root._id}}]};
+    const [count]=await collection.aggregate([...rootsPipeline,{$match:newer},{$count:'n'}]).toArray();
+    const events=await this.db.collection('reportActivity').countDocuments({...filter,...newer});
+    offset=Math.min(Math.floor(((count?.n||0)+events)/limit),Math.floor(maxOffset/limit))*limit;
+   }
+  }
+  const recent=await collection.aggregate([
+   ...rootsPipeline,{$sort:sort},{$limit:offset+limit+1},
+   {$unionWith:{coll:'reportActivity',pipeline:[{$match:filter},{$sort:sort},{$limit:offset+limit+1}]}},
+   {$sort:sort},{$skip:offset},{$limit:limit+1}
+  ]).toArray();
+  const activity=recent.slice(0,limit).reverse();
+  const roots=activity.filter(item=>!item.kind);
+  if(roots.length){
+   const parentIds=roots.map(comment=>String(comment._id));
+   const replies=await collection.find({...filter,deletedAt:null,parentId:{$in:parentIds}}).sort({createdAt:1,_id:1}).toArray();
+   await this.populateMentions([...roots,...replies]);
+   for(const reply of replies)activity.push(reply);
+  }
+  const activityTruncated=recent.length>limit&&offset+limit>maxOffset;
+  return {activity,commentOffset:offset,commentLimit:limit,hasOlderActivity:recent.length>limit&&!activityTruncated,activityTruncated};
+ }
  async reportComments(id:string,offset=0,limit=300) {
   if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid comment offset');
   if(!Number.isSafeInteger(limit)||limit<1||limit>300)throw new Problem(400,'Invalid comment limit');
-  const recent=await this.db.collection('comments').find({...this.scope,reportId:id}).sort({createdAt:-1,_id:-1}).skip(offset).limit(limit+1).toArray();
+  const recent=await this.db.collection('comments').find({...this.scope,reportId:id,deletedAt:null}).sort({createdAt:-1,_id:-1}).skip(offset).limit(limit+1).toArray();
   const comments=recent.slice(0,limit).reverse();
+  await this.populateMentions(comments);
+  return {comments,commentOffset:offset,commentLimit:limit,hasOlderComments:recent.length>limit};
+ }
+ private async populateMentions(comments:Record<string,any>[]) {
   const ids=comments.flatMap(comment=>(comment.mentions||[]).filter((person:any)=>!person.username&&/^[a-f0-9]{24}$/.test(person._id)).map((person:any)=>oid(person._id)));
   const people=ids.length?await this.directory(ids,false):[];
   for(const comment of comments)comment.mentions=(comment.mentions||[]).map((person:any)=>({...person,username:person.username||people.find(user=>String(user._id)===person._id)?.username}));
-  return {comments,commentOffset:offset,commentLimit:limit,hasOlderComments:recent.length>limit};
  }
  // Account profiles are shared only with teams the account has joined or
  // explicitly paired with. A domain rule or typed project email isn't proof.
@@ -866,34 +929,99 @@ export class Store {
   const users=await this.directory(undefined,false);
   return users.filter(user=>!user.guest&&(!user.reviewer||this.originalReviewer(user.email)||(project.memberEmails||[]).includes(user.email)||invites.some(invite=>approvedExtensionEmail(user.email,invite.rules)))).map(user=>({_id:String(user._id),email:user.email,username:user.username,firstName:user.firstName,lastName:user.lastName,avatarUrl:avatarUrlFor(user._id,user.avatarVersion)}));
  }
- async addComment(user:User,id:string,body:unknown,source?:{apiSubmitted:true;unverifiedAuthor:boolean}) {
-  const text=textInput(body,'comment',5000),report=await this.report(id);
-  const people=await this.mentionableUsers(report.projectId);
-  const ids=new Set(mentionParts(text,people).map(part=>part.userId).filter(Boolean));
-  const mentions=people.filter(person=>ids.has(person._id)).map(({_id,email,username,firstName,lastName})=>({_id,email,username,firstName,lastName}));
+ async addComment(user:User,id:string,body:unknown,options:{apiSubmitted?:true;unverifiedAuthor?:boolean;replyToId?:unknown}={}) {
+  const text=commentText(body),report=await this.report(id);
+  const {replyToId,...source}=options;
+  let thread;
+  if(replyToId!==undefined){
+   const target=await this.db.collection('comments').findOne(
+    {...this.scope,reportId:id,_id:oid(replyToId),deletedAt:null},{projection:{parentId:1}}
+   );
+   if(!target)throw new Problem(404,'Comment not found');
+   thread={parentId:target.parentId??String(target._id),replyToId:String(target._id)};
+  }
+  const mentions=await this.commentMentions(report.projectId,text);
   const now=new Date();
-  const comment={...this.scope,_id:new ObjectId(),reportId:id,authorId:String(user._id),body:text,mentions,createdAt:now,...source};
+  const comment={...this.scope,_id:new ObjectId(),reportId:id,authorId:String(user._id),body:text,mentions,createdAt:now,...source,...thread};
   await this.db.collection('comments').insertOne(comment);
   await this.db.collection('reports').updateOne({...this.scope,_id:report._id},{$max:{updatedAt:now}});
-  const actorId=String(user._id);
-  const recipients=mentions.filter(person=>person._id!==actorId);
-  if(recipients.length){
-   await this.createNotifications(recipients.map(person=>({
-    recipientId:person._id,
-    actorId,
-    kind:'mention' as const,
-    reportId:String(report._id),
-    projectId:report.projectId,
-    reportTitle:report.title,
-    commentId:String(comment._id),
-    commentBody:text,
-    mentions:mentions.map(m=>({_id:m._id,email:m.email,username:m.username})),
-    createdAt:now
-   })));
-  }
+  await this.syncCommentNotifications(report,comment);
   return comment;
  }
- async updateReport(user:User,id:string,input:any) {
+ async editComment(user:User,id:string,commentId:string,body:unknown,expectedRevision?:number) {
+  const text=commentText(body);
+  const report=await this.report(id);
+  const owner={...this.scope,reportId:id,_id:oid(commentId),authorId:String(user._id),deletedAt:null};
+  const previous=await this.db.collection('comments').findOne(owner);
+  if(!previous)throw new Problem(404,'Comment not found');
+  if(expectedRevision!==undefined&&expectedRevision!==(previous.revision??0))
+   throw new Problem(409,'Comment changed. Reload before editing again.');
+  const mentions=await this.commentMentions(report.projectId,text,previous.mentions);
+  const editedAt=new Date();
+  const comment=await this.db.collection('comments').findOneAndUpdate(
+   {...owner,revision:previous.revision??null},
+   {$set:{body:text,mentions,editedAt},$inc:{revision:1}},{returnDocument:'after'}
+  );
+  if(!comment)throw new Problem(409,'Comment changed. Reload before editing again.');
+  await this.db.collection('reports').updateOne({...this.scope,_id:report._id},{$max:{updatedAt:editedAt}});
+  await this.syncCommentNotifications(report,comment);
+  return comment;
+ }
+ async deleteComment(user:User,id:string,commentId:string) {
+  const comments=this.db.collection('comments');
+  const filter={...this.scope,reportId:id};
+  const deletedAt=new Date();
+  // Strip the content first. Retain a content-free root even if a reply is still in flight.
+  const previous=await comments.findOneAndUpdate(
+   {...filter,_id:oid(commentId),authorId:String(user._id),deletedAt:null},
+   {$set:{deletedAt},$unset:{body:'',mentions:'',authorId:'',editedAt:''}},
+   {returnDocument:'before',projection:{parentId:1}}
+  );
+  if(!previous)throw new Problem(404,'Comment not found');
+  if(previous.parentId)await comments.deleteOne({...filter,_id:previous._id});
+  await this.db.collection('notifications').deleteMany({...filter,commentId,kind:'mention'});
+  await this.db.collection('reports').updateOne({...this.scope,_id:oid(id)},{$max:{updatedAt:deletedAt}});
+ }
+ private async commentMentions(projectId:string,text:string,previous:Array<{_id:string;username?:string}>=[]) {
+  const current=await this.mentionableUsers(projectId);
+  // Keep an existing handle bound to its original identity after a rename.
+  const reserved=new Set(previous.map(p=>p.username?.toLowerCase()).filter(Boolean));
+  const people=current.map(person=>{
+   const old=previous.find(p=>p._id===person._id);
+   if(old?.username&&commentMentionIds(text,[{...person,username:old.username}]).has(person._id))
+    return {...person,username:old.username};
+   return reserved.has(person.username?.toLowerCase())?{...person,username:undefined}:person;
+  });
+  const ids=commentMentionIds(text,people);
+  return people.filter(person=>ids.has(person._id)).map(({_id,email,username,firstName,lastName})=>({_id,email,username,firstName,lastName}));
+ }
+ private async syncCommentNotifications(report:Record<string,any>,comment:Record<string,any>) {
+  const filter={...this.scope,reportId:comment.reportId,commentId:String(comment._id),kind:'mention' as const};
+  const notifications=this.db.collection('notifications');
+  // A standalone MongoDB installation cannot use multi-document transactions.
+  // Reconcile again if another writer changed or removed the source during sync.
+  for(;;){
+   const mentions=comment.mentions.map(({_id,email,username}:{_id:string;email:string;username?:string})=>({_id,email,username}));
+   const recipients=new Set<string>(mentions.map((person:{_id:string})=>person._id));
+   recipients.delete(comment.authorId);
+   await notifications.deleteMany({...filter,recipientId:{$nin:[...recipients]}});
+   for(const recipientId of recipients){
+    const key={...filter,recipientId};
+    const existing=await notifications.findOne(key,{projection:{_id:1}});
+    const _id=existing?._id??new ObjectId(hash(comment._id+':'+recipientId).slice(0,24));
+    await retryUpsert(()=>notifications.updateOne({_id},{
+     $set:{commentBody:comment.body,mentions},
+     $setOnInsert:{...key,actorId:comment.authorId,projectId:report.projectId,reportTitle:report.title,
+      readAt:null,createdAt:comment.editedAt??comment.createdAt}
+    },{upsert:true}));
+   }
+   const latest=await this.db.collection('comments').findOne({...this.scope,_id:comment._id,deletedAt:null});
+   if(!latest){await notifications.deleteMany(filter);return;}
+   if(latest.revision===comment.revision)return;
+   comment=latest;
+  }
+ }
+ async updateReport(user:User,id:string,input:any,apiSubmitted=false) {
   const now=new Date();const update:Record<string,unknown>={updatedAt:now};
   if(input.pdfPin!==undefined)throw new Problem(400,'PDF pins are set when feedback is captured');
   if(input.screenshotPin!==undefined)throw new Problem(400,'Screenshot pin positions are set when feedback is captured');
@@ -911,20 +1039,23 @@ export class Store {
   if(!previous)throw new Problem(404,'Report not found');
   const previousAssignees=new Set(reportAssigneeIds(previous));
   const updated=presentReport({...previous,...update});
-  if(nextAssignees!==undefined){
-   const actorId=String(user._id);
-   const added=nextAssignees.filter(assigneeId=>!previousAssignees.has(assigneeId)&&assigneeId!==actorId);
-   if(added.length){
-    await this.createNotifications(added.map(recipientId=>({
-     recipientId,
-     actorId,
-     kind:'assignment' as const,
-     reportId:String(updated._id),
-     projectId:updated.projectId,
-     reportTitle:updated.title,
-     createdAt:now
-    })));
-   }
+  const actorId=String(user._id);
+  const event={...this.scope,reportId:id,authorId:actorId,createdAt:now,apiSubmitted};
+  const changes=[];
+  if(input.status!==undefined && previous.status!==input.status){
+   changes.push({...event,kind:'status',from:previous.status,to:input.status});
+  }
+  const added=nextAssignees?.filter(id=>!previousAssignees.has(id))??[];
+  const removed=nextAssignees?[...previousAssignees].filter(id=>!nextAssignees.includes(id)):[];
+  if(added.length || removed.length){
+   changes.push({...event,kind:'assignment',added,removed});
+  }
+  if(changes.length)await this.db.collection('reportActivity').insertMany(changes);
+  if(added.length){
+   await this.createNotifications(added.map(recipientId=>({
+    recipientId,actorId,kind:'assignment' as const,reportId:id,
+    projectId:updated.projectId,reportTitle:updated.title,createdAt:now
+   })));
   }
   return updated;
  }
@@ -1006,6 +1137,7 @@ export class Store {
     ...(item.kind==='mention'?{
      mentions:(item.mentions||[]).map(person=>({
       ...person,
+      originalUsername:person.username,
       username:usersById.get(person._id)?.username||person.username
      }))
     }:{})

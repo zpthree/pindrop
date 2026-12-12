@@ -186,6 +186,14 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.equal(older.comments[0].body, 'Confirmed on iOS.');
  assert.equal(older.comments[0].authorId, String(member.user._id));
  assert.equal(older.nextCommentOffset, null);
+ const reply=await store.addComment(member.user,created.id,'Reply',{replyToId:comment.commentId});
+ const nested=await store.addComment(member.user,created.id,'Nested',{replyToId:String(reply._id)});
+ await store.editComment(member.user,created.id,String(nested._id),'Edited reply');
+ const thread=await call(read,'get_issue',{issue});
+ const last=thread.comments.find((c:any)=>c.id===String(nested._id));
+ assert.equal(last.parentId,comment.commentId);
+ assert.equal(last.replyToId,String(reply._id));
+ assert.ok(last.editedAt);
  await denied(read, 'get_issue_screenshot', { issue });
  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
  const report = await store.createReport(user, { projectId, page: 'https://alpha.test', environment: 'production', title: 'Screenshot', screenshot: 'data:image/png;base64,' + png });

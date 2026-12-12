@@ -283,6 +283,16 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.equal(detail.comments[0].id,receipt.id);
   assert.equal(detail.comments[0].body,'Customer confirmed this happens every time.');
 
+  const reply=await store.addComment(member.user,receipt.issueId,'Reply',{replyToId:receipt.id});
+  const nested=await store.addComment(member.user,receipt.issueId,'Nested',{replyToId:String(reply._id)});
+  await store.editComment(member.user,receipt.issueId,String(nested._id),'    @someone');
+  const thread=await (await fetch(origin+'/api/v1/issues/'+receipt.issueId,{headers:{Authorization:'Bearer '+readOnly.token}})).json();
+  const last=thread.comments.find((c:any)=>c.id===String(nested._id));
+  assert.equal(last.parentId,receipt.id);
+  assert.equal(last.replyToId,String(reply._id));
+  assert.equal(last.body,'    @someone');
+  assert.ok(last.editedAt);
+
   // Created issue and API access page render properly in the portal UI.
   const portalDetail=await fetch(origin+'/inbox/'+createdBody.issue.id,{headers:{Cookie:'feedback_session='+admin.token}});
   assert.equal(portalDetail.status,200);
@@ -301,6 +311,18 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   const apiPageHtml=await apiPage.text();
   assert.ok(apiPageHtml.includes('Workspace sync'));
   assert.ok(apiPageHtml.includes('POST /api/v1/issues'));
+
+  const limited=await store.createApiKey(admin.user,{name:'Limited'});
+  const useKey=()=>fetch(origin+'/api/v1/me',{headers:{'X-API-Key':limited.token}});
+  assert.equal((await useKey()).status,200);
+  const {hash}=await import('../src/lib/server/store.js');
+  const bucket=Math.floor(Date.now()/60000);
+  const id=hash('api-key:'+limited.key._id+':'+bucket);
+  await store.db.collection<{_id:string;count:number}>('rates').updateOne({_id:id},{$set:{count:120}});
+  assert.equal((await useKey()).status,429);
+  await store.db.collection('rates').deleteMany({});
+  await store.db.collection('apiKeys').updateOne({_id:limited.key._id},{$set:{expiresAt:new Date(0)}});
+  assert.equal((await useKey()).status,401);
 
   // Revoking an API key immediately invalidates it.
   const revokeRes=await fetch(origin+'/api/api-keys/'+writeOnly.key._id,{method:'DELETE',headers:adminHeaders,body:'{}'});
