@@ -10,7 +10,7 @@
   if ($request.busy) return;
   request.run(async () => {
    await api('access-requests', 'POST', { email });
-   return 'Request sent. We’ll follow up at ' + email.trim() + '.';
+   return 'Request received. If approved, we’ll email ' + email.trim() + '.';
   });
  }
 </script>
@@ -20,7 +20,7 @@
  {#if $request.notice}
   <p role="status">{$request.notice}</p>
  {:else}
-  <p>Enter your email to request an invitation.</p>
+  <p>Request approval to create your own organization. Joining a team? Ask its admin for an invitation.</p>
   <form method="post" onsubmit={submit}>
    <input type="email" name="email" aria-label="Email address" autocomplete="email"
     placeholder="you@example.org" maxlength="254" required bind:value={email}

@@ -106,7 +106,7 @@
     {/if}
    </svelte:fragment>
    <NotificationBell unreadCount={unreadNotifications} active={view === 'notifications'} />
-   <ProfileMenu {user} active={view === 'settings'} />
+   <ProfileMenu {user} siteOwner={data.siteOwner} active={view === 'settings'} />
   </AppHeader>
 
   <main class="content" class:list-content={isFeedbackList || view === 'projects'} class:settings-content={view === 'settings'}>

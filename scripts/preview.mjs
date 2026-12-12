@@ -7,7 +7,7 @@ if(existsSync('.env'))process.loadEnvFile('.env');
 if(process.env.NODE_ENV==='production'||!['development','staging'].includes(process.env.APP_ENV?.trim()||'development'))throw new Error('Preview requires a development server and APP_ENV=development or staging');
 if(process.env.PRIVATE_DEV_SETUP!=='true'||(process.env.DEV_FILE_MAIL!=='true'&&!process.env.MAILPIT_API_URL?.trim()))throw new Error('Private preview requires PRIVATE_DEV_SETUP=true and either DEV_FILE_MAIL=true or MAILPIT_API_URL; see README');
 if(process.env.APP_ENV==='staging'&&!process.env.MAILPIT_API_URL?.trim())throw new Error('Staging requires Mailpit; real email is disabled');
-if(!process.env.ALLOWED_EMAIL_DOMAINS||!process.env.BOOTSTRAP_ADMIN_EMAIL)throw new Error('Explicit allowed domains and bootstrap admin are required');
+if(!process.env.BOOTSTRAP_ADMIN_EMAIL?.trim())throw new Error('Set BOOTSTRAP_ADMIN_EMAIL to the site owner’s email address');
 const origin=process.env.APP_ORIGIN||'http://localhost:5173';
 const allowedOrigins=new Set(['http://localhost:5173','http://127.0.0.1:5173',...(process.env.PREVIEW_ALLOWED_ORIGINS||'').split(',').map(v=>v.trim()).filter(Boolean)]);
 if(!allowedOrigins.has(origin))throw new Error('Preview origin must be explicitly allowed (set PREVIEW_ALLOWED_ORIGINS for custom origins)');

@@ -19,7 +19,7 @@ await new Promise(resolve => mail.listen(0, '127.0.0.1', resolve));
 const app = spawn(process.execPath, ['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5194','--strictPort'], {
  env: { ...process.env, APP_ENV:'staging', NODE_ENV:'development', APP_ORIGIN:origin,
   MAILPIT_API_URL:'http://127.0.0.1:' + mail.address().port, AUTH_CODE_SECRET:'synthetic-browser-organization-secret-32-bytes',
-  ALLOWED_EMAIL_DOMAINS:'shared.test', BOOTSTRAP_ADMIN_EMAIL:'admin@shared.test', MONGODB_DATABASE:'org_ui', MONGODB_URI:mongo.getUri() },
+  BOOTSTRAP_ADMIN_EMAIL:'admin@shared.test', MONGODB_DATABASE:'org_ui', MONGODB_URI:mongo.getUri() },
  stdio:'ignore'
 });
 let browser;
@@ -232,6 +232,10 @@ try {
  assert.equal(await page.getByLabel('Feedback',{exact:true}).inputValue(),'');
  await page.locator('header .wordmark').click();
  await page.setViewportSize({width:1280,height:900});
+ await page.locator('#request-access').getByLabel('Email address').fill('pastor@shared.test');
+ await click('Request access');
+ await page.getByText(/Request received/).waitFor();
+ assert.equal(messages.at(-1).To[0].Email,'admin@shared.test');
  await page.getByRole('link',{name:'Sign in to pindrop'}).click();
  await page.waitForURL(origin+'/login');
  await page.getByLabel('Email address').waitFor();
@@ -294,7 +298,15 @@ try {
  await page.getByRole('link',{name:'Sign in to pindrop'}).click();
  await page.waitForURL(origin+'/inbox');
  assert.ok(await session()===originalSession, 'navigating through Organizations must keep the session');
- assert.equal(messages.length,1);
+ assert.equal(messages.length,2);
+ await openSettings('Site settings');
+ await page.getByText('pastor@shared.test',{exact:true}).waitFor();
+ await page.setViewportSize({width:390,height:900});
+ await fits();
+ await click('Approve');
+ await page.getByRole('dialog').getByRole('button',{name:'Approve'}).click();
+ await page.getByText('Approval sent to pastor@shared.test.').waitFor();
+ await page.setViewportSize({width:1280,height:900});
  // An explicit magic link must still be consumed when another session is active.
  const challenge=await context.request.post(origin+'/api/auth/request',{
   headers:{Origin:origin},data:{email:'pastor@shared.test',next:'/projects'}

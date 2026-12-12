@@ -20,9 +20,8 @@ Use a host with Docker Compose and an HTTPS reverse proxy. The supplied [Compose
 | `APP_PORT` | Compose host port, default `3000`. For example, `APP_PORT=8080` publishes the app at `127.0.0.1:8080`. The container still listens on port 3000. |
 | `XFF_DEPTH` | Compose sets `ADDRESS_HEADER=x-forwarded-for`. The default depth of `1` uses the rightmost address for per-client rate limits. If multiple trusted proxies append addresses, set the depth to the number of trusted hops. The edge proxy must discard incoming client-supplied values. |
 | `AUTH_CODE_SECRET` | Generate at least 32 random bytes in a password manager or secret store. Use the same private value on every instance. Rotation invalidates outstanding codes. |
-| `ALLOWED_EMAIL_DOMAINS` | Comma-separated exact domains whose users may sign in and create organizations. Add subdomains individually. |
-| `BOOTSTRAP_ADMIN_EMAIL` | The one address that can claim the original organization's first admin role. Changing it later won't transfer that role. |
-| `ACCESS_REQUEST_EMAIL` | One inbox for homepage requests. A blank value sends requests to `BOOTSTRAP_ADMIN_EMAIL`. Use a monitored address, especially if the original admin leaves. |
+| `BOOTSTRAP_ADMIN_EMAIL` | The site owner. This address claims the original organization's first admin role once. To approve requests it must remain an admin of that organization. Changing this value does not grant membership or the admin role. |
+| `ACCESS_REQUEST_EMAIL` | Optional notification inbox. Defaults to `BOOTSTRAP_ADMIN_EMAIL`. Receiving notifications grants no approval rights. |
 | `MONGO_ROOT_PASSWORD`, `MONGO_APP_PASSWORD` | Generate separate values with `openssl rand -hex 32`. Use hex for the app password because it goes into the connection URI. Only MongoDB receives the admin password. |
 | `MONGODB_DATABASE` | Defaults to `internal_feedback`. Choose it before initialization. The portal user has read/write access only to this database. |
 | `MONGODB_URI` | Leave blank for the bundled database. An explicit URI overrides the portal connection. Compose still starts the bundled database and requires its credentials. |
@@ -31,9 +30,13 @@ Use a host with Docker Compose and an HTTPS reverse proxy. The supplied [Compose
 
 Production sends sign-in emails, access requests, team invitations and review guides through the [Postmark API](https://postmarkapp.com/developer/api/email-api). Allow outbound HTTPS to `api.postmarkapp.com`. Each recipient receives a separate message on the default transactional stream. The app disables click and open tracking to keep sign-in and review links intact.
 
-A homepage request emails the visitor's unverified address to the configured inbox. It grants no access. If the destination is missing or invalid, delivery fails. Test the form with a non-sensitive address after deployment.
+### Approve a new organization
 
-Sharing a domain does not enroll anyone in a team. An existing membership or valid invitation allows sign-in from outside the domain list. See [team access](feedback.md#set-up-your-team) for roles and invitations.
+1. A visitor chooses **Request access** on the homepage. The app saves one request per email address and sends the configured inbox a notification. Requests are unverified. You can still review them if notification delivery fails.
+2. Sign in as the site owner and open **Site settings → Access requests** from the profile menu. Check the organization and member totals, then approve or decline the request. Only the site owner can see this page or make decisions.
+3. Approval emails the applicant a link to the sign-in page. They must verify the approved address before creating one private organization. If the email fails, direct them to `/login`. Revoke an unused approval on the same settings page.
+
+Approving someone gives them no access to your organization. Each organization’s admins can [invite teammates](feedback.md#set-up-your-team) to their own team without site approval. Accepting an invitation clears any outstanding request or approval for that address. Declining or revoking removes the request without emailing the applicant.
 
 ### Enable MongoDB authentication on existing data
 
@@ -90,6 +93,8 @@ The [quick start](../README.md#run-locally) creates a minimal local configuratio
 
 ## Upgrade an existing installation
 
+Email domains no longer authorize sign-in or organization creation. Existing members and valid team invitations continue to work. Anyone waiting on an old email-only request should submit it again so it appears in **Site settings → Access requests**. Check that `BOOTSTRAP_ADMIN_EMAIL` identifies a current admin of the original organization.
+
 Before upgrading a production installation, replace the `SMTP_*` settings with `POSTMARK_SERVER_TOKEN` and verify that `MAIL_FROM` is authorized in Postmark. Both settings are required for sign-in emails. Restart the app and confirm you can receive a sign-in code.
 
 Existing visitor-mode review guides continue to follow the project’s visitor feedback switch. New website review guides are independent of that switch. Revoke their links under Settings → Review guides to end access.
@@ -110,7 +115,7 @@ db.organizations.aggregate([
 ```
 
 1. Resolve duplicate memberships in the previous version. Give each organization its own admin before removing extra memberships. Conflicts stop initialization and leave the rosters intact.
-2. Stop old app instances. Keep the database, allowed domains, bootstrap address, and authentication secret unchanged for the first start. Check where homepage requests should go and set `ACCESS_REQUEST_EMAIL` if needed.
+2. Stop old app instances. Keep the database, bootstrap address, and authentication secret unchanged. Only when migrating a database that predates organizations, keep the old `ALLOWED_EMAIL_DOMAINS` value for the first start to restore the original roster. Check where homepage requests should go and set `ACCESS_REQUEST_EMAIL` if needed.
 3. Rebuild and start the new app. On first database access it assigns previously unscoped records to the original organization. Existing IDs, feedback numbers, screenshots, links, and branding are preserved. The migration can resume after interruption.
 4. Review **Organization settings → Members & invitations**. The initial roster includes legacy admins and verified accounts from the previously allowed domains. Guest contacts and external reviewers stay outside the workspace. Invite anyone missing and check the name under **General**.
 
