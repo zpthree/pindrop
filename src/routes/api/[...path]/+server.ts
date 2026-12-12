@@ -159,8 +159,18 @@ const handler:RequestHandler=async(event)=>{
    return reply(await store.db.collection('invitations').find({...store.scope,kind:'review'},{projection:{projectId:1,rules:1,expiresAt:1,revokedAt:1}}).sort({createdAt:-1}).limit(200).toArray());
   }
   if(/^invitations\/[a-f0-9]{24}$/.test(path)&&method==='DELETE'){await store.revokeInvitation(user,path.split('/')[1]);return reply({ok:true});}
+  if(path==='mcp-keys'){
+   if(method==='GET')return reply(await store.listMcpKeys(user));
+   if(method==='POST'){
+    await store.rate('create-mcp-key:'+user._id,60,3600_000);
+    return reply(await store.createApiKey(user,body,'personal'),201);
+   }
+  }
+  if(/^mcp-keys\/[a-f0-9]{24}$/.test(path)&&method==='DELETE'){
+   await store.revokeMcpKey(user,path.split('/')[1]);return reply({ok:true});
+  }
   if(path==='api-keys'){
-   if(method==='GET')return reply(await store.listApiKeys(user));
+   if(method==='GET')return reply(await store.listApiKeys(user,url.searchParams.get('kind')));
    requireAdmin(user);
    if(method==='POST'){await store.rate(`create-api-key:${user._id}`,20,60*60e3);return reply(await store.createApiKey(user,body),201);}
   }
