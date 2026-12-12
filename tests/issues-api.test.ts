@@ -6,9 +6,13 @@ import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store,oid} from '../src/lib/server/store.js';
 import {apiKeyExpiry,apiKeyScopesInput,metadataInput,optionalExternalUrl} from '../src/lib/server/policy.js';
-import {extractApiKey} from '../src/lib/server/public-api.js';
+import {extractApiKey,serializeIssue,openApiSpec} from '../src/lib/server/public-api.js';
 
 test('API key policy helpers validate scopes, expiry, URLs, metadata, and auth headers',()=>{
+ const pdfPin={x:.2,y:.4,pageNumber:3,documentId:'a'.repeat(64)};
+ assert.deepEqual(serializeIssue({_id:'1',pdfPin},'http://localhost').pdfPin,pdfPin);
+ const schema=openApiSpec('http://localhost').components.schemas.Issue.properties;
+ for(const key of ['pdfPin','pin','screenshotPin','viewport'])assert.ok(key in schema);
  assert.deepEqual(apiKeyScopesInput(undefined),['issues:write','issues:read']);
  assert.deepEqual(apiKeyScopesInput(['issues:write','issues:write']),['issues:write']);
  assert.throws(()=>apiKeyScopesInput([]));

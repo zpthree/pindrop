@@ -33,11 +33,16 @@ export function strictOrigin(value:unknown):string {
  if(!['http:','https:'].includes(url.protocol))throw new Problem(400,'Origins must use HTTP(S)');
  if(url.pathname!=='/'||url.search||new URL(raw).hash)throw new Problem(400,'Origin must not contain path, query or fragment'); return url.origin;
 }
+function pinDimensions({x,y,width,height}:any){
+ if(width===undefined&&height===undefined)return {};
+ if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0||x+width>1||y+height>1)throw new Problem(400,'Invalid selection bounds');
+ return {width,height};
+}
 export function pinInput(value:any) {
  if(value==null)return null;
  const selector=textInput(value.selector,'selector',1000);
  if(typeof value.x!=='number'||typeof value.y!=='number'||!Number.isFinite(value.x)||!Number.isFinite(value.y)||value.x<0||value.x>1||value.y<0||value.y>1)throw new Problem(400,'Invalid pin offsets');
- return {selector,x:value.x,y:value.y,...(value.signature!==undefined?{signature:textInput(value.signature,'anchor signature',150)}:{})};
+ return {selector,x:value.x,y:value.y,...pinDimensions(value),...(value.scrollContent===true&&value.width?{scrollContent:true}:{}),...(value.signature!==undefined?{signature:textInput(value.signature,'anchor signature',150)}:{})};
 }
 export function pdfPinInput(value:any){
  const point=screenshotPinInput(value);
@@ -47,7 +52,7 @@ export function pdfPinInput(value:any){
 }
 export function screenshotPinInput(value:any){
  if(!value||typeof value.x!=='number'||typeof value.y!=='number'||!Number.isFinite(value.x)||!Number.isFinite(value.y)||value.x<0||value.x>1||value.y<0||value.y>1)throw new Problem(400,'Invalid screenshot pin position');
- return {x:value.x,y:value.y};
+ return {x:value.x,y:value.y,...pinDimensions(value)};
 }
 export function requireAdmin(user:{role:string}) {if(user.role!=='admin')throw new Problem(403,'Admin role required');}
 export const statuses=['open','in_progress','resolved'];

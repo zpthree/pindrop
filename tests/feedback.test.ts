@@ -60,10 +60,10 @@ test('real Mongo: scoped revocable devices, reports, combined filters, screensho
  for(const screenshotPin of [{x:-.1,y:.5},{x:.2,y:1.1},{x:NaN,y:.5},{x:'0.2',y:.5},null])await assert.rejects(()=>store.updateReport(admin,String(report._id),{screenshotPin}));
  await assert.rejects(()=>store.createReport(member,{projectId:String(project._id),title:'Missing screenshot',page:'https://example.test',environment:'staging',screenshotPin:{x:.2,y:.3}}));
 
- const pdfPin={x:.3,y:.7,pageNumber:2,documentId:'a'.repeat(64)};
+ const pdfPin={x:.3,y:.7,width:.2,height:.1,pageNumber:2,documentId:'a'.repeat(64)};
  const pdf=await store.createReport(member,{projectId:String(project._id),title:'PDF issue',page:'file:///D:/Shared/Book.pdf',environment:'staging',pdfPin,screenshot});
  assert.deepEqual((await store.detail(String(pdf._id))).report.pdfPin,pdfPin);
- assert.deepEqual((await store.detail(String(pdf._id))).report.screenshotPin,{x:.3,y:.7});
+ assert.deepEqual((await store.detail(String(pdf._id))).report.screenshotPin,{x:.3,y:.7,width:.2,height:.1});
  await assert.rejects(()=>store.updateReport(admin,String(pdf._id),{pdfPin:{...pdfPin,pageNumber:3}}),/set when feedback/);
  await assert.rejects(()=>store.createReport(member,{projectId:String(project._id),title:'Bad PDF',page:'file:///D:/Shared/Book.pdf',environment:'staging',pdfPin}),/screenshot/);
 
