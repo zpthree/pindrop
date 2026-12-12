@@ -1,4 +1,5 @@
 <script lang="ts">
+ import ConfirmationDialog, { provideConfirmation } from '#lib/app/ConfirmationDialog.svelte';
  import SiteFooter from '#lib/SiteFooter.svelte';
  import { pageHeader } from '#lib/app/navigation.ts';
  import '#lib/app/dashboard.css';
@@ -13,6 +14,9 @@
  import NotificationBell from '#lib/NotificationBell.svelte';
  import ProfileMenu from '#lib/ProfileMenu.svelte';
  import { DEFAULT_BRANDING } from '#lib/branding.ts';
+
+ let confirmation: ConfirmationDialog;
+ provideConfirmation(options => confirmation.ask(options));
 
  const pageUrl = toStore(() => page.url);
  const reportId = toStore(() => page.params.id);
@@ -73,6 +77,7 @@
 </svelte:head>
 
 <div class="dashboard">
+ <ConfirmationDialog bind:this={confirmation} />
  <div class="app">
   <AppHeader {branding} {view} {isFeedbackList} feedbackTotal={data.feedbackTotal}>
    <svelte:fragment slot="actions">

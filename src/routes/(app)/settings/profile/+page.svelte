@@ -18,7 +18,10 @@
 
  async function saveProfile() {
   await profile.run(async () => {
-   await api('me', 'PATCH', { firstName, lastName, username });
+   const { user: saved } = await api('me', 'PATCH', { firstName, lastName, username });
+   firstName = saved.firstName;
+   lastName = saved.lastName;
+   username = saved.username;
    await refreshAll();
    return 'Profile saved.';
   });
@@ -111,17 +114,17 @@
   <div class="field-row">
    <label>
     <span>First name</span>
-    <input bind:value={firstName} autocomplete="given-name" maxlength="80" required />
+    <input disabled={$profile.busy} bind:value={firstName} autocomplete="given-name" maxlength="80" required />
    </label>
    <label>
     <span>Last name</span>
-    <input bind:value={lastName} autocomplete="family-name" maxlength="80" required />
+    <input disabled={$profile.busy} bind:value={lastName} autocomplete="family-name" maxlength="80" required />
    </label>
   </div>
 
   <label>
    <span>Username</span>
-   <input bind:value={username} autocomplete="username" minlength="3" maxlength="32" pattern={'[A-Za-z][A-Za-z0-9_]{2,31}'} required />
+   <input disabled={$profile.busy} bind:value={username} autocomplete="username" minlength="3" maxlength="32" pattern={'[A-Za-z][A-Za-z0-9_]{2,31}'} required />
   </label>
   <small class="field-hint">Use 3–32 letters, numbers, or underscores, starting with a letter. Comments tag you as @{username}.</small>
 

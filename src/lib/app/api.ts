@@ -3,17 +3,29 @@ import {error,redirect} from '@sveltejs/kit';
 export const sessionChanges = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
  ? new BroadcastChannel('field-notes-session') : null;
 
+export async function responseData(response: Response) {
+ try {
+  const data = await response.json();
+  if (data && typeof data === 'object') return data;
+ } catch { /* Proxies and origin checks can return HTML or text. */ }
+ const message = response.status === 413 ? 'The request is too large.' :
+  response.status === 403 ? 'Access denied. Refresh the page and try again.' :
+  'Unexpected server response (' + response.status + '). Please try again.';
+ if (response.ok) throw new Error(message);
+ return { error: message };
+}
+
 export async function loadApi(fetcher:typeof fetch,path:string,url:URL){
  const response=await fetcher('/api/'+path);
  if(response.status===401)redirect(303,'/login?next='+encodeURIComponent(url.pathname+url.search));
- const data=await response.json();
+ const data=await responseData(response);
  if(data.code==='ORGANIZATION_REQUIRED')redirect(303,'/organizations?next='+encodeURIComponent(url.pathname+url.search));
  if(!response.ok)error(response.status,data.error||'Request failed');
  return data;
 }
 export async function api(path:string,method='GET',body?:unknown){
  const response=await fetch('/api/'+path,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
- const data=await response.json();if(!response.ok)throw new Error(data.error||'Request failed');
+ const data=await responseData(response);if(!response.ok)throw new Error(data.error||'Request failed');
  // Refresh other tabs after login, logout or organization setup.
  if(method==='POST'&&/^(auth\/(code|consume|logout)|organizations(\/[a-f0-9]{24}\/accept)?)$/.test(path)){
   sessionChanges?.postMessage('changed');
@@ -26,8 +38,22 @@ export async function updateImage(path: string, label: string, file: File | null
   headers: { 'Content-Type': file.type || 'application/octet-stream' },
   body: file
  } : { method: 'DELETE' });
- const result = await response.json();
+ const result = await responseData(response);
  if (!response.ok) throw new Error(result.error || `Could not ${file ? 'upload' : 'remove'} ${label}.`);
+}
+
+export function requestedPage(url: URL) {
+ const page = Number(url.searchParams.get('page') || 1);
+ return Number.isSafeInteger(page) && page > 0 && Number.isSafeInteger(page * 50) ? page : 1;
+}
+
+export function checkLastPage(url: URL, page: number, total: number, limit: number) {
+ const last = Math.max(1, Math.ceil(total / limit));
+ if (page <= last) return;
+ const search = new URLSearchParams(url.search);
+ if (last === 1) search.delete('page');
+ else search.set('page', String(last));
+ redirect(303, url.pathname + (search.size ? '?' + search : ''));
 }
 
 export function inboxUrl(id='',search=''){
