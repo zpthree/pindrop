@@ -22,7 +22,7 @@ test('review emails validate pages, capture separate deliveries and provide revo
  const capture=createServer(async(req,res)=>{let body='';for await(const chunk of req)body+=chunk;mail.push(JSON.parse(body));res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ID:'fixture'}));});
  await new Promise<void>(resolve=>capture.listen(0,'127.0.0.1',resolve));
  const port=(capture.address() as {port:number}).port;
- const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--host','127.0.0.1','--port','5181','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'reviews',ALLOWED_EMAIL_DOMAINS:'example.test',MAILPIT_API_URL:'http://127.0.0.1:'+port},stdio:'ignore'});
+ const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5181','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'reviews',ALLOWED_EMAIL_DOMAINS:'example.test',MAILPIT_API_URL:'http://127.0.0.1:'+port},stdio:'ignore'});
  const payload={projectId:id,pages:['https://website.test/one','https://website.test/two'],recipients:['alex@external.test','sam@external.test'],notes:'Check mobile layouts',hours:72};
  const post=(body:any,cookie=true)=>fetch(origin+'/api/review-requests',{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...(cookie?{Cookie:'feedback_session='+admin.token}:{})},body:JSON.stringify(body)});
  try{
@@ -121,7 +121,10 @@ test('review emails validate pages, capture separate deliveries and provide revo
   const fileLinks=links(uploadHtml,origin).filter(url=>url.pathname==='/files/'+uploaded.id);
   assert.equal(fileLinks.length,1);
   assert.ok(fileLinks.every(url=>url.searchParams.get('review')===uploadToken&&url.searchParams.get('email')===fileEmail));
-  const fileForm=await (await fetch(fileLinks[0])).text();
+  const fileResponse=await fetch(fileLinks[0]);
+  assert.equal(fileResponse.headers.get('referrer-policy'),'strict-origin');
+  const fileForm=await fileResponse.text();
+  assert.match(fileForm,/name="referrer" content="strict-origin"/);
   assert.match(fileForm,/<h1[^>]*>Header &amp; &lt;logo/);
   assert.ok(fileForm.match(/<input[^>]*type="email"[^>]*>/)?.[0].includes('value="'+fileEmail+'"'));
   assert.ok(links(fileForm,origin).some(url=>url.href===content+'?review='+uploadToken));

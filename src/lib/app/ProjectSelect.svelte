@@ -1,5 +1,5 @@
 <script lang="ts">
- import { searchSelect } from '$lib/search-select';
+ import { searchSelect } from '#lib/search-select.ts';
  import type { Project } from './feedback';
 
  let {

@@ -1,7 +1,7 @@
 <script lang="ts">
- import SiteFooter from '$lib/SiteFooter.svelte';
+ import SiteFooter from '#lib/SiteFooter.svelte';
  import {onMount} from 'svelte';
- import type {PagePin} from '$lib/pin-anchor';
+ import type {PagePin} from '#lib/pin-anchor.ts';
  export let data;
  let ready=false,canPin=false,canCapture=false;
  onMount(()=>{

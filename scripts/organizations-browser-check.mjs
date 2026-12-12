@@ -16,7 +16,7 @@ const mail = createServer(async (request, response) => {
 });
 const mongo = await MongoMemoryServer.create({ binary: { downloadDir: '.data/mongodb-binaries' } });
 await new Promise(resolve => mail.listen(0, '127.0.0.1', resolve));
-const app = spawn(process.execPath, ['node_modules/vite/bin/vite.js','dev','--host','127.0.0.1','--port','5194','--strictPort'], {
+const app = spawn(process.execPath, ['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5194','--strictPort'], {
  env: { ...process.env, APP_ENV:'staging', NODE_ENV:'development', APP_ORIGIN:origin,
   MAILPIT_API_URL:'http://127.0.0.1:' + mail.address().port, AUTH_CODE_SECRET:'synthetic-browser-organization-secret-32-bytes',
   ALLOWED_EMAIL_DOMAINS:'shared.test', BOOTSTRAP_ADMIN_EMAIL:'admin@shared.test', MONGODB_DATABASE:'org_ui', MONGODB_URI:mongo.getUri() },

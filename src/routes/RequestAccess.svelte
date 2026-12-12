@@ -1,6 +1,6 @@
 <script lang="ts">
- import { createFormAction } from '$lib/app/action';
- import { api } from '$lib/app/api';
+ import { createFormAction } from '#lib/app/action.ts';
+ import { api } from '#lib/app/api.ts';
 
  const request = createFormAction();
  let email = '';

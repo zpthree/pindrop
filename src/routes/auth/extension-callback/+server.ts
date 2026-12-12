@@ -1,9 +1,9 @@
 import {randomBytes} from 'node:crypto';
 import {error,json,redirect} from '@sveltejs/kit';
-import {isBrowserCallback,sessionDestination} from '$lib/app/api';
-import {getStore} from '$lib/server/db';
-import {extensionEnabled,issueDevice} from '$lib/server/extension-api';
-import {Problem} from '$lib/server/policy';
+import {isBrowserCallback,sessionDestination} from '#lib/app/api.ts';
+import {getStore} from '#lib/server/db.ts';
+import {extensionEnabled,issueDevice} from '#lib/server/extension-api.ts';
+import {Problem} from '#lib/server/policy.ts';
 import type {RequestEvent,RequestHandler} from './$types';
 
 async function authorize({url,cookies,setHeaders,request}:RequestEvent){

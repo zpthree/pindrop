@@ -1,6 +1,6 @@
 import { error } from '@sveltejs/kit';
-import { adminSetting } from '$lib/app/navigation';
-import { loadApi } from '$lib/app/api';
+import { adminSetting } from '#lib/app/navigation.ts';
+import { loadApi } from '#lib/app/api.ts';
 import type { LayoutServerLoad } from './$types';
 
 export const load: LayoutServerLoad = async ({ route, url, fetch, depends }) => {

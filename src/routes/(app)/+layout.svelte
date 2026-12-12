@@ -1,17 +1,21 @@
 <script lang="ts">
- import SiteFooter from '$lib/SiteFooter.svelte';
- import { pageHeader } from '$lib/app/navigation';
- import '$lib/app/dashboard.css';
+ import SiteFooter from '#lib/SiteFooter.svelte';
+ import { pageHeader } from '#lib/app/navigation.ts';
+ import '#lib/app/dashboard.css';
  import { onMount } from 'svelte';
- import { page } from '$app/stores';
+ import { page } from '$app/state';
+ import { toStore } from 'svelte/store';
  import { afterNavigate, invalidate } from '$app/navigation';
- import ReviewRequestDialog from '$lib/ReviewRequestDialog.svelte';
- import NewProject from '$lib/app/NewProject.svelte';
- import NewFeedback from '$lib/app/NewFeedback.svelte';
- import AppHeader from '$lib/app/AppHeader.svelte';
- import NotificationBell from '$lib/NotificationBell.svelte';
- import ProfileMenu from '$lib/ProfileMenu.svelte';
- import { DEFAULT_BRANDING } from '$lib/branding';
+ import ReviewRequestDialog from '#lib/ReviewRequestDialog.svelte';
+ import NewProject from '#lib/app/NewProject.svelte';
+ import NewFeedback from '#lib/app/NewFeedback.svelte';
+ import AppHeader from '#lib/app/AppHeader.svelte';
+ import NotificationBell from '#lib/NotificationBell.svelte';
+ import ProfileMenu from '#lib/ProfileMenu.svelte';
+ import { DEFAULT_BRANDING } from '#lib/branding.ts';
+
+ const pageUrl = toStore(() => page.url);
+ const reportId = toStore(() => page.params.id);
 
  export let data;
  let showReview = false, reviewProject = '', showNew = false;
@@ -22,10 +26,10 @@
  $: user = data.user;
  $: projects = data.projects;
  $: unreadNotifications = data.unreadNotifications ?? 0;
- $: projectId = $page.url.searchParams.get('projectId') || '';
- $: pathname = $page.url.pathname;
+ $: projectId = $pageUrl.searchParams.get('projectId') || '';
+ $: pathname = $pageUrl.pathname;
  $: view = pathname.startsWith('/inbox') ? 'feedback' : pathname.split('/')[1];
- $: isFeedbackDetail = view === 'feedback' && Boolean($page.params.id);
+ $: isFeedbackDetail = view === 'feedback' && Boolean($reportId);
  $: isFeedbackList = view === 'feedback' && !isFeedbackDetail;
  $: header = pageHeader(view, pathname);
 
@@ -122,7 +126,7 @@
   <NewFeedback
    {projects}
    initialProject={projectId}
-   search={$page.url.search}
+   search={$pageUrl.search}
    onClose={() => (showNew = false)}
   />
  {/if}

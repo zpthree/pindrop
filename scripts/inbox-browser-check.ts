@@ -17,7 +17,7 @@ try {
  const other=await store.createProject(auth.user,{name:'Beta',origins:['https://example.test']});
  await store.setVisitorFeedback(auth.user,String(other._id),true);
  for(const [p,title,status] of [[project,'Open Alpha','open'],[project,'Resolved Alpha','resolved'],[other,'Open Beta','open']] as const){const r=await store.createReport(auth.user,{projectId:String(p._id),title,page:'https://example.test',environment:'staging'});await store.updateReport(auth.user,String(r._id),{status,assigneeId:String(auth.user._id)});}
- app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--host','127.0.0.1','--port','5177','--strictPort'],{env:{...process.env,NODE_ENV:'development',MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'inbox_check',APP_ORIGIN:origin,ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
+ app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5177','--strictPort'],{env:{...process.env,NODE_ENV:'development',MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'inbox_check',APP_ORIGIN:origin,ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
  for(let i=0;i<100;i++){try{if((await fetch(origin+'/api/me')).status===401)break;}catch{}await new Promise(r=>setTimeout(r,100));}
  browser=await chromium.launch({headless:true,args:['--no-sandbox']});const context=await browser.newContext();await context.addCookies([{name:'feedback_session',value:auth.token,url:origin}]);const page=await context.newPage();page.on('pageerror',e=>console.log('BROWSER ERROR',e.message));
  await page.goto(origin+'/inbox');await page.locator('.report-row').first().waitFor();

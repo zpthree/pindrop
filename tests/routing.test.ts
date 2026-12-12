@@ -32,7 +32,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
  await store.updateReport(auth.user,String(report._id),{assigneeIds:[String(auth.user._id),String(member._id)]});
  const resolvedReport=await store.createReport(auth.user,{projectId:String(project._id),title:'A resolved observation',page:'https://website.test/done',environment:'production'});
  await store.updateReport(auth.user,String(resolvedReport._id),{status:'resolved'});
- const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--host','127.0.0.1','--port','5182','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'routing',ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
+ const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5182','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'routing',ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
  const headers={Cookie:'feedback_session='+auth.token};
  const headerTotal=(html:string)=>html.match(/All feedback<\/span>\s*<b[^>]*\bnav-count\b[^>]*>(\d+)<\/b>/)?.[1];
  try{

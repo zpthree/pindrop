@@ -1,13 +1,16 @@
 <script lang="ts">
- import { settingsGroups } from '$lib/app/navigation';
- import '$lib/app/settings.css';
- import { page } from '$app/stores';
- import UserAvatar from '$lib/UserAvatar.svelte';
+ import { settingsGroups } from '#lib/app/navigation.ts';
+ import '#lib/app/settings.css';
+ import { page } from '$app/state';
+ import { toStore } from 'svelte/store';
+ import UserAvatar from '#lib/UserAvatar.svelte';
+
+ const pageUrl = toStore(() => page.url);
 
  export let data;
  $: user = data.user;
  $: displayName = user.name || user.username || user.email;
- $: pathname = $page.url.pathname;
+ $: pathname = $pageUrl.pathname;
 </script>
 
 <div class="settings-layout">

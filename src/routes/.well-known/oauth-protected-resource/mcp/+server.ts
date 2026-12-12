@@ -1,5 +1,5 @@
-import { mcpResource, portalOrigin } from '$lib/server/mcp-oauth';
-import { apiKeyScopes } from '$lib/server/policy';
+import { mcpResource, portalOrigin } from '#lib/server/mcp-oauth.ts';
+import { apiKeyScopes } from '#lib/server/policy.ts';
 
 export function GET() {
  return Response.json({

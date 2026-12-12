@@ -1,5 +1,5 @@
 <script lang="ts">
- import LegalPage from '$lib/LegalPage.svelte';
+ import LegalPage from '#lib/LegalPage.svelte';
 </script>
 
 <LegalPage title="Terms and Conditions" description="Read the terms for using pindrop to collect feedback, share files, review websites and connect other apps.">

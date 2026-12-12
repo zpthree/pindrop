@@ -1,15 +1,15 @@
 <script lang="ts">
- import TableRegion from '$lib/app/TableRegion.svelte';
- import ProjectSelect from '$lib/app/ProjectSelect.svelte';
- import AccessList from '$lib/app/AccessList.svelte';
- import { projectName } from '$lib/app/feedback';
- import { createFormAction } from '$lib/app/action';
- import FormMessages from '$lib/app/FormMessages.svelte';
- import { page } from '$app/stores';
+ import TableRegion from '#lib/app/TableRegion.svelte';
+ import ProjectSelect from '#lib/app/ProjectSelect.svelte';
+ import AccessList from '#lib/app/AccessList.svelte';
+ import { projectName } from '#lib/app/feedback.ts';
+ import { createFormAction } from '#lib/app/action.ts';
+ import FormMessages from '#lib/app/FormMessages.svelte';
+ import { page } from '$app/state';
  import { invalidate } from '$app/navigation';
- import { searchSelect } from '$lib/search-select';
- import { DEFAULT_BRANDING } from '$lib/branding';
- import { api } from '$lib/app/api';
+ import { searchSelect } from '#lib/search-select.ts';
+ import { DEFAULT_BRANDING } from '#lib/branding.ts';
+ import { api } from '#lib/app/api.ts';
 
  export let data;
  $: ({ user, projects, apiKeys } = data);
@@ -21,7 +21,7 @@
  const action = createFormAction();
 
  $: if (!exampleProject && projects.length) exampleProject = projects[0]._id;
- $: apiBase = $page.url.origin + '/api/v1';
+ $: apiBase = page.url.origin + '/api/v1';
 
  $: samplePayload = JSON.stringify({
   ...(exampleProject ? { projectId: exampleProject } : {}),

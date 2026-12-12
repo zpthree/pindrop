@@ -1,16 +1,19 @@
 <script lang="ts">
- import Pagination from '$lib/app/Pagination.svelte';
- import EmptyState from '$lib/app/EmptyState.svelte';
- import TableRegion from '$lib/app/TableRegion.svelte';
- import ProjectSelect from '$lib/app/ProjectSelect.svelte';
- import StatusBadge from '$lib/app/StatusBadge.svelte';
- import { assigneeIds, formatDate, projectName, statusLabels } from '$lib/app/feedback';
- import {page} from '$app/stores';
+ import Pagination from '#lib/app/Pagination.svelte';
+ import EmptyState from '#lib/app/EmptyState.svelte';
+ import TableRegion from '#lib/app/TableRegion.svelte';
+ import ProjectSelect from '#lib/app/ProjectSelect.svelte';
+ import StatusBadge from '#lib/app/StatusBadge.svelte';
+ import { assigneeIds, formatDate, projectName, statusLabels } from '#lib/app/feedback.ts';
+ import {page} from '$app/state';
+ import { toStore } from 'svelte/store';
  import {goto} from '$app/navigation';
- import {searchSelect} from '$lib/search-select';
- import {inboxUrl} from '$lib/app/api';
- import NewFeedback from '$lib/app/NewFeedback.svelte';
- import UserAvatar from '$lib/UserAvatar.svelte';
+ import {searchSelect} from '#lib/search-select.ts';
+ import {inboxUrl} from '#lib/app/api.ts';
+ import NewFeedback from '#lib/app/NewFeedback.svelte';
+ import UserAvatar from '#lib/UserAvatar.svelte';
+
+ const pageUrl = toStore(() => page.url);
  export let data;
  let projectId='',status='',assigneeId='',query='',environment='',showNew=false;
  $: projectId=data.filters.projectId;
@@ -19,7 +22,7 @@
  $: environment=data.filters.environment;
  $: query=data.filters.q;
  $: ({projects,users,reports}=data);
- $: resolvedSearch=(()=>{const params=new URLSearchParams($page.url.searchParams);params.delete('page');params.set('status','resolved');return params.toString();})();
+ $: resolvedSearch=(()=>{const params=new URLSearchParams($pageUrl.search);params.delete('page');params.set('status','resolved');return params.toString();})();
  const userById=(id:string|null|undefined)=>id?users.find((u:Record<string,any>)=>u._id===id)||null:null;
  const userLabel=(u:Record<string,any>|null)=>u?.name||u?.username||u?.email||'';
  const reporterLabel=(u:Record<string,any>|null)=>u?.guest?(u.name||'Guest'):(u?.name||u?.username||u?.email||'Unknown');
@@ -28,12 +31,12 @@
  async function applyFilters(){
   const params=new URLSearchParams();
   for(const [key,value] of Object.entries({projectId,status,assigneeId,q:query,environment}))if(value)params.set(key,value);
-  await goto(inboxUrl('',params.toString()),{noScroll:true,keepFocus:true});
+  await goto(inboxUrl('',params.toString()),{reset:false});
  }
  function openReport(event:MouseEvent,id:string){
   if(event.defaultPrevented||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button!==0)return;
   if((event.target as HTMLElement|null)?.closest('a,button,input,select,textarea'))return;
-  void goto(inboxUrl(id,$page.url.search));
+  void goto(inboxUrl(id,$pageUrl.search));
  }
 </script>
 <form class="filters" onsubmit={(e) => { e.preventDefault(); applyFilters(); }}>
@@ -73,7 +76,7 @@
      {@const path=pagePath(report.page)}
      <tr class="report-row" onclick={(e)=>openReport(e,report._id)}>
       <th scope="row" class="report-title-cell">
-       <a href={inboxUrl(report._id,$page.url.search)} class="report-link">
+       <a href={inboxUrl(report._id,$pageUrl.search)} class="report-link">
         <b>{report.title}</b>
        </a>
        <small class="report-meta">{report.environment}{#if report.source} · {report.source}{/if}{#if path} · {path}{/if}</small>
@@ -126,7 +129,7 @@
  </EmptyState>
 {/if}
 <Pagination label="Feedback pages" current={data.pageNumber} total={data.total} pageSize={data.limit} />
-{#if showNew}<NewFeedback {projects} initialProject={projectId} search={$page.url.search} onClose={()=>showNew=false}/>{/if}
+{#if showNew}<NewFeedback {projects} initialProject={projectId} search={$pageUrl.search} onClose={()=>showNew=false}/>{/if}
 <style>
  .report-avatar{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0}
  .report-avatar-stack{display:inline-flex;align-items:center;justify-content:center}

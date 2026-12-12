@@ -1,10 +1,10 @@
 <script lang="ts">
- import SiteFooter from '$lib/SiteFooter.svelte';
- import { createFormAction } from '$lib/app/action';
- import FormMessages from '$lib/app/FormMessages.svelte';
- import '$lib/app/dashboard.css';
- import AppHeader from '$lib/app/AppHeader.svelte';
- import { api, isBrowserCallback } from '$lib/app/api';
+ import SiteFooter from '#lib/SiteFooter.svelte';
+ import { createFormAction } from '#lib/app/action.ts';
+ import FormMessages from '#lib/app/FormMessages.svelte';
+ import '#lib/app/dashboard.css';
+ import AppHeader from '#lib/app/AppHeader.svelte';
+ import { api, isBrowserCallback } from '#lib/app/api.ts';
  import type { PageData } from './$types';
 
  export let data: PageData;

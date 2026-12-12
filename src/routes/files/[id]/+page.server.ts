@@ -1,8 +1,9 @@
 import {fail} from '@sveltejs/kit';
-import {readUpload} from '$lib/server/uploads';
-import {Problem,reviewEmailHint,textInput} from '$lib/server/policy';
+import {readUpload} from '#lib/server/uploads.ts';
+import {Problem,reviewEmailHint,textInput} from '#lib/server/policy.ts';
 export async function load(event){
- event.setHeaders({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'});
+ // Native form posts need an Origin even before hydration. Keep the review URL private.
+ event.setHeaders({'Cache-Control':'no-store','Referrer-Policy':'strict-origin','X-Robots-Tag':'noindex, nofollow'});
  const {file,token,reviewLabel}=await readUpload(event);
  return {file:{id:String(file._id),name:reviewLabel||file.name as string,type:file.type as string,size:file.size as number},review:token,reviewerEmail:token?reviewEmailHint(event.url):''};
 }

@@ -157,7 +157,7 @@ test('church team only sees its website, including direct URLs, API keys and fil
  });
  await new Promise<void>(resolve => capture.listen(0, '127.0.0.1', resolve));
  const port = (capture.address() as { port: number }).port;
- const app = spawn(process.execPath, ['node_modules/vite/bin/vite.js','dev','--host','127.0.0.1','--port','5193','--strictPort'], {
+ const app = spawn(process.execPath, ['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5193','--strictPort'], {
   env: { ...process.env, APP_ENV: 'staging', NODE_ENV: 'development', APP_ORIGIN: origin,
    MAILPIT_API_URL: 'http://127.0.0.1:' + port, BOOTSTRAP_ADMIN_EMAIL: admin,
    MONGODB_URI: mongo.getUri(), MONGODB_DATABASE: 'church' }, stdio: 'ignore'

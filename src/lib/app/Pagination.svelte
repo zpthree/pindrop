@@ -1,5 +1,8 @@
 <script lang="ts">
- import { page } from '$app/stores';
+ import { page } from '$app/state';
+ import { toStore } from 'svelte/store';
+
+ const pageUrl = toStore(() => page.url);
 
  export let label: string;
  export let current: number;
@@ -8,7 +11,7 @@
 
  $: pages = Math.max(1, Math.ceil(total / pageSize));
 
- function href(url: URL, number: number) {
+ function href(url: Pick<URL, 'search' | 'pathname'>, number: number) {
   const params = new URLSearchParams(url.search);
   if (number === 1) params.delete('page');
   else params.set('page', String(number));
@@ -18,9 +21,9 @@
 
 {#if current > 1 || pages > 1}
  <nav aria-label={label}>
-  {#if current > 1}<a rel="prev" href={href($page.url, current - 1)}>Previous</a>{/if}
+  {#if current > 1}<a rel="prev" href={href($pageUrl, current - 1)}>Previous</a>{/if}
   <span class="muted">Page {current} of {pages}</span>
-  {#if current < pages}<a rel="next" href={href($page.url, current + 1)}>Next</a>{/if}
+  {#if current < pages}<a rel="next" href={href($pageUrl, current + 1)}>Next</a>{/if}
  </nav>
 {/if}
 
