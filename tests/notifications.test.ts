@@ -1,3 +1,4 @@
+import {addTeammate} from './team-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MongoMemoryServer } from 'mongodb-memory-server';
@@ -17,6 +18,8 @@ test('notifications track mentions and assignments, skip self-actions and duplic
   const login = async (email: string) =>
    (await store.consumeLogin(await store.issueLogin(email), 'admin@example.test'))!.user;
   const admin = await login('admin@example.test');
+  await addTeammate(store,'sam@example.test');
+  await addTeammate(store,'alex@example.test');
   const sam = await store.updateProfile(await login('sam@example.test'), {
    firstName: 'Sam',
    lastName: 'Lee',
@@ -172,6 +175,7 @@ test('notifications page, header bell, and portal notification API work end to e
  process.env.ALLOWED_EMAIL_DOMAINS = 'example.test';
 
  const adminAuth = (await store.consumeLogin(await store.issueLogin('admin@example.test'), 'admin@example.test'))!;
+ await addTeammate(store,'member@example.test');
  const memberAuth = (await store.consumeLogin(await store.issueLogin('member@example.test'), 'admin@example.test'))!;
  const member = await store.updateProfile(memberAuth.user, {
   firstName: 'Jordan',

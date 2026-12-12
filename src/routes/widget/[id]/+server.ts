@@ -8,9 +8,10 @@ export const GET:RequestHandler=async({params})=>{
  const headers={'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
  try{
   const store=await getStore();
-  const [project,branding]=await Promise.all([store.visitorProject(params.id),store.getBranding()]);
+  const project=await store.visitorProject(params.id);
+  const branding=await store.forOrganization(project.organizationId).getBranding();
   const palette=deriveBrandPalette(branding.accentColor);
-  const borderColor=branding.accentColor===DEFAULT_BRANDING.accentColor?'#eddcdc':palette.light['--fn-border'];
+  const borderColor=branding.accentColor===DEFAULT_BRANDING.accentColor?undefined:palette.light['--fn-border'];
   return new Response(visitorWidget({
    projectId:params.id,
    portal:new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin,

@@ -1,3 +1,4 @@
+import {addTeammate} from './team-fixture.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {MongoMemoryServer} from 'mongodb-memory-server';
@@ -21,6 +22,7 @@ test('profiles include reported, assigned, commented and tagged feedback plus pr
  try{
   const store=new Store(client.db('profiles'));await store.init();
   const admin=(await store.consumeLogin(await store.issueLogin('admin@example.test'),'admin@example.test'))!.user;
+  await addTeammate(store,'sam@example.test');
   const person=(await store.consumeLogin(await store.issueLogin('sam@example.test'),'admin@example.test'))!.user;
   const id=String(person._id);
   const p=await store.createProject(admin,{name:'Active',origins:['https://example.test']});
@@ -42,7 +44,7 @@ test('profiles include reported, assigned, commented and tagged feedback plus pr
   assert.equal(profile.projects.find((p:any)=>p.name==='Active')?.feedbackCount,4);
   assert.ok(!profile.projects.some((p:any)=>String(p._id)===String(unrelated._id)));
   assert.ok(profile.feedback.every((r:any)=>!('screenshot' in r)&&!('participation' in r)));
-  await store.db.collection('reports').insertMany(Array.from({length:51},(_,i)=>({projectId:String(p._id),reporterId:id,title:'Extra '+i,status:'open',updatedAt:new Date()})));
+  await store.db.collection('reports').insertMany(Array.from({length:51},(_,i)=>({...store.scope,projectId:String(p._id),reporterId:id,title:'Extra '+i,status:'open',updatedAt:new Date()})));
   const first=await store.userProfile(id),second=await store.userProfile(id,2);assert.equal(first.total,55);assert.equal(first.feedback.length,50);assert.equal(second.feedback.length,5);assert.equal(new Set([...first.feedback,...second.feedback].map((r:any)=>String(r._id))).size,55);
   await assert.rejects(()=>store.userProfile('0'.repeat(24)),/User not found/);await assert.rejects(()=>store.userProfile(id,0),/Invalid profile page/);
  }finally{if(previous===undefined)delete process.env.ALLOWED_EMAIL_DOMAINS;else process.env.ALLOWED_EMAIL_DOMAINS=previous;await client.close();await mongo.stop();}
@@ -56,7 +58,9 @@ test('usernames are unique, normalized, editable and keep stored mention identit
  try{
   const store=new Store(client.db('usernames'));await store.init();
   const login=async(email:string)=>(await store.consumeLogin(await store.issueLogin(email),'admin@example.test'))!.user;
-  const admin=await login('admin@example.test'),member=await login('member@example.test');
+  const admin=await login('admin@example.test');
+  await addTeammate(store,'member@example.test');
+  const member=await login('member@example.test');
   assert.ok(admin.username);assert.notEqual(admin.username,member.username);
   const updated=await store.updateProfile(member,{firstName:' Sam ',lastName:' Lee ',username:'Sam_Lee'});
   assert.equal(updated.username,'sam_lee');assert.equal(updated.name,'Sam Lee');
@@ -69,7 +73,7 @@ test('usernames are unique, normalized, editable and keep stored mention identit
   const comment=await store.addComment(admin,String(report._id),'Ask @SAM_LEE, not @sam_lee_extra or @unknown.');
   assert.equal(comment.mentions.length,1);assert.equal(comment.mentions[0]._id,String(member._id));
   assert.equal(mentionParts(comment.body,comment.mentions).filter(part=>part.userId)[0].text,'@sam_lee');
-  await store.db.collection('comments').insertOne({reportId:String(report._id),authorId:String(admin._id),body:'Legacy @member@example.test',mentions:[{_id:String(member._id),email:member.email}],createdAt:new Date()});
+  await store.db.collection('comments').insertOne({...store.scope,reportId:String(report._id),authorId:String(admin._id),body:'Legacy @member@example.test',mentions:[{_id:String(member._id),email:member.email}],createdAt:new Date()});
   await store.updateProfile(member,{firstName:'Sam',lastName:'Lee',username:'sam_new'});
   const detail=await store.detail(String(report._id));assert.equal(mentionParts(detail.comments[0].body,detail.comments[0].mentions).find(part=>part.userId)?.userId,String(member._id));
   const legacy=detail.comments.find(entry=>entry.body.startsWith('Legacy'));assert.equal(mentionParts(legacy!.body,legacy!.mentions).map(part=>part.text).join(''),'Legacy @sam_new');

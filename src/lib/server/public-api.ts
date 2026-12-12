@@ -1,5 +1,6 @@
+import {DEFAULT_BRANDING} from '../branding.js';
 import {Problem,type ApiKeyScope} from './policy.js';
-import type {ApiKey} from './store.js';
+import type {ApiKey,Store} from './store.js';
 
 export const publicApiHeaders:Record<string,string>={
  'Cache-Control':'no-store',
@@ -21,6 +22,53 @@ export function extractApiKey(request:Request):string|null{
  }
  if(bearer&&headerKey&&bearer!==headerKey)throw new Problem(400,'Conflicting Authorization and X-API-Key headers','CONFLICTING_AUTH');
  return bearer||headerKey||null;
+}
+
+export async function authenticateApiRequest(root:Store,request:Request,getClientAddress:()=>string){
+ let rawKey:string|null=null;
+ try{rawKey=extractApiKey(request);}
+ catch(error){
+  await root.rate(`api-auth-ip:${getClientAddress()}`,30,15*60e3);
+  throw error;
+ }
+ if(!rawKey){
+  await root.rate(`api-auth-ip:${getClientAddress()}`,30,15*60e3);
+  throw new Problem(401,'API key required. Pass Authorization: Bearer <key> or X-API-Key: <key>.','UNAUTHORIZED');
+ }
+ const auth=await root.authenticateApiKey(rawKey);
+ if(!auth){
+  await root.rate(`api-auth-ip:${getClientAddress()}`,30,15*60e3);
+  throw new Problem(401,'Invalid, expired, or revoked API key','UNAUTHORIZED');
+ }
+ const {apiKey,store}=auth;
+ await store.rate(`api-key:${apiKey._id}`,120,60e3);
+ return auth;
+}
+
+export async function readBoundedText(request:Request,maxBytes:number){
+ const reader=request.body?.getReader();
+ let total=0;
+ const chunks:Uint8Array[]=[];
+ if(reader){
+  while(true){
+   const {done,value}=await reader.read();
+   if(done)break;
+   total+=value.length;
+   if(total>maxBytes){reader.releaseLock();throw new Problem(413,`Payload too large (${maxBytes} bytes max)`,'PAYLOAD_TOO_LARGE');}
+   chunks.push(value);
+  }
+ }
+ return Buffer.concat(chunks).toString();
+}
+
+export async function readJsonObject(request:Request,maxBytes=2900000):Promise<Record<string,any>>{
+ if(!request.headers.get('content-type')?.startsWith('application/json'))throw new Problem(415,'Content-Type: application/json required','UNSUPPORTED_MEDIA_TYPE');
+ const raw=await readBoundedText(request,maxBytes);
+ let body:unknown;
+ try{body=JSON.parse(raw||'{}');}
+ catch{throw new Problem(400,'Invalid JSON body','INVALID_JSON');}
+ if(!body||typeof body!=='object'||Array.isArray(body))throw new Problem(400,'JSON object required','INVALID_JSON');
+ return body as Record<string,any>;
 }
 
 export function requireScope(apiKey:ApiKey,scope:ApiKeyScope){
@@ -106,7 +154,7 @@ export function defaultErrorCode(status:number):string{
  return 'INTERNAL_ERROR';
 }
 
-export function openApiSpec(portal:string,appName='Field Notes'){
+export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
  return {
   openapi:'3.1.0',
   info:{

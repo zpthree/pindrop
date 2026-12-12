@@ -62,7 +62,7 @@ test('website visitors can submit only to enabled projects without access to pri
   const savedScreenshot=await fetch(screenshotUrl,{headers:cookie});
   assert.equal(savedScreenshot.status,200);
   assert.deepEqual(Buffer.from(await savedScreenshot.arrayBuffer()),Buffer.from(screenshot.split(',')[1],'base64'));
-  const guest=await store.db.collection('users').findOne({name:'Alex'});assert.ok(guest);assert.equal(guest.guest,true);assert.equal(guest.role,'member');
+  const guest=await store.db.collection('contacts').findOne({name:'Alex'});assert.ok(guest);assert.equal(guest.guest,true);assert.equal(guest.role,'member');
   assert.equal(guest.contactEmail,'alex@example.test');
   assert.equal((await store.userProfile(String(guest._id))).person.contactEmail,'alex@example.test');
   assert.equal(report.reporterId,String(guest._id));
@@ -77,11 +77,12 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.deepEqual(new Set(profile.feedback.map((item:any)=>item.page)),new Set([submission.page,otherPage]));
   assert.ok(profile.feedback.every((item:any)=>item.visitorSubmitted));
   const verified=(await store.consumeLogin(await store.issueLogin(submission.email),'admin@example.test'))!.user;
-  assert.ok(verified._id.equals(guest._id));
+  assert.ok(!verified._id.equals(guest._id),'unverified contact remains local to this organization');
   assert.equal(verified.guest,undefined);
   assert.equal(verified.name,undefined);
   assert.equal((await post('visitor-feedback/'+id,{...submission,name:'Different name'})).status,201);
-  assert.equal((await store.userProfile(String(verified._id))).total,3);
+  assert.equal((await store.userProfile(String(guest._id))).total,3);
+  await assert.rejects(store.userProfile(String(verified._id)),/User not found/);
   assert.equal((await post('reports/'+report._id,{status:'resolved'},{},'PATCH')).status,401);
   await store.db.collection('rates').deleteMany({});
   for(let i=0;i<20;i++)assert.equal((await post('visitor-feedback/'+id,submission)).status,201);

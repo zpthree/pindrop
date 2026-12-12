@@ -31,7 +31,6 @@ export const GET: RequestHandler = async (event) => {
   if (!/^[a-f0-9]{24}$/.test(id)) throw new Problem(404, 'Avatar not found');
   const avatar = await store.getUserAvatar(id);
   if (!avatar) throw new Problem(404, 'Avatar not found');
-  const immutable = event.url.searchParams.get('v') === avatar.version;
   return new Response(new Uint8Array(avatar.bytes), {
    status: 200,
    headers: {
@@ -40,7 +39,7 @@ export const GET: RequestHandler = async (event) => {
     'Content-Security-Policy': "default-src 'none'; sandbox",
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
-    'Cache-Control': immutable ? 'private, max-age=31536000, immutable' : 'private, no-store'
+    'Cache-Control': 'private, no-store'
    }
   });
  } catch (cause) {

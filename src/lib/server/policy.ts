@@ -3,10 +3,6 @@ export function allowedEmail(email: string, domains: string) {
  let value:string;try{value=normalizeEmail(email);}catch{return false;}
  return domains.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean).includes(value.split('@')[1]);
 }
-export function extensionWorkspaceEmail(email:string){
- const exact=(process.env.EXTENSION_WORKSPACE_EMAILS||'').split(',').map(value=>value.trim().toLowerCase()).filter(Boolean);
- return allowedEmail(email,process.env.ALLOWED_EMAIL_DOMAINS||'')||exact.includes(email.trim().toLowerCase());
-}
 export function tokenIsLive(token: {expiresAt:Date}, now = Date.now()) { return token.expiresAt.getTime() > now; }
 export class Problem extends Error { constructor(public status:number,message:string,public code?:string){super(message);} }
 export function textInput(value:unknown,name:string,max=500, min=1):string {
@@ -119,4 +115,11 @@ export function normalizeEmail(value:unknown) {
  const email=value.trim().toLowerCase();
  if(!/^[^\s@<> ,;:]+@[^\s@<> ,;:]+\.[^\s@<> ,;:]+$/.test(email))throw new Problem(400,'Invalid email');
  return email;
+}
+
+// Review links supply an editable hint, never proof of identity.
+export function reviewEmailHint(url:URL):string {
+ const email=url.searchParams.get('email');
+ if(!email)return '';
+ try{return normalizeEmail(email);}catch{return '';}
 }

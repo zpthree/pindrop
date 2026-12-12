@@ -1,3 +1,4 @@
+import {addTeammate} from './team-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MongoMemoryServer } from 'mongodb-memory-server';
@@ -47,6 +48,7 @@ test('profile pictures upload, replace, serve securely, propagate to user endpoi
  process.env.AUTH_CODE_SECRET = pepper;
 
  const admin = (await store.consumeLogin(await store.issueLogin('admin@example.test'), 'admin@example.test'))!;
+ await addTeammate(store,'member@example.test');
  const member = (await store.consumeLogin(await store.issueLogin('member@example.test'), 'admin@example.test'))!;
  await store.updateProfile(member.user, { firstName: 'Sam', lastName: 'Lee', username: 'sam_lee' });
  const project = await store.createProject(admin.user, { name: 'Avatar Demo', origins: ['https://demo.example.test'] });
@@ -133,13 +135,13 @@ test('profile pictures upload, replace, serve securely, propagate to user endpoi
   assert.match(pngUrl, new RegExp(`^/api/users/${memberId}/avatar\\?v=[a-f0-9]{16}$`));
   assert.equal('avatarVersion' in uploaded.user, false);
 
-  // Served image has strict security headers and immutable private caching when versioned.
+  // Served image has strict security headers and no caching across organizations.
   const served = await fetch(origin + pngUrl, { headers: { Cookie: adminCookie } });
   assert.equal(served.status, 200);
   assert.equal(served.headers.get('content-type'), 'image/png');
   assert.equal(served.headers.get('x-content-type-options'), 'nosniff');
   assert.match(served.headers.get('content-security-policy') || '', /default-src 'none'; sandbox/);
-  assert.equal(served.headers.get('cache-control'), 'private, max-age=31536000, immutable');
+  assert.equal(served.headers.get('cache-control'), 'private, no-store');
   assert.deepEqual(Buffer.from(await served.arrayBuffer()), ONE_PIXEL_PNG);
 
   const unversioned = await fetch(`${origin}/api/users/${memberId}/avatar`, { headers: { Cookie: adminCookie } });
