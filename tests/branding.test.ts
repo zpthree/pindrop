@@ -1,3 +1,4 @@
+import {addTeammate} from './team-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MongoMemoryServer } from 'mongodb-memory-server';
@@ -81,10 +82,11 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
  process.env.AUTH_CODE_SECRET = pepper;
 
  const admin = (await store.consumeLogin(await store.issueLogin('admin@example.test'), 'admin@example.test'))!;
+ await addTeammate(store,'member@example.test');
  const member = (await store.consumeLogin(await store.issueLogin('member@example.test'), 'admin@example.test'))!;
  const project = await store.createProject(admin.user, { name: 'Acme Web', origins: ['https://acme.example.test'] });
  await store.setVisitorFeedback(admin.user, String(project._id), true);
- const invite = await store.createInvitation(admin.user, { projectId: String(project._id), rules: ['reviewer@example.test'] });
+ const invite = await store.createReviewRequest(admin.user, { projectId: String(project._id), pages: ['https://acme.example.test/'], recipients: ['reviewer@example.test'] });
 
  const mailDir = resolve('.private-mail');
  const beforeMail = new Set(existsSync(mailDir) ? readdirSync(mailDir) : []);
@@ -127,10 +129,10 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
   const initialRes = await fetch(origin + '/api/branding');
   assert.equal(initialRes.status, 200);
   const initial = await initialRes.json();
-  assert.equal(initial.appName, 'Field Notes');
+  assert.equal(initial.appName, 'pindrop');
   assert.equal(initial.accentColor, '#fa383f');
   assert.equal(initial.logoUrl, null);
-  assert.equal((await fetch(origin + '/api/branding/logo')).status, 404);
+  assert.equal((await fetch(origin + '/api/branding/logo', { headers: adminJson })).status, 404);
 
   // Unauthenticated, non-admin, and cross-origin mutations are rejected.
   assert.equal((await fetch(origin + '/api/branding', { method: 'PATCH', headers: { Origin: origin, 'Content-Type': 'application/json' }, body: JSON.stringify({ appName: 'Nope' }) })).status, 401);
@@ -183,28 +185,27 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
   const withFavicon = await faviconUpload.json();
   assert.match(withFavicon.faviconUrl, /^\/api\/branding\/favicon\?v=[a-f0-9]{16}$/);
 
-  // Uploaded assets serve securely with sandbox CSP and immutable caching when versioned.
-  const servedLogo = await fetch(origin + withLogo.logoUrl);
+  // Uploaded assets serve securely with sandbox CSP and membership checks even when versioned.
+  assert.equal((await fetch(origin + withLogo.logoUrl)).status, 401);
+  const servedLogo = await fetch(origin + withLogo.logoUrl, { headers: adminJson });
   assert.equal(servedLogo.status, 200);
   assert.equal(servedLogo.headers.get('content-type'), 'image/png');
   assert.equal(servedLogo.headers.get('x-content-type-options'), 'nosniff');
   assert.match(servedLogo.headers.get('content-security-policy') || '', /sandbox/);
-  assert.match(servedLogo.headers.get('cache-control') || '', /immutable/);
+  assert.match(servedLogo.headers.get('cache-control') || '', /no-store/);
   assert.deepEqual(Buffer.from(await servedLogo.arrayBuffer()), ONE_PIXEL_PNG);
 
-  const servedFavicon = await fetch(origin + withFavicon.faviconUrl);
+  const servedFavicon = await fetch(origin + withFavicon.faviconUrl, { headers: memberJson });
   assert.equal(servedFavicon.status, 200);
   assert.equal(servedFavicon.headers.get('content-type'), 'image/svg+xml');
   assert.match(servedFavicon.headers.get('content-security-policy') || '', /default-src 'none'; sandbox/);
 
-  // SSR pages reflect custom name, color, headline, logo, and favicon.
-  const loginHtml = await (await fetch(origin + '/login')).text();
-  assert.ok(loginHtml.includes('Sign in · Acme Feedback'));
-  assert.ok(loginHtml.includes('Acme QA Portal'));
-  assert.ok(loginHtml.includes('Visual feedback for every Acme team.'));
-  assert.ok(loginHtml.includes('--fn-accent:#2563eb'));
-  assert.ok(loginHtml.includes(withLogo.logoUrl));
-  assert.ok(loginHtml.includes(withFavicon.faviconUrl));
+  // Shared sign-in and marketing pages must not inherit any organization branding.
+  for (const path of ['/', '/login?login=inert', '/style-guide', '/privacy', '/chrome-extension-privacy', '/terms']) {
+   const html = await (await fetch(origin + path, { headers: adminJson })).text();
+   assert.ok(html.includes('pindrop'));
+   for (const value of ['Acme', '--fn-accent:#2563eb', withLogo.logoUrl, withFavicon.faviconUrl]) assert.ok(!html.includes(value));
+  }
 
   const profileHtml = await (await fetch(origin + '/settings/profile', { headers: { Cookie: 'feedback_session=' + admin.token } })).text();
   assert.ok(profileHtml.includes('Profile · Acme Feedback'));
@@ -218,25 +219,25 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
   assert.ok(apiAccessHtml.includes('API access · Acme Feedback'));
   assert.ok(apiAccessHtml.includes('API access'));
 
-  const devicesHtml = await (await fetch(origin + '/settings/devices', { headers: { Cookie: 'feedback_session=' + admin.token } })).text();
-  assert.ok(devicesHtml.includes('Browser devices · Acme Feedback'));
-  assert.ok(devicesHtml.includes('Acme Feedback extension'));
+  const reviewsHtml = await (await fetch(origin + '/settings/reviews', { headers: { Cookie: 'feedback_session=' + admin.token } })).text();
+  assert.ok(reviewsHtml.includes('Review guides · Acme Feedback'));
+  assert.doesNotMatch(reviewsHtml, /extension|Browser devices/i);
 
   const joinHtml = await (await fetch(origin + '/join/' + invite.token)).text();
-  assert.ok(joinHtml.includes('Join Acme Web · Acme Feedback'));
+  assert.ok(joinHtml.includes('Review Acme Web · Acme Feedback'));
   assert.ok(joinHtml.includes('--fn-accent:#2563eb'));
 
   // Visitor widget uses the custom accent color.
   const widgetJs = await (await fetch(origin + '/widget/' + project._id)).text();
   assert.ok(widgetJs.includes('#2563eb'));
 
-  // Public API reflects the white-labeled app name.
+  // Public API discovery is generic.
   const v1 = await (await fetch(origin + '/api/v1')).json();
-  assert.equal(v1.name, 'Acme Feedback Issues API');
+  assert.equal(v1.name, 'pindrop Issues API');
   const spec = await (await fetch(origin + '/api/v1/openapi.json')).json();
-  assert.equal(spec.info.title, 'Acme Feedback Issues API');
+  assert.equal(spec.info.title, 'pindrop Issues API');
 
-  // Sign-in email uses the custom app name in its subject.
+  // Sign-in email uses the platform name in its subject.
   const mailReq = await fetch(origin + '/api/auth/request', {
    method: 'POST',
    headers: { Origin: origin, 'Content-Type': 'application/json' },
@@ -246,7 +247,7 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
   const newMailFiles = readdirSync(mailDir).filter(name => !beforeMail.has(name));
   assert.ok(newMailFiles.length >= 1, 'login email written');
   const mailPayload = JSON.parse(readFileSync(resolve(mailDir, newMailFiles[newMailFiles.length - 1]), 'utf8'));
-  assert.equal(mailPayload.subject, 'Sign in to Acme Feedback');
+  assert.equal(mailPayload.subject, 'Sign in to pindrop');
 
   // Removing logo clears only the logo.
   const delLogo = await fetch(origin + '/api/branding/logo', {
@@ -257,7 +258,7 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
   const afterLogoDel = await delLogo.json();
   assert.equal(afterLogoDel.logoUrl, null);
   assert.equal(afterLogoDel.faviconUrl, withFavicon.faviconUrl);
-  assert.equal((await fetch(origin + '/api/branding/logo')).status, 404);
+  assert.equal((await fetch(origin + '/api/branding/logo', { headers: adminJson })).status, 404);
 
   // Reset restores all defaults and clears remaining assets.
   const resetRes = await fetch(origin + '/api/branding', {
@@ -267,11 +268,11 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
   });
   assert.equal(resetRes.status, 200);
   const reset = await resetRes.json();
-  assert.equal(reset.appName, 'Field Notes');
+  assert.equal(reset.appName, 'pindrop');
   assert.equal(reset.accentColor, '#fa383f');
   assert.equal(reset.logoUrl, null);
   assert.equal(reset.faviconUrl, null);
-  assert.equal((await fetch(origin + '/api/branding/favicon')).status, 404);
+  assert.equal((await fetch(origin + '/api/branding/favicon', { headers: adminJson })).status, 404);
  } finally {
   if (app.exitCode === null) {
    const done = new Promise(resolve => app.once('exit', resolve));

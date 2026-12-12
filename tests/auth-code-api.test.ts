@@ -19,34 +19,77 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.equal((await post('auth/code',{email:'x@example.test',code:'123456'},'https://evil.test')).status,403);
   assert.equal((await post('auth/request',{email:'x@closed.test'})).status,403);
   const mail=await delivery(' ADMIN@example.test ');assert.ok(/^\d{6}$/.test(mail.code));assert.equal(mail.to,'admin@example.test');
+  assert.ok(mail.html.includes('href="'+mail.link+'"') && mail.html.includes('>'+mail.code+'<'));
+  assert.ok(mail.html.includes('data:image/png;base64,') && !mail.html.includes('src="cid:'));
   const response=await post('auth/code',{email:'ADMIN@example.test',code:mail.code});assert.equal(response.status,200);
   const payload=await response.json();assert.equal(payload.user.role,'admin');assert.ok(!('token'in payload)&&!('code'in payload));
   const cookie=response.headers.get('set-cookie')||'';assert.ok(/HttpOnly/i.test(cookie)&&/SameSite=Lax/i.test(cookie)&&/Path=\//i.test(cookie)&&/; Secure/i.test(cookie));
   const token=new URL(mail.link).searchParams.get('login');const reuse=await post('auth/consume',{token});assert.equal(reuse.status,401);assert.equal((await reuse.json()).code,'INVALID_LOGIN');
-  // Invitation links are public; issuing them requires an admin portal session.
+  // A valid portal session cannot create device codes or issue old sign-in links.
   const sessionCookie=cookie.split(';')[0];
-  async function adminPost(path:string,body:any){return fetch(origin+'/api/'+path,{method:'POST',headers:{Origin:portalOrigin,Cookie:sessionCookie,'Content-Type':'application/json'},body:JSON.stringify(body)});}
-  assert.equal((await post('invitations',{projectId:'000000000000000000000000',rules:['guest@outside.test']})).status,401);
-  const project=await (await adminPost('projects',{name:'Invitation test',origins:['https://website.test']})).json();
-  const invitationResponse=await adminPost('invitations',{projectId:project._id,rules:['guest@outside.test'],hours:24});assert.equal(invitationResponse.status,201);
-  const invitation=await invitationResponse.json();const inviteToken=invitation.url.split('/').pop();
-  const landing=await fetch(origin+'/join/'+inviteToken);assert.equal(landing.status,200);const html=await landing.text();assert.ok(html.includes('Invitation test')&&html.includes('Download Field Notes'));assert.ok(!html.includes('guest@outside.test'));
   const before=new Set(await readdir('.private-mail'));
-  assert.equal((await post('invitations/'+inviteToken+'/request',{email:'blocked@outside.test'})).status,200);
+  for(const path of ['extension/sign-in','invitations','invitations/'+'a'.repeat(43)+'/request','pair/request','pair/exchange']){
+   const response=await fetch(origin+'/api/'+path,{method:'POST',headers:{Origin:portalOrigin,Cookie:sessionCookie,'Content-Type':'application/json'},body:'{}'});
+   assert.equal(response.status,404,path);
+  }
   assert.equal((await readdir('.private-mail')).length,before.size);
-  assert.equal((await post('invitations/'+inviteToken+'/request',{email:'guest@outside.test'})).status,200);
-  const extensionMail=(await readdir('.private-mail')).find(f=>!before.has(f))!;files.push(extensionMail);
-  const delivered=JSON.parse(await readFile('.private-mail/'+extensionMail,'utf8'));assert.match(delivered.code,/^\d{8}$/);assert.ok(!delivered.link);
   const {bundledExtensionOrigin}=await import('../src/lib/server/bundled-extension.js');
-  const exchange=await post('pair/exchange',{email:'guest@outside.test',code:delivered.code},bundledExtensionOrigin);assert.equal(exchange.status,200);const device=await exchange.json();
-  const deviceHeaders={Origin:bundledExtensionOrigin,Authorization:'Bearer '+device.token};
-  const deviceMe=await fetch(origin+'/api/me',{headers:deviceHeaders});assert.equal(deviceMe.status,200);assert.equal((await deviceMe.json()).user.email,'guest@outside.test');
-  assert.equal((await fetch(origin+'/api/users',{headers:deviceHeaders})).status,403);
-  assert.equal((await post('pair/exchange',{email:'guest@outside.test',code:delivered.code},bundledExtensionOrigin)).status,401);
-  const invitations=await (await fetch(origin+'/api/invitations',{headers:{Cookie:sessionCookie}})).json();
-  assert.ok(!('hash'in invitations[0]));
-  const revoked=await fetch(origin+'/api/invitations/'+invitations[0]._id,{method:'DELETE',headers:{Cookie:sessionCookie,Origin:portalOrigin,'Content-Type':'application/json'},body:'{}'});assert.equal(revoked.status,200);
-  assert.equal((await fetch(origin+'/api/me',{headers:deviceHeaders})).status,401);assert.equal((await fetch(origin+'/join/'+inviteToken)).status,410);
+  // Private previews allow the packaged worker, without ever accepting its portal cookies.
+  const other='chrome-extension://'+'a'.repeat(32);
+  for(const path of ['me','projects']){
+   const preflight=(Origin:string)=>fetch(origin+'/api/'+path,{method:'OPTIONS',headers:{Origin,
+    'Access-Control-Request-Method':'GET','Access-Control-Request-Headers':'authorization,x-fieldnote-extension'}});
+   const allowed=await preflight(bundledExtensionOrigin);
+   assert.equal(allowed.status,204);
+   assert.equal(allowed.headers.get('access-control-allow-origin'),bundledExtensionOrigin);
+   assert.equal(allowed.headers.get('access-control-allow-credentials'),null);
+   assert.match(allowed.headers.get('access-control-allow-headers')!,/Authorization.*X-Fieldnote-Extension/i);
+   const blocked=await preflight(other);
+   assert.equal(blocked.status,403);assert.equal(blocked.headers.get('access-control-allow-origin'),null);
+   assert.equal((await fetch(origin+'/api/'+path,{headers:{Origin:bundledExtensionOrigin,Cookie:sessionCookie}})).status,401);
+  }
+  assert.equal((await post('pair/exchange',{},bundledExtensionOrigin)).status,403);
+  for(const header of ['Origin','X-Fieldnote-Extension']){
+   const request=await fetch(origin+'/api/me',{headers:{Cookie:sessionCookie,Authorization:'Bearer '+'a'.repeat(43),[header]:bundledExtensionOrigin}});
+   assert.equal(request.status,401);
+   assert.equal(request.headers.get('access-control-allow-origin'),bundledExtensionOrigin);
+  }
+  const project=await fetch(origin+'/api/projects',{method:'POST',headers:{Origin:portalOrigin,Cookie:sessionCookie,'Content-Type':'application/json'},body:JSON.stringify({name:'Preview',origins:['https://sample.test']})});
+  assert.equal(project.status,201);
+  const callback='/auth/extension-callback?state='+'a'.repeat(64);
+  const login=await fetch(origin+callback,{redirect:'manual'});
+  assert.equal(login.status,303);
+  assert.equal(login.headers.get('location'),'/login?next='+encodeURIComponent(callback));
+  const web={Cookie:sessionCookie,Origin:portalOrigin,'Content-Type':'application/json'};
+  const mint=(headers:Record<string,string>=web)=>fetch(origin+callback,{method:'POST',headers,body:'{}'});
+  assert.equal((await fetch(origin+callback+'&extra=1',{headers:web})).status,400);
+  assert.equal((await mint({...web,Origin:'https://evil.test'})).status,403);
+  assert.equal((await mint({...web,Cookie:''})).status,401);
+  const page=await fetch(origin+callback,{headers:web});
+  assert.equal(page.status,200);
+  assert.equal(page.headers.get('referrer-policy'),'no-referrer');
+  assert.match(page.headers.get('cache-control')!,/no-store/);
+  assert.equal(await db.collection('devices').countDocuments(),0);
+  const issued=await mint();assert.equal(issued.status,200);
+  const device=await issued.json();assert.equal(device.user,payload.user._id);
+  assert.match(device.token,/^[A-Za-z0-9_-]{43}$/);
+  assert.ok(!sessionCookie.includes(device.token));
+  const otherDevice=await (await mint()).json();
+  assert.notEqual(otherDevice.token,device.token);
+  const deviceGet=(path:string,header='Origin',token=device.token)=>fetch(origin+'/api/'+path,{headers:{[header]:bundledExtensionOrigin,Authorization:'Bearer '+token}});
+  assert.equal((await (await deviceGet('me')).json()).user.email,'admin@example.test');
+  const projects=await (await deviceGet('projects','X-Fieldnote-Extension')).json();
+  assert.equal(projects.length,1);assert.equal(projects[0]._id,(await project.json())._id);
+  assert.equal((await deviceGet('api-keys')).status,403);
+  assert.equal((await deviceGet('organizations')).status,403);
+  const logout=await fetch(origin+'/api/auth/logout',{method:'POST',headers:{...web,Origin:bundledExtensionOrigin,Authorization:'Bearer '+device.token},body:'{}'});
+  assert.equal(logout.status,200);
+  assert.equal(logout.headers.get('set-cookie'),null);
+  assert.equal((await deviceGet('projects')).status,401);
+  assert.equal((await deviceGet('me','Origin',otherDevice.token)).status,200);
+  assert.equal((await fetch(origin+'/api/me',{headers:web})).status,200);
+  await db.collection('devices').updateMany({},{$set:{expiresAt:new Date(0)}});
+  assert.equal((await deviceGet('me','Origin',otherDevice.token)).status,401);
   await db.collection('rates').deleteMany({});
   for(let i=0;i<10;i++)assert.equal((await post('auth/code',{email:'missing@example.test',code:'000000'})).status,401);
   assert.equal((await post('auth/code',{email:' MISSING@example.test ',code:'000000'})).status,429);

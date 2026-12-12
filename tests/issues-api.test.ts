@@ -1,3 +1,4 @@
+import {addTeammate} from './team-fixture.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {MongoMemoryServer} from 'mongodb-memory-server';
@@ -48,6 +49,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
  process.env.AUTH_CODE_SECRET=pepper;
 
  const admin=(await store.consumeLogin(await store.issueLogin('admin@example.test'),'admin@example.test'))!;
+ await addTeammate(store,'member@example.test');
  const member=(await store.consumeLogin(await store.issueLogin('member@example.test'),'admin@example.test'))!;
  const projectA=await store.createProject(admin.user,{name:'Portal Alpha',origins:['https://alpha.example.test']});
  const projectB=await store.createProject(admin.user,{name:'Portal Beta',origins:['https://beta.example.test']});
@@ -188,7 +190,12 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   const duplicateBody=await duplicateRes.json();
   assert.equal(duplicateBody.created,false);
   assert.equal(duplicateBody.issue.id,createdBody.issue.id);
-  assert.equal(duplicateBody.issue.title,'Billing page throws 500');
+  assert.deepEqual(duplicateBody.issue,{id:createdBody.issue.id});
+  const readableRetry=await fetch(origin+'/api/v1/issues',{
+   method:'POST',headers:{'X-API-Key':fullKey.token,'Content-Type':'application/json'},
+   body:JSON.stringify({projectId:projectAId,title:'Duplicate retry',externalId:'ZD-1001'})
+  });
+  assert.equal((await readableRetry.json()).issue.title,'Billing page throws 500');
 
   // Same externalId in a different project succeeds with workspace key (requires projectId).
   assert.equal((await fetch(origin+'/api/v1/issues',{method:'POST',headers:{Authorization:'Bearer '+fullKey.token,'Content-Type':'application/json'},body:JSON.stringify({title:'Missing project'})})).status,400);
@@ -229,7 +236,10 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
    body:JSON.stringify({status:'in_progress',assigneeEmails:['member@example.test','admin@example.test']})
   });
   assert.equal(patchRes.status,200);
-  const patchedIssue=(await patchRes.json()).issue;
+  assert.deepEqual(await patchRes.json(),{issue:{id:createdBody.issue.id}});
+  const patchedIssue=(await (await fetch(origin+'/api/v1/issues/'+createdBody.issue.id,{
+   headers:{'X-API-Key':readOnly.token}
+  })).json()).issue;
   assert.equal(patchedIssue.status,'in_progress');
   assert.deepEqual(patchedIssue.assigneeIds,[String(member.user._id),String(admin.user._id)]);
   assert.equal(patchedIssue.assigneeId,String(member.user._id));
@@ -244,12 +254,17 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
    body:JSON.stringify({body:'Customer confirmed this happens every time.',author:{email:'customer@outside.test',name:'Jordan Rivera'}})
   });
   assert.equal(commentRes.status,201);
+  const receipt=(await commentRes.json()).comment;
+  assert.deepEqual(Object.keys(receipt).sort(),['id','issueId']);
+  assert.equal(receipt.issueId,createdBody.issue.id);
 
   const detailRes=await fetch(origin+'/api/v1/issues/'+createdBody.issue.id,{headers:{Authorization:'Bearer '+readOnly.token}});
   assert.equal(detailRes.status,200);
   const detail=await detailRes.json();
   assert.equal(detail.issue.status,'in_progress');
   assert.equal(detail.comments.length,1);
+  assert.equal(detail.comments[0].unverifiedAuthor,true);
+  assert.equal(detail.comments[0].id,receipt.id);
   assert.equal(detail.comments[0].body,'Customer confirmed this happens every time.');
 
   // Created issue and API access page render properly in the portal UI.
@@ -275,6 +290,10 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   const revokeRes=await fetch(origin+'/api/api-keys/'+writeOnly.key._id,{method:'DELETE',headers:adminHeaders,body:'{}'});
   assert.equal(revokeRes.status,200);
   assert.equal((await fetch(origin+'/api/v1/me',{headers:{Authorization:'Bearer '+writeOnly.token}})).status,401);
+
+  await store.organizations.change(store.organizationId,admin.user.email,member.user.email,'admin');
+  await store.organizations.change(store.organizationId,member.user.email,admin.user.email,'member');
+  assert.equal((await fetch(origin+'/api/v1/me',{headers:{'X-API-Key':fullKey.token}})).status,401);
 
   // Brute-force invalid API key attempts hit rate limiting.
   await store.db.collection('rates').deleteMany({});

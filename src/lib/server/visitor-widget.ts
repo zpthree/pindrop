@@ -1,4 +1,4 @@
-import {findPinAnchor,pinForPoint,selectorForPin,type PagePin} from '../../../extension/src/pin-anchor';
+import {findPinAnchor,pinForPoint,selectorForPin,type PagePin} from '../pin-anchor';
 import {feedbackPng} from '../feedback-image';
 import {readIssueLocation} from '../issue-location';
 
@@ -45,15 +45,12 @@ async function captureViewport(anchor:Element,pin:PagePin,host:HTMLElement,isCur
 }
 
 function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorForPin,makePin:typeof pinForPoint,findAnchor:typeof findPinAnchor,capture:typeof captureViewport,encode:typeof feedbackPng,readLocation:typeof readIssueLocation){
- const script=document.currentScript;
- if(document.getElementById('fieldnote-extension')){script?.remove();return;}
- script?.setAttribute('data-fieldnotes-widget','');
  if(!config.origins.includes(location.origin)||document.getElementById('fieldnotes-visitor-'+config.projectId))return;
  const host=document.createElement('div');host.id='fieldnotes-visitor-'+config.projectId;
  const shadow=host.attachShadow({mode:'open'});
  const accent=config.accentColor||'#fa383f';
  const accentContrast=config.accentContrast||'#ffffff';
- const border=config.borderColor||'#eddcdc';
+ const border=config.borderColor||'#e7dede';
  const style=document.createElement('style');style.textContent=`
  :host{all:initial;position:fixed;inset:0;overflow:clip;pointer-events:none;z-index:2147483646}
  *{box-sizing:border-box}button{display:flex;align-items:center;gap:9px;border:2px solid white;border-radius:28px;background:${accent};color:${accentContrast};padding:12px 18px;box-shadow:0 4px 24px #2b121433;cursor:pointer;font:600 14px system-ui}
@@ -67,7 +64,7 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
  .pin{position:fixed;z-index:1;display:grid;place-items:center;width:26px;height:26px;border:2px solid white;border-radius:50%;background:${accent};color:${accentContrast};box-shadow:0 2px 7px #0004;pointer-events:none;font:bold 15px system-ui}
  .draft-pin{transform:translate(-50%,-50%)}
  .issue-pin{font:12px system-ui;transform:translate(-50%,-50%);outline:3px solid ${accent};outline-offset:3px}
- .picker-panel{position:fixed;pointer-events:auto;bottom:20px;right:48px;width:min(380px,calc(100vw - 64px));padding:20px;border:1px solid ${border};border-radius:16px;background:white;color:#2d2223;box-shadow:0 12px 48px #2b121433;font:14px/1.5 system-ui}
+ .picker-panel{position:fixed;pointer-events:auto;bottom:20px;right:48px;width:min(380px,calc(100vw - 64px));padding:20px;border:1px solid ${border};border-radius:16px;background:white;color:#2a2324;box-shadow:0 12px 48px #2b121433;font:14px/1.5 system-ui}
  .picker-panel h2{font-size:19px;margin:0}
  [hidden]{display:none!important}`;
  const button=document.createElement('button');button.type='button';button.className='launcher';button.setAttribute('aria-expanded','false');button.setAttribute('aria-label','Leave feedback');
@@ -130,15 +127,6 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
   });
  }
  const pageChanges=new MutationObserver(positionDraft);
- const listeners=new AbortController();
- const {signal}=listeners;
- document.addEventListener('fieldnotes-extension-ready',()=>{
-  listeners.abort();
-  if(activeCapture)activeCapture.cancelled=true;
-  pageChanges.disconnect();findIssue.disconnect();
-  clearTimeout(locateTimer);cancelAnimationFrame(positionFrame);
-  host.remove();
- },{signal,once:true});
  function openForm(){
   frame.inert=false;drawer.classList.add('open');button.setAttribute('aria-expanded','true');frame.focus();
   if(draft&&document.body)pageChanges.observe(document.body,{subtree:true,childList:true,characterData:true,attributes:true});
@@ -173,14 +161,14 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
   if(cursorPin.hidden)return;
   cursorPin.style.left=Math.max(0,Math.min(innerWidth-28,event.clientX+14))+'px';
   cursorPin.style.top=Math.max(0,Math.min(innerHeight-28,event.clientY+14))+'px';
- },{capture:true,signal});
- document.addEventListener('pointerleave',()=>{cursorPin.hidden=true;},{signal});
- window.addEventListener('blur',()=>{cursorPin.hidden=true;},{signal});
- window.addEventListener('scroll',positionDraft,{capture:true,passive:true,signal});
- window.addEventListener('resize',positionDraft,{signal});
- window.addEventListener('hashchange',readIssue,{signal});
- window.addEventListener('scroll',positionIssue,{capture:true,passive:true,signal});
- window.addEventListener('resize',positionIssue,{signal});
+ },{capture:true});
+ document.addEventListener('pointerleave',()=>{cursorPin.hidden=true;});
+ window.addEventListener('blur',()=>{cursorPin.hidden=true;});
+ window.addEventListener('scroll',positionDraft,{capture:true,passive:true});
+ window.addEventListener('resize',positionDraft);
+ window.addEventListener('hashchange',readIssue);
+ window.addEventListener('scroll',positionIssue,{capture:true,passive:true});
+ window.addEventListener('resize',positionIssue);
  document.addEventListener('click',event=>{
   if(pickerPanel.hidden||event.composedPath().includes(host))return;
   event.preventDefault();event.stopImmediatePropagation();
@@ -191,7 +179,7 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
   const selector=selectElement(target);
   if(selector.length>1000||document.querySelectorAll(selector).length!==1){instructions.textContent='That element could not be pinned. Try a nearby spot.';return;}
   finishPicking(makePin(target,selector,rect,event.clientX,event.clientY));
- },{capture:true,signal});
+ },{capture:true});
  cancel.onclick=()=>finishPicking();
  window.addEventListener('message',async event=>{
   if(event.origin!==config.portal||event.source!==frame.contentWindow||frame.inert)return;
@@ -234,10 +222,10 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
    pickerPanel.hidden=false;
    cancel.focus();
   }
- },{signal});
+ });
  window.addEventListener('keydown',event=>{
   if(event.key==='Escape'&&!pickerPanel.hidden){event.preventDefault();event.stopPropagation();finishPicking();}
- },{capture:true,signal});
+ },{capture:true});
  shadow.addEventListener('keydown',event=>{if((event as KeyboardEvent).key==='Escape'&&!frame.inert&&(!activeCapture||activeCapture.cancelled))close();});
  shadow.append(style,drawer,cursorPin,draftPin,issuePin,pickerPanel);document.documentElement.append(host);
  readIssue();

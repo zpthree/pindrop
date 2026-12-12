@@ -16,8 +16,8 @@
  {/each}
 </div>
 <style>
- .theme-toggle{display:inline-flex;align-items:center;gap:4px;padding:4px;border:1px solid var(--fn-border);border-radius:12px;background:var(--fn-canvas)}
- .theme-toggle button{display:grid;place-items:center;flex:none;width:40px;height:36px;margin:0;padding:8px;border:0;border-radius:8px;background:transparent;color:var(--fn-muted);cursor:pointer;box-shadow:none}
+ .theme-toggle{display:inline-flex;align-items:center;gap:4px;padding:4px;border:1px solid var(--fn-border);border-radius:var(--fn-radius);background:var(--fn-canvas)}
+ .theme-toggle button{display:grid;place-items:center;flex:none;width:40px;height:36px;margin:0;padding:8px;border:0;background:transparent;color:var(--fn-muted);cursor:pointer;box-shadow:none}
  .theme-toggle button:hover{background:var(--fn-soft);color:var(--fn-accent-ink)}
  .theme-toggle button[aria-pressed=true]{background:var(--fn-accent);color:var(--fn-accent-contrast,white)}
  .theme-toggle button:focus-visible{outline:2px solid var(--fn-focus);outline-offset:2px}

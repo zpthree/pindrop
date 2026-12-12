@@ -1,6 +1,5 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { getStore } from '$lib/server/db';
 import { workspaceUser } from '$lib/server/uploads';
 import { requestGate } from '$lib/server/security';
 import { Problem, requireAdmin } from '$lib/server/policy';
@@ -29,13 +28,12 @@ function handleError(cause: unknown): Response {
  return json({ error: 'Service unavailable; check private server configuration' }, { status: 503, headers: BASE_HEADERS });
 }
 
-export const GET: RequestHandler = async ({ params, url }) => {
+export const GET: RequestHandler = async (event) => {
  try {
-  const kind = parseKind(params.asset);
-  const store = await getStore();
+  const kind = parseKind(event.params.asset);
+  const { store } = await workspaceUser(event);
   const asset = await store.getBrandingAsset(kind);
   if (!asset) throw new Problem(404, `No custom ${kind} configured`);
-  const immutable = url.searchParams.get('v') === asset.version;
   return new Response(new Uint8Array(asset.bytes), {
    status: 200,
    headers: {
@@ -44,7 +42,7 @@ export const GET: RequestHandler = async ({ params, url }) => {
     'Content-Security-Policy': "default-src 'none'; sandbox",
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
-    'Cache-Control': immutable ? 'public, max-age=31536000, immutable' : 'no-store'
+    'Cache-Control': 'private, no-store'
    }
   });
  } catch (cause) {

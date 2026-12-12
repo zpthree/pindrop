@@ -1,6 +1,42 @@
-# Field Notes — internal visual feedback MVP
+# pindrop — visual feedback for teams
 
-SvelteKit / TypeScript portal and JSON API, Svelte / TypeScript Chrome MV3 popup, and real MongoDB for all durable application data, including bounded PNG screenshot bytes. One internal workspace; all admitted members can access all projects. Admins create projects; members report, comment, change status, and assign members. Reporter identity is immutable and separate from assignee.
+pindrop keeps website, image and PDF feedback in a private inbox for each organization. The SvelteKit portal and JSON API use MongoDB for durable storage. The website widget captures notes and optional screenshots. The public homepage and sign-in screen use the pindrop brand.
+
+## Organizations and sign-in
+
+Set `APP_ORIGIN` to the canonical HTTPS origin and configure MongoDB, mail and `AUTH_CODE_SECRET` as described below. `ALLOWED_EMAIL_DOMAINS` permits sign-in and creating a new organization. Sharing a domain never enrolls new users in an existing team. An invitation or existing membership also permits sign-in, including for an address outside that list. Use `BOOTSTRAP_ADMIN_EMAIL` for the first administrator of the initial team. This exact address can claim the initial admin role once if the original team has no admin.
+
+Each verified account belongs to one organization at a time. Choose **Sign in** at `/` and follow the magic link or enter the six-digit code. Members go directly to their organization. An account with no membership can accept an invitation or create its first team. A valid session resumes without another code.
+
+Admins can open **Organization settings** from the profile menu or settings sidebar. **General** changes the organization name. **Members & invitations** manages the roster and roles. **White-labeling** controls the name, color, logo and favicon shown to that organization. The public homepage and sign-in page always use pindrop branding. To move an account to a different team, another admin must remove it first. For simultaneous access to two teams use separate email addresses.
+
+### Onboard a church team
+
+1. Have the church administrator sign in with an approved address that has no existing membership. Enter **Grace Church** and choose **Create organization**. The creator becomes its admin. If necessary, configure the church’s domain for sign-in first. This gives no access to any existing organization.
+2. Under **Projects**, create **Church website** with the exact site origin, for example `https://www.example.org`. Add any staging origin separately. Check the active organization before collecting feedback.
+3. Open **Organization settings → Members & invitations** and invite teammates by exact email. Choose **Member** for volunteers who report, discuss, assign and resolve issues. Choose **Admin** for people who also manage the roster, projects, invitations, branding and API keys. Everyone on the team can see all of its projects. Keep unrelated sites in separate organizations.
+4. The recipient signs in with the invited email and chooses **Join** within seven days. A forwarded email alone grants no access. Pending invitations can be revoked. If delivery fails, the invitation still appears when the intended recipient signs in. Revoke it and invite again to resend.
+5. An admin can change another member’s role or remove them. Another admin must change your own access, so the team always retains an administrator. Removing membership cuts off portal access. Demotion and removal also revoke their API keys there. Revoke any shared review links separately in **Organization settings → Review guides**.
+6. For public comments, enable visitor feedback on **Church website** and install its widget. Visitors can submit feedback without seeing the inbox.
+
+### Upgrade an existing installation
+
+Back up MongoDB and stop old application instances before starting the new version. Keep the existing database, domain list, bootstrap address and auth secret for the first startup. On first database access, the server tags legacy projects, reports, comments, notifications, uploads, invitations, sessions, devices and keys with the original organization. Existing IDs, feedback numbers, screenshot bytes, links and branding remain in place. Legacy admins and verified accounts from the previously allowed domains form the initial roster. Guest contacts and external reviewers do not receive portal membership. Review the roster and invite any missing teammates. Set the team name in **Organization settings → General**.
+
+If upgrading from a version that supported several teams per account, check for duplicate memberships first. Run this in mongosh against the app database.
+
+```js
+db.organizations.aggregate([
+  { $unwind: '$members' },
+  { $match: { 'members.expiresAt': { $exists: false } } },
+  { $group: { _id: '$members.email', teams: { $addToSet: '$name' }, count: { $sum: 1 } } },
+  { $match: { count: { $gt: 1 } } }
+])
+```
+
+Use the previous version to resolve any duplicates before upgrading. Give each organization a dedicated admin before removing extra memberships. The unique index prevents simultaneous joins or creations from giving one account two memberships. If conflicting records remain, initialization stops and leaves the rosters intact.
+
+The upgrade is resumable on standalone MongoDB. It only fills missing organization IDs and publishes the initial roster once. Repeated starts preserve role changes, removals and new teams. Avoid running older versions against upgraded data as they cannot enforce organization boundaries.
 
 ## Local development
 
@@ -24,9 +60,11 @@ PRIVATE_DEV_SETUP=true
 DEV_FILE_MAIL=true
 ```
 
-These synthetic values do not identify a real user. Never configure them on a publicly accessible instance. Admin rights are assigned only to the exact configured bootstrap email on its initial user creation; the first user is not automatically admin. If that account already exists as a member, changing the environment does not silently elevate it.
+These values are for isolated development. Use a private address and real mail configuration for your deployment.
 
-If you run the dev server behind a reverse proxy or custom hostname, set `APP_ORIGIN` to that origin and add its hostname to `VITE_ALLOWED_HOSTS` (and the full origin to `PREVIEW_ALLOWED_ORIGINS` when using `npm run preview:setup`).
+Before starting the preview, [generate a private authentication secret](#email-code-authentication-setup-and-focused-verification).
+
+If you run the dev server behind a reverse proxy or custom hostname, set `APP_ORIGIN` to that origin and add its hostname to `VITE_ALLOWED_HOSTS` (and the full origin to `PREVIEW_ALLOWED_ORIGINS` when using `npm run preview:setup`). An exported `APP_ORIGIN` takes precedence over the file. Check that the address printed at startup matches the address in the browser, including scheme and port.
 
 ```sh
 npm run preview:setup
@@ -38,27 +76,11 @@ At the portal, request a sign-in email for `admin@example.test`. The development
 
 Create a project with exact origins such as `https://example.test` and `http://localhost:3000`. Paths, queries, fragments, wildcards, credentials, and non-HTTP(S) schemes are rejected. A project may have up to 20 origins. Use **New feedback** to report a URL, reload to verify persistence, and open the report to comment, assign, or change status. Search, project, status, assignee, and environment filters combine. Canonical page identity normalizes URL serialization and removes only the fragment: query values and query order remain significant.
 
-## Chrome extension: invitations and sign-in
+## Project members and comments
 
-Signed-in workspace members can open **Browser devices → Sign in to the extension**, choose a project, and generate a code for their own account. Enter the displayed email and code in the extension. No invitation or additional email is needed. The code expires after 15 minutes and works once; browser access lasts seven days and can be revoked from Browser devices. The extension's **Sign in using application** button opens this page (and the application login when needed). External reviewers can continue using invitation email codes.
+In **Projects → Manage members**, admins can save up to 100 member email addresses. Manage access to the workspace separately under **Organization settings → Members & invitations**.
 
-Run `npm run build:extension` to build `extension/dist` and the downloadable `static/field-notes-extension.zip`. The manifest contains a public key so unpacked installs have the same ID on every machine; the server allows that bundled ID. `EXTENSION_ORIGINS` allows additional explicit extension IDs, such as a separately published Web Store build. Keep the manifest key when updating the preview.
-
-In **Projects → Manage members**, admins can save up to 100 exact member email addresses. Membership grants extension access to that project while the user has a valid sign-in, appears on user profiles, and makes existing users available for mentions. Use **Save and create sign-in link** for people who need to sign in; copy and share the generated link (no email is sent automatically). Removing a member removes this grant; workspace access and separately active invitations remain in effect.
-
-In **Browser devices**, admins choose a project, approved email addresses and/or exact domains, and a duration (1 hour, 24 hours by default, 3 days, or 7 days). Copy the generated link immediately; only its hash is stored. `/join/[token]` provides download/install instructions, an email-code request form, and usage instructions. Forwarding a link does not bypass the email approvals. Domains do not include subdomains.
-
-Each approved recipient receives an eight-digit, single-use code by email and enters their own email and code in the extension. Codes are HMAC-hashed; five wrong attempts lock a challenge. A resend replaces that email's earlier extension code, including codes for another invitation. Invitation, code, and browser access share the expiry measured from invitation creation. Revoking an invitation immediately disables all access it issued. Expired/revoked links return 410. Old shared pairing tokens/devices must sign in again. Portal email codes remain separate and expire in 15 minutes.
-
-Recipients become members and never inherit the inviter's admin identity. Workspace email domains can access all projects, as in the portal. Additional exact accounts may be configured in comma-separated `EXTENSION_WORKSPACE_EMAILS` for extension-only access to all projects; this does not enable portal sign-in or grant admin rights. Other external reviewers can access their pairing project, projects listing their email as a member, and projects with a current invitation approving their email or exact domain. Access is rechecked on every request. File feedback automatically selects the matching accessible project: exact file entries take priority over folders, then the most specific folder wins. Equally specific matches require a project choice. The PDF viewer stays bound to that selection. The original pairing invitation and device still control sign-in expiry and revocation. Extension credentials cannot become portal sessions. Device tokens remain in trusted extension storage and are hashed in MongoDB. A revoked/expired device is returned to sign-in. Extension requests may include hosting-service cookies for private preview access, but API authentication requires the scoped bearer token.
-
-The extension defaults to `APP_ORIGIN` at build time. Rebuild after changing it. Install from the invitation page or load `extension/dist` in Chrome Developer mode, then open the toolbar icon on any HTTP(S) website. Chrome asks for the portal host permission. The sidebar tab and pin visibility toggle work independently; Ctrl+Shift+Y (Mac Command+Shift+Y) starts a pin. Sidebar feedback groups all pages on the current website.
-
-For public distribution, publish the extension in the Chrome Web Store and set `EXTENSION_INSTALL_URL` to its `https://chromewebstore.google.com/…` listing. Otherwise invitations accurately show the preview download and Developer mode instructions. The portal must be accessible to recipients. Staging sends codes to Mailpit, **not recipients' inboxes**; configure production SMTP for external use.
-
-Comments support @username mentions. Set your first name, last name, and unique username in app or extension Settings. Type `@` and select a participant suggestion in the dashboard or extension. Suggestions include existing users with portal access or a live invitation for this project. Server validation stores only eligible identities as mentions. Mentions are displayed in the conversation; this does not send notification emails.
-
-Each tab keeps its activation-time project, page and environment in trusted extension session storage. Changing environments in another tab does not relabel an existing overlay. Pairing changes invalidate old contexts. Capture is discarded if tab/window activation changes during capture, including switching away and back. After a browser restart, re-activate manually or enable Active by default in Settings.
+Set your name and username in **Settings → Profile**. Type `@` in a comment and select a participant to mention them.
 
 Pins use a unique CSS selector and normalized element-relative offsets. New selectors prefer unique IDs and semantic attributes, then paths scoped to a stable ancestor. A tag/text signature checks the target and can recover existing pins after a structural change when exactly one visible element has matching text (ignoring whitespace differences). Ambiguous, missing, and changed-text anchors remain unanchored; text-free elements require their original selector. Pins disappear after page identity changes until activation/refresh. Dynamic content can invalidate anchors. Shadow DOM elements, cross-origin frames, closed browser pages, and full-page scrolling screenshots are outside this MVP. Screenshots capture only the visible viewport and are limited to 2 MiB PNG; an oversized capture fails explicitly rather than silently dropping the image. Avoid capturing sensitive content.
 
@@ -67,11 +89,11 @@ Pins use a unique CSS selector and normalized element-relative offsets. New sele
 ```sh
 npm test                 # behavioral tests, including real MongoDB integration
 npm run check            # Svelte + TypeScript diagnostics
-npm run build            # production portal + load-unpacked extension
+npm run build            # production portal
 npm run test:http        # isolated real-Mongo HTTP acceptance; port 5174 must be free
 ```
 
-The HTTP script starts its own app and real mongod, uses an isolated database, privately consumes a file-mail link without printing credentials, restarts the app to test durable sessions/reports, verifies exact screenshot byte readback, and exercises CSRF/CORS/device scope/revocation. It drops its isolated database and deletes its own mail file afterward. It never sends external email. First runs need network access for the mongod binary. Unit/integration tests use independent ephemeral real mongod processes; development data remains in `.data/mongo`.
+The HTTP script starts its own app and real mongod, uses an isolated database, privately consumes a file-mail link without printing credentials, restarts the app to test durable sessions/reports, verifies exact screenshot byte readback, and checks CSRF protection and rejects unsupported clients. It drops its isolated database and deletes its own mail file afterward. It never sends external email. First runs need network access for the mongod binary. Unit/integration tests use independent ephemeral real mongod processes; development data remains in `.data/mongo`.
 
 See [actual RED/GREEN evidence](docs/acceptance.md). Parent review should independently run check, build, and all tests; no claim of browser installation, visual browser testing, or SMTP delivery is made.
 
@@ -84,14 +106,12 @@ Configure Nodemailer with `SMTP_HOST`, `SMTP_PORT` (587 default), `SMTP_SECURE=t
 ## Security and honest MVP limits
 
 - API failures return JSON 401/403, not login redirects. Cookie mutations require the exact canonical Origin. Cookies are HttpOnly, SameSite=Lax, Secure in production (and HTTPS preview). Sessions expire after seven days; logout deletes the hashed session.
-- Authentication/rate-limit/device/session/link/project/report/comment/screenshot data lives in MongoDB. Rate limits are database-backed; login is bounded by client address and email. No third-party tracker, GitHub integration, outbound messaging, or embedded credential is included.
-- Server inputs are bounded, roles are checked, statuses are enumerated, assignees must exist, and screenshot bytes are embedded atomically with their report. Requests have a 2.9 MB streamed body cap. PNG signature/size are checked; there is no image transcoding or malware scanning pipeline.
-- Single workspace only. No invitations, member administration screen, project editing/deletion, password auth, SSO, attachments beyond PNG capture, notifications, audit history, pagination, or data export. Lists cap at 200 reports/projects, 300 comments per report, and 500 users. There is no total-storage quota/retention cleanup yet.
+- Authentication/rate-limit/device/session/link/project/report/comment/screenshot data lives in MongoDB. Rate limits are database-backed; login is bounded by client address and email. The configured mail transport handles login and review messages.
+- Server inputs are bounded, roles are checked, statuses are enumerated, assignees must exist, and screenshot bytes are embedded atomically with their report. JSON requests have a 2.9 MB streamed body cap. File reviews allow uploads of up to 10 MiB each. PNG signature/size are checked; there is no image transcoding or malware scanning pipeline.
+- The inbox shows 50 reports per page and conversations show up to 300 comments per page, starting with the most recent. The directory lists up to 500 visitor contacts per organization. Membership and pending invitations share a single MongoDB document per organization. There is no total storage quota or automatic cleanup of old uploads.
 - Pin signatures are conservative heuristics, not permanent DOM identity. Identical replacement elements cannot always be distinguished. Page query strings may contain sensitive information; operators should define a capture policy before production.
-- Modal keyboard focus trapping and richer accessibility testing remain follow-up work. Extension permission prompts and real page interactions need manual Chrome acceptance. Automatic activation is opt-in through extension Settings and available on all HTTP(S) websites with granted Chrome host access. With it disabled, newly opened sites require toolbar activation.
+- Modal keyboard focus trapping and richer accessibility testing remain follow-up work.
 - Generated artifacts, local configuration, private mail, binaries, and databases are ignored via `.gitignore`.
-
-Extension requests include an explicit `X-Fieldnote-Extension` identity hint for privileged Chrome fetches that omit Origin. This hint is not authentication: configured identity plus a scoped bearer (or single-use pairing secret) is still required, and cookies are ignored on that path. An untrusted supplied Origin is never overridden by the hint.
 
 ## Staging email capture (Mailpit)
 
@@ -104,7 +124,7 @@ MAILPIT_API_URL=http://mailpit:8025
 DEV_FILE_MAIL=false
 ```
 
-Staging always sends all application mail through the Mailpit HTTP Send API, tagged `field-notes-staging`, including in a staging production-Node build. Missing or unreachable Mailpit throws; there is no SMTP or file-mail fallback. Mailpit requires neither SMTP credentials nor a verified sender. The default capture-only sender is `Field Notes <staging@example.test>` when `MAIL_FROM` is unset.
+Staging always sends all application mail through the Mailpit HTTP Send API, tagged `field-notes-staging`, including in a staging production-Node build. Missing or unreachable Mailpit throws; there is no SMTP or file-mail fallback. Mailpit requires neither SMTP credentials nor a verified sender. The default capture-only sender is `pindrop <staging@example.test>` when `MAIL_FROM` is unset.
 
 `APP_ENV` describes the deployment environment independently of `NODE_ENV`. Production defaults to `APP_ENV=production`, retains configured TLS SMTP, and rejects a configured Mailpit endpoint rather than quietly sending somewhere unexpected. An invalid `APP_ENV` also fails closed.
 
@@ -112,7 +132,7 @@ Compose passes `APP_ENV` and `MAILPIT_API_URL` through; any staging container mu
 
 ## Email code authentication setup and focused verification
 
-Set `AUTH_CODE_SECRET` to an independently generated private value of at least 32 bytes before requesting login emails. Generate it once into the mode-0600 `.env` without printing it (after copying `.env.example`):
+Set `AUTH_CODE_SECRET` to an independently generated private value of at least 32 bytes before starting the preview or requesting login emails. Generate it once into the mode-0600 `.env` without printing it (after copying `.env.example`):
 
 ```sh
 node --input-type=module -e 'import fs from "node:fs"; import {randomBytes} from "node:crypto"; const p=".env", s=fs.readFileSync(p,"utf8"); if(!/^AUTH_CODE_SECRET=.+$/m.test(s)) fs.writeFileSync(p,s.replace(/^AUTH_CODE_SECRET=.*\n?/m,"").trimEnd()+"\nAUTH_CODE_SECRET="+randomBytes(48).toString("base64url")+"\n"); fs.chmodSync(p,0o600);'
@@ -129,46 +149,36 @@ node_modules/.bin/tsx --test --test-concurrency=1 tests/auth.test.ts tests/auth-
 PORTAL_ONLY=true xvfb-run -a node scripts/browser-acceptance.mjs
 ```
 
-The browser command preserves magic-link login, signs out, requests a fresh email, and signs in using the code. It checks rendered text controls and captures authenticated desktop/390px screenshots only after the code field is gone, plus an empty code-entry form (never the actual code). Portal-only mode explicitly skips extension scenarios; it does not claim the blocked real-toolbar flow passed.
-
-
-## Extension settings
-
-Open **Settings** from the feedback sidebar or the extension’s **Options** menu. **Active by default** starts off. Enable it and save to grant Chrome access to all HTTP(S) websites. The feedback tab then returns when a site is reopened or the browser restarts; new activations start with the sidebar collapsed. Disabling it prevents automatic activation of newly opened sites while leaving already active tabs usable. Preferences are local to this browser, bound to the portal/project, and reset on a new sign-in. Revoked or expired project access still prevents activation.
-
-**Pinning shortcut** shows the currently assigned command. **Change shortcut** opens Chrome’s native extension shortcut editor; returning to Settings refreshes the displayed assignment. Automatic site access does not itself grant Chrome’s temporary screenshot permission: use the pinning shortcut or invoke the extension toolbar before capturing a screenshot.
-
+The browser command preserves magic-link login, signs out, requests a fresh email, and signs in using the code. It checks rendered text controls and captures authenticated desktop/390px screenshots only after the code field is gone, plus an empty code-entry form (never the actual code).
 
 ## Feedback from website visitors
 
 In **Projects**, an admin can enable **Allow feedback from anyone on the website** and copy the generated embed code into that website’s HTML. Existing projects keep visitor access off until enabled. The widget mounts only on the project’s exact approved origins and opens a small feedback form in an isolated iframe. Visitors enter an email address and a summary. Name and details are optional. The form remembers the email and name in the browser for the same project and website when browser storage is available. Their current page URL is included automatically, and submissions appear in the team inbox with a visitor identity. Visitors can use **Pin feedback** to attach a location to their feedback. In desktop Chrome, **Capture & submit** asks visitors to share the current tab, then attaches its visible viewport and pin to the report. Visitors can also send feedback without an image.
 
-Public visitor access is submission-only: it does not reveal the inbox, comments, team directory, screenshots, or admin settings. Visitors supply their own contact details, which are visible to the team. Visitors cannot be assigned reports or suggested as email mentions. The server rechecks the setting and exact page origin on every submission, limits submissions per IP and project, and stops accepting submissions immediately when disabled. Existing email-code invitations and administrator sign-in remain available and unchanged.
+Public visitor access is submission-only: it does not reveal the inbox, comments, team directory, screenshots, or admin settings. Visitor contact details are stored per organization and kept separate from verified accounts. Visitors cannot be assigned reports or suggested as email mentions. The server rechecks the setting and exact page origin on every submission, limits submissions per IP and project, and stops accepting submissions immediately when disabled. Existing email-code invitations and administrator sign-in remain available and unchanged.
 
 The widget script and feedback form must be reachable by website visitors. Any private reverse-proxy or hosting login will still gate these resources regardless of the application’s no-sign-in mode. Website CSP must allow this app’s origin for scripts and frames.
 
 
 ## Screenshot pin overlays
 
-New extension captures save a clean viewport image plus a separate normalized `screenshotPin` position. This is independent of the element-relative page pin. The dashboard renders an HTML/CSS marker that scales with the displayed image, pulses briefly on opening, and can be highlighted again with **Locate pin**. **Pin color** saves a viewing preference in this browser; reduced-motion preferences disable the pulse.
+Website captures save a clean viewport image plus a separate normalized `screenshotPin` position. This is independent of the element-relative page pin. The dashboard renders an HTML/CSS marker that scales with the displayed image, pulses briefly on opening, and can be highlighted again with **Locate pin**. **Pin color** saves a viewing preference in this browser; reduced-motion preferences disable the pulse.
 
 Screenshot pin positions are set during capture and cannot be placed or moved in the dashboard. Older screenshots without separate coordinates display as saved, including any marker already baked into the image.
 
 ## Page review requests
 
-Admins can select **Request review** in the feedback top bar or a project card. Add up to 20 page URLs from that project's approved websites, up to 20 recipient email addresses, optional review notes, and a guide expiration. Preview the email before sending. Each recipient receives a separate email listing the pages and a shared review guide link.
+Admins can select **Request review** in the feedback top bar or a project card. Add up to 20 page URLs from that project's approved websites, up to 20 recipient email addresses, and optional review notes. Choose how long the guide stays available (1, 3, 7, or 28 days). The default is 3 days. Preview the email before sending. Each recipient receives a separate email with a personalized guide link. The link includes their email address and fills in the editable email field on feedback forms opened from the guide. External website URLs stay unchanged. When you copy a guide link for multiple reviewers, it omits the email address.
 
-Visitor-enabled projects offer direct, no-sign-in feedback links. Other projects use the existing extension installation and email-code instructions, restricted to the supplied recipients. Review guides reuse invitation expiry and revocation in Projects. Delivery results distinguish sent email, development/staging capture, and failures; the guide can also be copied manually. Staging continues to capture mail in Mailpit rather than deliver to external inboxes.
-
-**Hide feedback tab** in extension Settings pauses automatic activation and removes the side tab. Use the extension button to toggle a temporary sidebar on the right, or use the pinning shortcut. Toolbar-opened sidebars close on reload or navigation; they are not restored on reopened pages. Clicking a feedback item for another page still opens that specific item after navigation.
+Website and local file URLs require visitor feedback to be enabled for the project. Disabling visitor feedback stops website submissions through existing visitor guides. Uploaded images and PDFs can be reviewed on any project. Reviewers do not get inbox access. Admins can revoke links in **Organization settings → Review guides**. Delivery results distinguish sent email, preview capture, and failures. You can also copy the guide link manually.
 
 ## Appearance
 
-The app and extension default to **System**, following changes to your operating system's light/dark appearance. Choose **Light**, **Dark**, or **System** using the monitor, sun, and moon icon toggles in app Settings or extension Settings. Shared pages and the sign-in screen have centered footer toggles. The app preference is saved locally and shared across app tabs; the extension preference is saved separately in this browser and applies immediately to its popup, settings, sidebar, and pin details. Screenshots retain their original colors.
+In **Settings → Appearance**, choose **Light**, **Dark**, or **Auto**. Auto follows your operating system. Preferences are saved locally and shared across app tabs. Screenshots retain their original colors.
 
 ## Searchable dropdowns
 
-Select fields use a shared searchable dropdown in the app and extension. Arrow keys move through options; Enter selects, Escape closes, and Tab continues through the form. Menus open above scrolling panels, support empty results, and retain native form values and required-field validation underneath. Mobile and touch inputs, textareas, and dropdown search fields use at least 16px text to prevent focus zoom while leaving pinch zoom enabled.
+Select fields use a shared searchable dropdown in the app. Arrow keys move through options; Enter selects, Escape closes, and Tab continues through the form. Menus open above scrolling panels, support empty results, and retain native form values and required-field validation underneath. Mobile and touch inputs, textareas, and dropdown search fields use at least 16px text to prevent focus zoom while leaving pinch zoom enabled.
 
 ## Dashboard routes
 
@@ -179,39 +189,85 @@ The dashboard uses SvelteKit route pages and a shared authenticated layout:
 - `/projects` — project table and visitor-feedback settings.
 - `/settings/profile` — personal profile details (`/settings` redirects here).
 - `/settings/appearance` — light, dark, and automatic theme preferences.
-- `/settings/white-labeling` — workspace branding (`/settings/account` redirects here).
-- `/settings/api-access` — scoped API keys and `/api/v1` reference (`/api-access` redirects here).
-- `/settings/devices` — extension sign-in and paired browsers (`/devices` redirects here).
-- `/settings/invitations` — external reviewer invitation links.
+- `/settings/organization`, `/settings/organization/members` and `/settings/white-labeling` — organization name, team access and branding for admins.
+- `/settings/account` redirects to `/settings/api-access`.
+- `/settings/api-access` — scoped API keys and the `/api/v1` reference (`/api-access` redirects here).
+- `/settings/mcp-access` — chat setup, connected apps and personal MCP keys.
+- `/settings/reviews` — shared review guides and revocation for admins.
 - `/login` — sign-in, with a validated local `next` destination for protected deep links.
 
-The root redirects to `/inbox`; existing `/?login=...` email links still work. Navigation uses real links, so refresh, browser history, copied URLs, and opening a report in a new tab preserve the destination. Page loaders render initial data on the server and mutations invalidate only the relevant data. Public `/join/[token]` and `/feedback/[id]` forms retain their existing URLs and access rules.
+The root shows the public pindrop homepage. Existing `/?login=...` email links still work. Navigation uses real links, so refresh, browser history, copied URLs, and opening a report in a new tab preserve the destination. Page loaders render initial data on the server and mutations invalidate only the relevant data. Public review guides use `/join/[token]` and visitor feedback uses `/feedback/[id]`.
 
 ## Upload images and PDFs for review
 
-In **Request review**, choose a project and select **Images or PDFs**. PNG, JPEG, GIF, WebP, and PDF files up to 10 MB each are stored with the project in MongoDB. A review can include up to 20 files and page URLs combined. Send the review request to create the review guide. Uploaded files do not need to match the project’s website origins.
+In **Request review**, choose a project and select **Add files**. Each image or PDF gets its own row. Edit **Display name** to label it for this review, or keep the original filename. The email preview, review guide, and file review page use the display name. Downloads keep the original filename. PNG, JPEG, GIF, WebP, and PDF files up to 10 MB each are stored with the project in MongoDB. A review can include up to 20 files and page URLs combined. Send the review request to create the review guide. Uploaded files do not need to match the project’s website origins.
 
-The guide’s **Open file and leave feedback** links show the image or PDF alongside a feedback form. Anyone holding the guide can review its files without an extension or account until the invitation expires or is revoked. Workspace users can also open file links from inbox feedback. Submitted feedback uses the file’s stable URL and appears in the inbox; review tokens are not stored in feedback URLs. Include PDF page numbers in the feedback details.
+Select a file name in the guide to view the image or PDF alongside a feedback form. Anyone holding the guide can review its files without signing in until the invitation expires or is revoked. Workspace users can also open file links from inbox feedback. Submitted feedback uses the file’s stable URL and appears in the inbox; review tokens are not stored in feedback URLs. Include PDF page numbers in the feedback details.
 
 Files are private to workspace users before they are included in a review. Removing a file from the request excludes it from that guide; it does not delete the stored upload. Adapter-node deployments need `BODY_SIZE_LIMIT=11000000` (already set in Compose).
 
-Signed-in extension users can capture notes and screenshots on any HTTP(S) website, including sites outside a project’s configured locations. The report form lets you choose any accessible project. It defaults to a project matching the current website’s exact origin, preferring the paired project when multiple projects match; otherwise it falls back to the paired project. The selection stays local to the tab. Admins can choose Create a new project in the picker, enter its name, and save the pending report there; the new project uses the current website as its location. Reload the extension after installing an updated build. Chrome internal pages and other browser-protected pages do not allow extension injection. Project locations still control public visitor feedback, review requests, and local file access. Existing automatic-activation settings retain their previous sites until saved again with all-website permission.
-
 Usernames are case-insensitive and use 3–32 letters, numbers, or underscores, starting with a letter. Existing accounts receive a unique default username; names remain blank until supplied by the user. Mention suggestions search usernames and names. Saved tags retain their original user identity when a username changes; older email tags remain linked and display a username when available.
+
+## Connect a chat to pindrop with MCP
+
+Open **Account settings → MCP access** in pindrop and choose your app. For Claude, Codex or Google Gemini, select **Copy link** and follow the steps to sign in through your browser. You won’t need a terminal, a configuration file or an API key.
+
+### Add pindrop to your chat app
+
+- **Claude** — Open [Connectors](https://claude.ai/customize/connectors) and choose **Add → Custom → Web**. Name the connector pindrop, paste the link, and choose **Sign in now**. Select **Register automatically** if prompted. [Claude’s connector guide](https://support.claude.com/en/articles/11176164-use-connectors-to-extend-claude-s-capabilities) covers account settings.
+- **Codex** — In the desktop app, open **Settings → MCP servers → Add server**. Name the server pindrop, choose **Streamable HTTP**, and paste the link. Save, restart and select **Authenticate**. See [OpenAI’s setup guide](https://developers.openai.com/codex/mcp/).
+- **Google Gemini** — On a computer, open [Connected Apps](https://gemini.google.com/apps). Under **Custom apps**, paste the link and choose **Next**. After signing in, type `@` and select pindrop in a [Gemini 4 Neon](https://blog.google/innovation-and-ai/models-and-research/gemini-models/introducing-gemini-4-neon/) chat. If Custom apps is missing, check [Google’s account and region requirements](https://support.google.com/gemini/answer/17209137).
+
+Sign in with your own pindrop account and choose one project. Allow reading to investigate issues, comments and screenshots. Select **Create issues and post comments as you** to share summaries and replies. Check the app and return address, then select **Allow access**. Access lasts 30 days. Disconnect an app sooner under **Account settings → MCP access → Manage access**.
+
+### Connect an app that asks for a key
+
+1. In **Account settings → MCP access**, choose **Claude Code** or **T3 Code**. For Claude Desktop, Codex or another app, choose **Claude**, **Codex** or **Other** and select the personal key option. Name the key and choose a project. Read access is selected by default. Enable posting to share chat summaries and replies.
+2. Select **Create MCP key**. Copy the setup for your app, or copy the key itself if your app asks for one. Then select **Done** to hide the key. No environment variables are required. The Claude Desktop file option uses Node.js and the third-party [mcp-remote bridge](https://github.com/punkpeye/mcp-remote). Claude’s browser sign-in above works without installing the bridge.
+3. Keep the key and setup private. They can appear in clipboard history, local configuration files, terminal history or process arguments. pindrop only shows the key once. If you lose it or stop using the app, select **Revoke** under **Manage access**.
+
+Each member can have up to 20 active personal keys per organization. They stay active until revoked. Removing a member or demoting an admin revokes their keys and connected apps for that organization.
+
+### Use the connection
+
+- “Summarize this chat as a pindrop issue. Include the reproduction steps, what we tried and the question we need the team to answer. Give me the link.”
+- “Find the open checkout issue in pindrop. Read the discussion and screenshot, then suggest a fix and tests. Keep your answer here.”
+- “Post a short summary of the fix and test results as a comment on that issue.”
+
+The assistant supplies the summary. pindrop has no background access to the chat. Review the summary before sharing it. Posts appear under the name of the person who connected the app. Anyone with access to that project can read the discussion.
+
+### Technical reference for server operators
+
+Hosted chat apps need to reach the pindrop deployment over HTTPS. SvelteKit serves Streamable HTTP directly at `/mcp` on the portal’s origin. The sign-in flow uses the portal’s existing origin and login settings. Integrations that already supply a scoped Issues API key can continue to use it. Admins manage those keys separately under **API access**.
+
+The signed-in member can list active keys with `GET /api/mcp-keys`, create one with `POST /api/mcp-keys` (`name`, optional `projectId` and `scopes`), and revoke one with `DELETE /api/mcp-keys/:id`. Send JSON for both mutations, using `{}` for revocation. Creation returns `{ key, token }` once. The database stores the SHA-256 hash and a 12-character display prefix. Supply the `pdm_` token to `/mcp` using `Authorization: Bearer <token>` or `X-API-Key`. Personal MCP keys cannot access `/api/v1`.
+
+| Permission | MCP tools |
+| --- | --- |
+| `issues:read` | `list_projects`, `search_issues`, `get_issue`, `get_issue_screenshot` |
+| `issues:write` | `create_issue`, `add_comment` |
+
+Search by title, project, status or page. Issue tools accept a 24-character ID or a pindrop inbox URL. The detail tool returns up to ten comments per call. Pass `nextCommentOffset` as `commentOffset` to read older replies. Images are fetched separately. For creation retries, reuse the same `idempotencyKey` per summary. Include `conversationUrl` only when the user wants to share the chat link.
+
+The endpoint accepts one JSON-RPC message per POST, checks credentials and current membership on every request, and returns JSON without an SSE stream or MCP session. MCP has its own limit of 300 POST requests per IP per minute. OAuth uses public dynamic client registration, authorization codes with S256 PKCE, one-hour MCP-only access tokens and rotating refresh tokens. Route `/.well-known/oauth-protected-resource/mcp`, `/.well-known/oauth-authorization-server` and `/oauth/*` to the same app. Portal cookies cannot call MCP tools.
+
+Native clients exchange codes using form POSTs without an Origin header. The server hook enforces the form origin check for the app and permits this exception only for the URL-encoded token endpoint. Keep the hook and SvelteKit CSRF configuration together. To verify the production adapter with a temporary database, run `npm run build` followed by `MCP_TEST_BUILD=1 npx tsx --test tests/mcp.test.ts`.
 
 ## External Issues API (`/api/v1`)
 
 Admins can open **API access** (`/api-access`) to create and revoke scoped API keys (`fnk_...`) for bringing feedback from external systems (support desks, forms, scripts, webhooks, bots, CI) into the portal as issues. Only a SHA-256 hash and display prefix are stored in MongoDB; plaintext keys are shown once on creation.
 
-Keys can be restricted to a single project or granted workspace-wide access, with granular `issues:write` and `issues:read` permissions and optional expiration. Requests authenticate with `Authorization: Bearer <api-key>` or `X-API-Key: <api-key>`. Session cookies are never honored on `/api/v1/*`, so CORS preflight works cleanly without CSRF exposure.
+Keys are bound to the issuing organization and require the creator to remain an admin there. A key may cover a single project or the entire organization, with granular `issues:write` and `issues:read` permissions and optional expiration. Requests authenticate with `Authorization: Bearer <api-key>` or `X-API-Key: <api-key>`. Session cookies are never honored on `/api/v1/*`, so CORS preflight works cleanly without CSRF exposure.
 
-Key endpoints:
+Write-only keys receive the newly created issue on success. Duplicate submissions and updates return only `issue.id`, and new comments return only `comment.id` and `comment.issueId`. Add `issues:read` to receive the full records. Keys stop working if their creator loses the admin role.
+
+## API endpoints
 
 - `GET /api/v1` and `GET /api/v1/openapi.json` — discovery metadata and OpenAPI 3.1 schema.
 - `GET /api/v1/me` — verify authentication and inspect key scope/expiry.
 - `GET /api/v1/projects` — list accessible projects (`issues:read`).
 - `POST /api/v1/issues` — create an issue (`issues:write`). Accepts `title`, optional `projectId` (automatic for project-scoped keys), optional `description`, `page`/`url` (defaults to the project’s first location), `environment` (defaults to `api`), `status`, `assigneeIds`/`assigneeEmails` (or single-assignee `assigneeId`/`assigneeEmail`), `reporter` (`{ email, name }`), `source`, `externalId` (or `Idempotency-Key` header for per-project deduplication), `externalUrl`, `metadata` (up to 20 flat key/value pairs), `pin`, `viewport`, `screenshot` (2 MiB PNG data URL), and `screenshotPin`.
-- `GET /api/v1/issues` and `GET /api/v1/issues/:id` — list and inspect issues (`issues:read`).
+- `GET /api/v1/issues` and `GET /api/v1/issues/:id` — list and inspect issues (`issues:read`). The detail response includes the newest 300 comments in chronological order. While `hasOlderComments` is true, increase `commentOffset` by `commentLimit` to fetch the next older group.
 - `PATCH /api/v1/issues/:id` — update status or assignees (`issues:write`).
 - `POST /api/v1/issues/:id/comments` — add a comment (`issues:write`).
 - `GET /api/v1/issues/:id/screenshot` — download PNG screenshot bytes (`issues:read`).
@@ -219,3 +275,7 @@ Key endpoints:
 ## License
 
 Released under the [MIT License](LICENSE).
+
+## Organization verification
+
+`npm test` covers migration, invitation and role enforcement, cross-organization access, the church example and public page isolation. `npm run test:http` exercises the existing HTTP flows across a restart. Run `node scripts/organizations-browser-check.mjs` with Playwright and Chromium installed to exercise the landing page, magic link, organization setup, admin settings, branding, logout and mobile invitation acceptance. Set `PLAYWRIGHT_PATH` to an external Playwright module entry point if needed. The organization tests launch a separate MongoDB and local mail capture fixture.

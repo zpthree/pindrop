@@ -1,0 +1,45 @@
+import {Problem} from './policy.js';
+import {hash,secret,type Store,type User} from './store.js';
+
+export function extensionEnabled(){
+ return process.env.NODE_ENV==='development'&&process.env.PRIVATE_DEV_SETUP==='true'&&process.env.APP_ENV!=='production';
+}
+
+// Device credentials must never reach session, organization or key management routes.
+export function allowDeviceRoute(method:string,path:string) {
+ if(path==='me' && ['GET','PATCH'].includes(method))return;
+ if(['projects','reports'].includes(path) && ['GET','POST'].includes(method))return;
+ if(/^reports\/[a-f0-9]{24}$/.test(path) && ['GET','PATCH'].includes(method))return;
+ if(/^reports\/[a-f0-9]{24}\/comments$/.test(path) && method==='POST')return;
+ throw new Problem(403,'Portal session required');
+}
+
+// These credentials have their own lifetime and cannot be used as portal sessions.
+export async function issueDevice(root:Store,user:User,organizationId:string){
+ await root.rate('browser-login:'+user._id,10,15*60e3);
+ const token=secret();
+ await root.db.collection('devices').insertOne({
+  kind:'browser',hash:hash(token),organizationId,userId:user._id,email:user.email,
+  createdAt:new Date(),expiresAt:new Date(Date.now()+7*86400e3)
+ });
+ return {token,user:String(user._id)};
+}
+
+function deviceFilter(request:Request){
+ const bearer=request.headers.get('authorization')||'';
+ if(!/^Bearer [A-Za-z0-9_-]{43}$/.test(bearer))throw new Problem(401,'Device authentication required');
+ return {kind:'browser',hash:hash(bearer.slice(7))};
+}
+
+export async function revokeDevice(root:Store,request:Request){
+ await root.db.collection('devices').deleteOne(deviceFilter(request));
+}
+
+export async function deviceIdentity(root:Store,request:Request) {
+ const device=await root.db.collection('devices').findOne({...deviceFilter(request),expiresAt:{$gt:new Date()}});
+ if(!device)return null;
+ const active=(await root.organizations.list(device.email)).find(team=>!team.pending&&team.id===device.organizationId);
+ if(!active)return null;
+ const account=await root.db.collection<User>('users').findOne({_id:device.userId,email:device.email,guest:{$ne:true},mergedInto:{$exists:false}});
+ return account?{user:{...account,role:active.role},active,invitations:[]}:null;
+}

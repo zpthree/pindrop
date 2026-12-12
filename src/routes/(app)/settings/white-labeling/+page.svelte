@@ -1,5 +1,9 @@
 <script lang="ts">
+ import { createFormAction } from '$lib/app/action';
+ import FormMessages from '$lib/app/FormMessages.svelte';
  import { invalidate } from '$app/navigation';
+ import BrandGlyph from '$lib/BrandGlyph.svelte';
+ import defaultIcon from '$lib/pindrop.svg';
  import BrandMark from '$lib/BrandMark.svelte';
  import {
   BRAND_COLOR_PRESETS,
@@ -7,21 +11,20 @@
   deriveBrandPalette,
   normalizeHexColor
  } from '$lib/branding';
- import { api } from '$lib/app/api';
+ import { api, updateImage } from '$lib/app/api';
 
  export let data;
  $: user = data.user;
  $: branding = data.branding ?? DEFAULT_BRANDING;
 
- let brandBusy = false, brandError = '', brandSaved = '';
- let appName = (data.branding ?? DEFAULT_BRANDING).appName;
- let workspaceLabel = (data.branding ?? DEFAULT_BRANDING).workspaceLabel;
- let loginHeadline = (data.branding ?? DEFAULT_BRANDING).loginHeadline;
- let loginSubtitle = (data.branding ?? DEFAULT_BRANDING).loginSubtitle;
- let accentColor = (data.branding ?? DEFAULT_BRANDING).accentColor;
- let logoIncludesName = (data.branding ?? DEFAULT_BRANDING).logoIncludesName;
- let logoInput: HTMLInputElement | undefined;
- let faviconInput: HTMLInputElement | undefined;
+ const action = createFormAction();
+ let { appName, accentColor, logoIncludesName } = data.branding ?? DEFAULT_BRANDING;
+ const assets = [
+  { kind: 'logo', title: 'Custom logo', accept: 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml',
+    hint: 'PNG, JPEG, WebP, GIF, or SVG up to 1 MB.' },
+  { kind: 'favicon', title: 'Custom favicon', accept: 'image/png,image/x-icon,image/vnd.microsoft.icon,image/svg+xml,image/webp,image/gif,image/jpeg',
+    hint: 'Optional browser tab icon up to 256 KB (PNG, ICO, SVG, WebP, GIF, or JPEG). Falls back to your custom logo when unset.' }
+ ] as const;
 
  $: validColor = normalizeHexColor(accentColor) || DEFAULT_BRANDING.accentColor;
  $: previewPalette = deriveBrandPalette(validColor).light;
@@ -33,47 +36,32 @@
 
  function syncBrandingForm(source = branding) {
   appName = source.appName;
-  workspaceLabel = source.workspaceLabel;
-  loginHeadline = source.loginHeadline;
-  loginSubtitle = source.loginSubtitle;
   accentColor = source.accentColor;
   logoIncludesName = source.logoIncludesName;
  }
 
- async function brandAct(fn: () => Promise<void>) {
-  brandError = '';
-  brandSaved = '';
-  brandBusy = true;
-  try { await fn(); } catch (e) { brandError = (e as Error).message; } finally { brandBusy = false; }
- }
-
  async function saveBranding() {
-  await brandAct(async () => {
+  await action.run(async () => {
    const normalized = normalizeHexColor(accentColor);
    if (!normalized) throw new Error('Enter a valid 6-digit hex color such as #2563eb.');
    accentColor = normalized;
    const updated = await api('branding', 'PATCH', {
     appName,
-    workspaceLabel,
-    loginHeadline,
-    loginSubtitle,
     accentColor: normalized,
     logoIncludesName
    });
    syncBrandingForm(updated);
    await invalidate('app:branding');
-   brandSaved = 'Branding saved.';
+   return 'Branding saved.';
   });
  }
 
  async function resetBranding() {
-  await brandAct(async () => {
+  await action.run(async () => {
    const reset = await api('branding', 'DELETE', {});
    syncBrandingForm(reset);
-   if (logoInput) logoInput.value = '';
-   if (faviconInput) faviconInput.value = '';
    await invalidate('app:branding');
-   brandSaved = 'Branding reset to defaults.';
+   return 'Branding reset to defaults.';
   });
  }
 
@@ -81,31 +69,23 @@
   const input = event.currentTarget as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
-  await brandAct(async () => {
+  await action.run(async () => {
    const limit = kind === 'favicon' ? 256 * 1024 : 1024 * 1024;
    if (file.size > limit) {
     throw new Error(kind === 'favicon' ? 'Favicon must be 256 KB or smaller.' : 'Logo must be 1 MB or smaller.');
    }
-   const response = await fetch(`/api/branding/${kind}`, {
-    method: 'POST',
-    headers: { 'Content-Type': file.type || 'application/octet-stream' },
-    body: file
-   });
-   const result = await response.json();
-   if (!response.ok) throw new Error(result.error || `Could not upload ${kind}.`);
+   await updateImage('branding/' + kind, kind, file);
    await invalidate('app:branding');
-   brandSaved = kind === 'logo' ? 'Custom logo uploaded.' : 'Custom favicon uploaded.';
+   return kind === 'logo' ? 'Custom logo uploaded.' : 'Custom favicon uploaded.';
   });
   input.value = '';
  }
 
  async function removeAsset(kind: 'logo' | 'favicon') {
-  await brandAct(async () => {
-   const response = await fetch(`/api/branding/${kind}`, { method: 'DELETE' });
-   const result = await response.json();
-   if (!response.ok) throw new Error(result.error || `Could not remove ${kind}.`);
+  await action.run(async () => {
+   await updateImage('branding/' + kind, kind, null);
    await invalidate('app:branding');
-   brandSaved = kind === 'logo' ? 'Custom logo removed.' : 'Custom favicon removed.';
+   return kind === 'logo' ? 'Custom logo removed.' : 'Custom favicon removed.';
   });
  }
 </script>
@@ -113,7 +93,7 @@
 <section id="branding" class="settings-section" aria-labelledby="branding-heading">
  <h1 id="branding-heading">White-labeling</h1>
  {#if user.role === 'admin'}
-  <p class="section-lead">Customize the app name, color, logo, favicon, and sign-in screen for everyone in this workspace.</p>
+  <p class="section-lead">Customize the app name, color, logo and favicon for this organization. The homepage and sign-in screen always use pindrop branding.</p>
 
   <div class="settings-form-wide">
    <div
@@ -122,33 +102,25 @@
     style:--fn-accent={previewPalette['--fn-accent']}
     style:--fn-accent-ink={previewPalette['--fn-accent-ink']}
     style:--fn-accent-contrast={previewPalette['--fn-accent-contrast']}
+    style:--fn-ink={previewPalette['--fn-ink']}
+    style:--fn-muted={previewPalette['--fn-muted']}
     style:--fn-soft={previewPalette['--fn-soft']}
     style:--fn-border={previewPalette['--fn-border']}
    >
-    <div class="brand-preview-left">
-     <div class="brand-preview-mark"><BrandMark branding={previewBranding} /></div>
-     {#if workspaceLabel.trim()}<span class="brand-preview-ws">{workspaceLabel.trim()}</span>{/if}
-    </div>
+    <div class="brand-preview-mark"><BrandMark branding={previewBranding} /></div>
     <div class="brand-preview-right">
      <span class="brand-preview-link">Sample link</span>
      <span class="brand-preview-pill">Primary button</span>
     </div>
    </div>
 
-   {#if brandError}<p class="error" role="alert">{brandError}</p>{/if}
-   {#if brandSaved}<p class="notice" role="status">{brandSaved}</p>{/if}
+   <FormMessages error={$action.error} notice={$action.notice} />
 
    <form class="settings-form" onsubmit={(event) => { event.preventDefault(); saveBranding(); }}>
     <label>
      <span>App name</span>
-     <input bind:value={appName} maxlength="60" required placeholder="Field Notes" />
+     <input bind:value={appName} maxlength="60" required placeholder="pindrop" />
     </label>
-
-    <label>
-     <span>Workspace label</span>
-     <input bind:value={workspaceLabel} maxlength="40" placeholder="Internal workspace" />
-    </label>
-    <small class="field-hint">Shown beside the brand in the navigation bar and on the sign-in screen. Leave blank to hide.</small>
 
     <div class="color-field">
      <label for="brand-color-hex">App color</label>
@@ -186,85 +158,50 @@
      <small>Used for buttons, links, active states, and the website feedback widget. Light and dark surfaces adapt automatically.</small>
     </div>
 
-    <label>
-     <span>Sign-in headline</span>
-     <textarea bind:value={loginHeadline} rows="2" maxlength="120" required placeholder={'Small observations.\nBetter experiences.'}></textarea>
-    </label>
-
-    <label>
-     <span>Sign-in subtitle</span>
-     <textarea bind:value={loginSubtitle} rows="2" maxlength="240" placeholder="Capture what needs attention. Keep the page, the people, and the conversation together."></textarea>
-    </label>
-
     <label class="visitor-toggle brand-checkbox">
      <input type="checkbox" bind:checked={logoIncludesName} />
      <span>Custom logo already includes the app name (hide text beside logo)</span>
     </label>
 
-    <div class="brand-actions">
-     <button disabled={brandBusy}>{brandBusy ? 'Saving…' : 'Save branding'}</button>
-     <button type="button" class="secondary" disabled={brandBusy} onclick={resetBranding}>Reset to defaults</button>
+    <div class="form-actions">
+     <button disabled={$action.busy}>{$action.busy ? 'Saving…' : 'Save branding'}</button>
+     <button type="button" class="secondary" disabled={$action.busy} onclick={resetBranding}>Reset to defaults</button>
     </div>
    </form>
 
-   <div class="asset-section">
-    <h2>Custom logo</h2>
-    <div class="asset-row">
-     <div class="asset-box logo-box">
-      {#if branding.logoUrl}
-       <img src={branding.logoUrl} alt="Current custom logo" />
-      {:else}
-       <span class="asset-placeholder">◈ Default mark</span>
-      {/if}
-     </div>
-     <div class="asset-controls">
-      <input
-       bind:this={logoInput}
-       type="file"
-       accept="image/png,image/jpeg,image/webp,image/gif,image/svg+xml"
-       disabled={brandBusy}
-       aria-label="Upload custom logo"
-       onchange={(e) => uploadAsset('logo', e)}
-      />
-      {#if branding.logoUrl}
-       <button type="button" class="secondary" disabled={brandBusy} onclick={() => removeAsset('logo')}>Remove logo</button>
-      {/if}
-      <small>PNG, JPEG, WebP, GIF, or SVG up to 1 MB.</small>
-     </div>
-    </div>
-   </div>
-
-   <div class="asset-section">
-    <h2>Custom favicon</h2>
-    <div class="asset-row">
-     <div class="asset-box favicon-box">
-      {#if branding.faviconUrl}
-       <img src={branding.faviconUrl} alt="Current custom favicon" />
-      {:else if branding.logoUrl}
-       <img src={branding.logoUrl} alt="Favicon using custom logo" />
-      {:else}
-       <span class="asset-placeholder">◈</span>
-      {/if}
-     </div>
-     <div class="asset-controls">
-      <input
-       bind:this={faviconInput}
-       type="file"
-       accept="image/png,image/x-icon,image/vnd.microsoft.icon,image/svg+xml,image/webp,image/gif,image/jpeg"
-       disabled={brandBusy}
-       aria-label="Upload custom favicon"
-       onchange={(e) => uploadAsset('favicon', e)}
-      />
-      {#if branding.faviconUrl}
-       <button type="button" class="secondary" disabled={brandBusy} onclick={() => removeAsset('favicon')}>Remove favicon</button>
-      {/if}
-      <small>Optional browser tab icon up to 256 KB (PNG, ICO, SVG, WebP, GIF, or JPEG). Falls back to your custom logo when unset.</small>
+   {#each assets as asset}
+    {@const url = asset.kind === 'logo' ? branding.logoUrl : branding.faviconUrl}
+    <div class="subsection">
+     <h2>{asset.title}</h2>
+     <div class="asset-row">
+      <div class="asset-box {asset.kind}-box">
+       {#if url}
+        <img src={url} alt={'Current custom ' + asset.kind} />
+       {:else if asset.kind === 'logo'}
+        <span class="asset-placeholder"><BrandGlyph size="24px" /> Default mark</span>
+       {:else}
+        <img src={branding.logoUrl || defaultIcon} alt={branding.logoUrl ? 'Favicon using custom logo' : 'Default pindrop favicon'} />
+       {/if}
+      </div>
+      <div class="asset-controls">
+       <input
+        type="file"
+        accept={asset.accept}
+        disabled={$action.busy}
+        aria-label={'Upload custom ' + asset.kind}
+        onchange={(e) => uploadAsset(asset.kind, e)}
+       />
+       {#if url}
+        <button type="button" class="secondary" disabled={$action.busy} onclick={() => removeAsset(asset.kind)}>Remove {asset.kind}</button>
+       {/if}
+       <small>{asset.hint}</small>
+      </div>
      </div>
     </div>
-   </div>
+   {/each}
   </div>
  {:else}
-  <p class="section-lead">Ask a workspace administrator to customize the app name, colors, logo, and sign-in screen.</p>
+  <p class="section-lead">Ask a workspace administrator to customize the app name, colors and logo.</p>
  {/if}
 </section>
 
@@ -278,29 +215,16 @@
   padding: 16px 18px;
   margin: 0 0 24px;
   border: 1px solid var(--fn-border);
-  border-radius: 10px;
+  border-radius: var(--fn-radius);
   background: var(--fn-soft);
  }
 
- .brand-preview-left {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
- }
-
  .brand-preview-mark {
+  min-width: 0;
   font-size: 18px;
   font-weight: 800;
   letter-spacing: -0.5px;
-  color: #242428;
- }
-
- .brand-preview-ws {
-  font-size: 9px;
-  letter-spacing: 1.4px;
-  text-transform: uppercase;
-  color: #696971;
+  color: var(--fn-ink);
  }
 
  .brand-preview-right {
@@ -320,7 +244,7 @@
  .brand-preview-pill {
   display: inline-block;
   padding: 7px 12px;
-  border-radius: 7px;
+  border-radius: var(--fn-radius);
   font-size: 12px;
   font-weight: 600;
   background: var(--fn-accent);
@@ -374,32 +298,9 @@
   box-shadow: 0 0 0 2px var(--fn-ink);
  }
 
- .swatch:focus-visible {
-  outline: 2px solid var(--fn-focus);
-  outline-offset: 2px;
- }
-
  .brand-checkbox {
   margin: 16px 0 20px !important;
   font-weight: 500;
- }
-
- .brand-actions {
-  display: flex;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-top: 8px;
- }
-
- .asset-section {
-  margin-top: 28px;
-  padding-top: 24px;
-  border-top: 1px solid var(--fn-border);
- }
-
- .asset-section h2 {
-  margin: 0 0 12px;
-  font-size: 15px;
  }
 
  .asset-row {
@@ -413,7 +314,7 @@
   display: grid;
   place-items: center;
   border: 1px solid var(--fn-border);
-  border-radius: 10px;
+  border-radius: var(--fn-radius);
   background: var(--fn-canvas);
   padding: 10px;
   flex-shrink: 0;
@@ -443,6 +344,9 @@
  }
 
  .asset-placeholder {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   color: var(--fn-muted);
  }

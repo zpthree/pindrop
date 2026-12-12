@@ -1,7 +1,39 @@
-:root,:host{color-scheme:light;--fn-scheme:light;--fn-sidebar:#6e1419;--fn-sidebar-border:#8f1d23;--fn-canvas:#fbf8f8;--fn-surface:#fff;--fn-soft:#fdeded;--fn-border:#eddcdc;--fn-ink:#2d2223;--fn-body:#635455;--fn-muted:#78696a;--fn-scroll:#d4bcbc;--fn-accent:#fa383f;--fn-accent-ink:#c82329;--fn-accent-contrast:#ffffff;--fn-focus:#fa383f;--fn-warning-bg:#f3eee3;--fn-warning-ink:#967227;--fn-info-bg:#e9effd;--fn-info-ink:#5274ac;--fn-success-bg:#e7f4ed;--fn-success-ink:#1d6b45;--fn-error-bg:#fff0ed;--fn-error-ink:#a34737;}
-@media(prefers-color-scheme:dark){:root,:host{color-scheme:dark;--fn-scheme:dark;--fn-sidebar:#3b0e11;--fn-sidebar-border:#571c20;--fn-canvas:#1a1314;--fn-surface:#251c1d;--fn-soft:#3a2325;--fn-border:#563b3d;--fn-ink:#f7ecec;--fn-body:#dcc7c8;--fn-muted:#c0a7a9;--fn-scroll:#765457;--fn-accent:#fa383f;--fn-accent-ink:#ff8589;--fn-accent-contrast:#ffffff;--fn-focus:#ff7075;--fn-warning-bg:#3c3220;--fn-warning-ink:#eac679;--fn-info-bg:#25354e;--fn-info-ink:#a8c7ff;--fn-success-bg:#203c2c;--fn-success-ink:#8ce0b3;--fn-error-bg:#432a28;--fn-error-ink:#ffb1a3;}}
-:root[data-theme="light"],:root:has(.visitor-sidebar),:host([data-theme="light"]){color-scheme:light;--fn-scheme:light;--fn-sidebar:#6e1419;--fn-sidebar-border:#8f1d23;--fn-canvas:#fbf8f8;--fn-surface:#fff;--fn-soft:#fdeded;--fn-border:#eddcdc;--fn-ink:#2d2223;--fn-body:#635455;--fn-muted:#78696a;--fn-scroll:#d4bcbc;--fn-accent:#fa383f;--fn-accent-ink:#c82329;--fn-accent-contrast:#ffffff;--fn-focus:#fa383f;--fn-warning-bg:#f3eee3;--fn-warning-ink:#967227;--fn-info-bg:#e9effd;--fn-info-ink:#5274ac;--fn-success-bg:#e7f4ed;--fn-success-ink:#1d6b45;--fn-error-bg:#fff0ed;--fn-error-ink:#a34737;}
-:root[data-theme="dark"],:host([data-theme="dark"]){color-scheme:dark;--fn-scheme:dark;--fn-sidebar:#3b0e11;--fn-sidebar-border:#571c20;--fn-canvas:#1a1314;--fn-surface:#251c1d;--fn-soft:#3a2325;--fn-border:#563b3d;--fn-ink:#f7ecec;--fn-body:#dcc7c8;--fn-muted:#c0a7a9;--fn-scroll:#765457;--fn-accent:#fa383f;--fn-accent-ink:#ff8589;--fn-accent-contrast:#ffffff;--fn-focus:#ff7075;--fn-warning-bg:#3c3220;--fn-warning-ink:#eac679;--fn-info-bg:#25354e;--fn-info-ink:#a8c7ff;--fn-success-bg:#203c2c;--fn-success-ink:#8ce0b3;--fn-error-bg:#432a28;--fn-error-ink:#ffb1a3;}
+/* Keep each token's light and dark values together. The injected
+   host also reads --fn-scheme from its inline style. */
+:root, :host {
+ --fn-scheme: light;
+ color-scheme: var(--fn-scheme);
+ --fn-sidebar: light-dark(#6e1419, #3b0e11);
+ --fn-sidebar-border: light-dark(#8f1d23, #571c20);
+ --fn-canvas: light-dark(#faf8f8, #181414);
+ --fn-surface: light-dark(#fff, #221d1e);
+ --fn-soft: light-dark(#f7efef, #322627);
+ --fn-border: light-dark(#e7dede, #4c3e40);
+ --fn-radius: 0.5rem;
+ --fn-ink: light-dark(#2a2324, #f4eded);
+ --fn-body: light-dark(#5e5556, #d6c9ca);
+ --fn-muted: light-dark(#736a6b, #b8a9ab);
+ --fn-scroll: light-dark(#cdbebe, #6c5759);
+ --fn-accent: #fa383f;
+ --fn-accent-ink: light-dark(#c82329, #ff8589);
+ --fn-accent-contrast: #ffffff;
+ --fn-focus: light-dark(#fa383f, #ff7075);
+ --fn-warning-bg: light-dark(#f3eee3, #3c3220);
+ --fn-warning-ink: light-dark(#967227, #eac679);
+ --fn-info-bg: light-dark(#e9effd, #25354e);
+ --fn-info-ink: light-dark(#5274ac, #a8c7ff);
+ --fn-success-bg: light-dark(#e7f4ed, #203c2c);
+ --fn-success-ink: light-dark(#1d6b45, #8ce0b3);
+ --fn-error-bg: light-dark(#fff0ed, #432a28);
+ --fn-error-ink: light-dark(#a34737, #ffb1a3);
+}
+:where(button) { border-radius: var(--fn-radius) }
+
+@media (prefers-color-scheme: dark) {
+ :root, :host { --fn-scheme: dark }
+}
+:root[data-theme="light"], :root:has(.visitor-sidebar), :host([data-theme="light"]) { --fn-scheme: light }
+:root[data-theme="dark"], :host([data-theme="dark"]) { --fn-scheme: dark }
 
 /* Prevent mobile Safari's focus zoom without disabling pinch zoom. */
 @media(max-width:767px),(pointer:coarse){input,textarea,select,[contenteditable=true]{font-size:16px!important}}

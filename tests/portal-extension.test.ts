@@ -1,3 +1,4 @@
+import {addTeammate} from './team-fixture.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {MongoMemoryServer} from 'mongodb-memory-server';
@@ -9,6 +10,7 @@ test('workspace members can sign in to an extension with a short-lived, single-u
  try{
   const store=new Store(client.db('portal_extension'));await store.init();
   const admin=(await store.consumeLogin(await store.issueLogin('admin@internal.test'),'admin@internal.test'))!.user;
+  await addTeammate(store,'member@internal.test','admin@internal.test');
   const member=(await store.consumeLogin(await store.issueLogin('member@internal.test'),'admin@internal.test'))!.user;
   const project=await store.createProject(admin,{name:'Website',origins:['https://example.test']});
   const id=String(project._id);

@@ -1,3 +1,4 @@
+import {addTeammate} from './team-fixture.js';
 Object.assign(process.env,{APP_ENV:'development',NODE_ENV:'development',MAILPIT_API_URL:'',DEV_FILE_MAIL:'true',PRIVATE_DEV_SETUP:'true',AUTH_CODE_SECRET:'synthetic-store-fixture-pepper-32-bytes'});
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,6 +10,7 @@ test('real Mongo: scoped revocable devices, reports, combined filters, screensho
  try {
  let store=new Store(client.db('feedback')); await store.init();
  const admin=(await store.consumeLogin(await store.issueLogin('admin@example.test'),'admin@example.test'))!.user;
+ await addTeammate(store,'member@example.test');
  const member=(await store.consumeLogin(await store.issueLogin('member@example.test'),'admin@example.test'))!.user;
  await assert.rejects(()=>store.createProject(member,{name:'No',origins:['https://example.test']}));
  const project=await store.createProject(admin,{name:'Website',origins:['https://example.test','http://localhost:3000','file:///D:/Shared/']});
@@ -35,7 +37,7 @@ test('real Mongo: scoped revocable devices, reports, combined filters, screensho
  await assert.rejects(()=>store.updateReport(admin,String(report._id),{assigneeIds:['0'.repeat(24)]}),/Unknown assignee/);
  await assert.rejects(()=>store.updateReport(admin,String(report._id),{assigneeIds:Array.from({length:21},()=>String(admin._id))}),/up to 20 assignees/);
  // Legacy report with only assigneeId migrates cleanly on init().
- const legacyInsert=await store.db.collection('reports').insertOne({projectId:String(project._id),page:'https://example.test/legacy',title:'Legacy single assignee',environment:'staging',status:'open',assigneeId:String(member._id),reporterId:String(admin._id),createdAt:new Date(),updatedAt:new Date(),hasScreenshot:false});
+ const legacyInsert=await store.db.collection('reports').insertOne({...store.scope,projectId:String(project._id),page:'https://example.test/legacy',title:'Legacy single assignee',environment:'staging',status:'open',assigneeId:String(member._id),reporterId:String(admin._id),createdAt:new Date(),updatedAt:new Date(),hasScreenshot:false});
  await store.init();
  const legacyDetail=await store.detail(String(legacyInsert.insertedId));
  assert.deepEqual(legacyDetail.report.assigneeIds,[String(member._id)]);
@@ -65,7 +67,23 @@ test('real Mongo: scoped revocable devices, reports, combined filters, screensho
  await assert.rejects(()=>store.updateReport(admin,String(pdf._id),{pdfPin:{...pdfPin,pageNumber:3}}),/set when feedback/);
  await assert.rejects(()=>store.createReport(member,{projectId:String(project._id),title:'Bad PDF',page:'file:///D:/Shared/Book.pdf',environment:'staging',pdfPin}),/screenshot/);
 
- const fixtures=Array.from({length:205},(_,i)=>({projectId:String(project._id),page:'https://example.test/page-'+i,title:'Fixture '+i,environment:i%2?'production':'staging',createdAt:new Date()}));
+ await assert.rejects(()=>store.updateReport(admin,String(report._id),{}),/Provide status or assignees/);
+ const reportId=String(report._id);
+ await store.db.collection('comments').insertMany(Array.from({length:300},(_,i)=>({
+  ...store.scope,reportId,authorId:String(member._id),body:'Older comment '+i,createdAt:new Date(0)
+ })));
+ const latest=await store.addComment(member,reportId,'Latest reply');
+ const thread=await store.detail(reportId);
+ assert.equal(thread.comments.length,300);
+ assert.equal(thread.hasOlderComments,true);
+ const older=await store.reportComments(reportId,thread.commentLimit);
+ assert.equal(older.comments.length,2);
+ assert.equal(older.hasOlderComments,false);
+ assert.equal(older.comments[0].body,'Older comment 0');
+ await assert.rejects(()=>store.reportComments(reportId,-1),/Invalid comment offset/);
+ assert.equal(thread.comments.at(-1)?.body,latest.body);
+ assert.equal(thread.report.updatedAt.getTime(),latest.createdAt.getTime());
+ const fixtures=Array.from({length:205},(_,i)=>({...store.scope,projectId:String(project._id),page:'https://example.test/page-'+i,title:'Fixture '+i,environment:i%2?'production':'staging',createdAt:new Date()}));
  await store.db.collection('reports').insertMany([...fixtures,{...fixtures[0],page:'https://example.test.evil.test/page'},{...fixtures[0],page:'http://localhost:3000/page'},{...fixtures[0],projectId:'other-project'}]);
  const siteParams=new URLSearchParams({projectId:String(project._id),origin:'https://example.test'});
  const first=await store.reports(siteParams);siteParams.set('offset','200');const second=await store.reports(siteParams);

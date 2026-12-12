@@ -2,7 +2,7 @@ import {Binary} from 'mongodb';
 import {error} from '@sveltejs/kit';
 import type {RequestEvent} from '@sveltejs/kit';
 import {getStore} from './db';
-import {allowedEmail,Problem,textInput,requireAdmin} from './policy';
+import {Problem,textInput,requireAdmin} from './policy';
 import {oid} from './store';
 export const MAX_UPLOAD=10*1024*1024;
 export function uploadType(bytes:Buffer){
@@ -14,9 +14,9 @@ export function uploadType(bytes:Buffer){
  throw new Problem(400,'Choose a PNG, JPEG, GIF, WebP image or PDF.');
 }
 export async function workspaceUser(event:RequestEvent){
- const store=await getStore(),user=await store.session(event.cookies.get('feedback_session')||'');
- if(!user||user.guest||!allowedEmail(user.email,process.env.ALLOWED_EMAIL_DOMAINS||''))error(401,'Sign in to the application.');
- return {store,user};
+ const root=await getStore(),identity=await root.identity(event.cookies.get('feedback_session')||'');
+ if(!identity?.active)error(401,'Sign in to an organization.');
+ return {store:root.forOrganization(identity.active.id),user:identity.user};
 }
 export async function saveUpload(event:RequestEvent){
  const {store,user}=await workspaceUser(event);requireAdmin(user);
@@ -28,20 +28,25 @@ export async function saveUpload(event:RequestEvent){
  let size=0;const chunks:Uint8Array[]=[];
  while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>MAX_UPLOAD){reader.releaseLock();throw new Problem(413,'Files must be 10 MB or smaller');}chunks.push(value);}
  const bytes=Buffer.concat(chunks),type=uploadType(bytes);
- const file={projectId,name,type,size,createdBy:String(user._id),createdAt:new Date(),bytes:new Binary(bytes)};
+ const file={...store.scope,projectId,name,type,size,createdBy:String(user._id),createdAt:new Date(),bytes:new Binary(bytes)};
  const result=await store.db.collection('uploads').insertOne(file);
  return {id:String(result.insertedId),name,type,size,page:new URL('/files/'+result.insertedId,process.env.APP_ORIGIN||'http://localhost:5173').href};
 }
 export async function readUpload(event:RequestEvent,withBytes=false){
- const store=await getStore(),id=event.params.id||'';
+ const id=event.params.id||'';
  if(!/^[a-f0-9]{24}$/.test(id))error(404,'File not found');
- const file=await store.db.collection('uploads').findOne({_id:oid(id)},{projection:withBytes?{}:{bytes:0}});
- if(!file)error(404,'File not found');
  const token=event.url.searchParams.get('review');
+ let context,reviewLabel:string|undefined;
  if(token){
-  const invite=/^[A-Za-z0-9_-]{43}$/.test(token)?await store.invitation(token):null;
+  const root=await getStore();
+  const invite=/^[A-Za-z0-9_-]{43}$/.test(token)?await root.invitation(token):null;
   const page=new URL('/files/'+id,process.env.APP_ORIGIN||'http://localhost:5173').href;
-  if(!invite||invite.kind!=='review'||invite.projectId!==file.projectId||!invite.reviewPages?.includes(page))error(410,'This file review has expired or is not available.');
- }else await workspaceUser(event);
- return {store,file,token};
+  if(!invite||invite.kind!=='review'||!invite.reviewPages?.includes(page))error(410,'This file review has expired or is not available.');
+  reviewLabel=invite.fileLabels?.[id];
+  context={store:root.forOrganization(invite.organizationId),user:null,projectId:invite.projectId};
+ }else context={...await workspaceUser(event),projectId:null};
+ const {store,user,projectId}=context;
+ const file=await store.db.collection('uploads').findOne({...store.scope,_id:oid(id),...(token?{projectId}:{})},{projection:withBytes?{}:{bytes:0}});
+ if(!file)error(404,'File not found');
+ return {store,file,token,user,reviewLabel};
 }

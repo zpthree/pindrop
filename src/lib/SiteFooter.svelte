@@ -1,0 +1,52 @@
+<script lang="ts">
+ import './marketing.css';
+ import BrandMark from './BrandMark.svelte';
+ import type { PublicBranding } from './branding';
+
+ export let branding: PublicBranding | undefined = undefined;
+ export let marketing = false;
+ export let embedded = false;
+</script>
+
+<footer class="marketing-bar dashed-divider" class:compact={!marketing} class:embedded>
+ <div class="bar-inner">
+  <div class="identity">
+   {#if marketing || branding}
+    <a class="footer-brand" href={marketing ? '/' : '/inbox'}><BrandMark {branding} size="sm" /></a>
+   {/if}
+   <span>Created by <a href="https://zachpatrick.com/" target="_blank" rel="noopener noreferrer">Zach Patrick</a></span>
+  </div>
+  <nav aria-label="Footer">
+   <div class="legal">
+    <a href="/privacy" target={embedded ? '_blank' : undefined} rel="noreferrer">Privacy Policy</a>
+    <a href="/terms" target={embedded ? '_blank' : undefined} rel="noreferrer">Terms and Conditions</a>
+   </div>
+   <slot />
+  </nav>
+ </div>
+</footer>
+
+<style>
+ footer {font:14px/1.5 ui-sans-serif, system-ui, sans-serif}
+ :global(.standalone) > footer {margin-top:auto}
+ .compact {padding-block:18px;color:var(--fn-body);font-size:13px}
+ .identity, nav, .legal {display:flex;align-items:center;flex-wrap:wrap}
+ .bar-inner {flex-wrap:wrap;gap:16px 24px}
+ .identity {gap:6px 16px;min-width:0}
+ .identity span {color:var(--subtle,var(--fn-muted));font-size:13px}
+ .identity span a {text-decoration:underline;text-underline-offset:3px}
+ nav {gap:10px clamp(16px,2.2vw,28px)}
+ .legal {gap:inherit;justify-content:center}
+ .footer-brand {max-width:100%}
+ .compact .footer-brand {color:var(--fn-ink);font-size:15px}
+ .embedded {background:white}
+ @media(max-width:860px) {
+  .bar-inner {flex-direction:column}
+  .identity, nav {justify-content:center}
+ }
+ @media(max-width:540px) {
+  .identity {flex-direction:column}
+  nav {font-size:13px;column-gap:16px}
+  .legal {width:100%}
+ }
+</style>

@@ -25,3 +25,19 @@ test('real Mongo: atomic magic links, expiry, hashed sessions and explicit admin
  await store.logout(auth.token); assert.equal(await store.session(auth.token),null);
  } finally { await client.close(); await mongo.stop(); }
 });
+
+test('failed store initialization can be retried and concurrent callers share the retry', async () => {
+ const { getStore } = await import('../src/lib/server/db.js');
+ const previous = process.env.MONGODB_URI;
+ try {
+  delete process.env.MONGODB_URI;
+  await assert.rejects(getStore(), /MONGODB_URI must be configured/);
+  process.env.MONGODB_URI = 'invalid-uri';
+  const retry = getStore();
+  assert.equal(getStore(), retry);
+  await assert.rejects(retry, /Invalid scheme/);
+ } finally {
+  if (previous === undefined) delete process.env.MONGODB_URI;
+  else process.env.MONGODB_URI = previous;
+ }
+});
