@@ -1,7 +1,7 @@
 import type { RequestHandler } from './$types';
-import { getStore } from '$lib/server/db';
-import { readJsonObject } from '$lib/server/public-api';
-import { oauthFailure, oauthHeaders, registerClient } from '$lib/server/mcp-oauth';
+import { getStore } from '#lib/server/db.ts';
+import { readJsonObject } from '#lib/server/public-api.ts';
+import { oauthFailure, oauthHeaders, registerClient } from '#lib/server/mcp-oauth.ts';
 
 export const POST: RequestHandler = async event => {
  try {

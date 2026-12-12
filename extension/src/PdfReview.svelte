@@ -56,7 +56,7 @@
   documentId=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))).map(n=>n.toString(16).padStart(2,'0')).join('');
   if(loadTask)await loadTask.destroy();
   doc=undefined;draft=null;selected=null;pageNumber=1;canvases={};visibility.clear();await tick();
-  loadTask=getDocument({data:new Uint8Array(bytes),isEvalSupported:false,cMapUrl:chrome.runtime.getURL('pdf-assets/cmaps/'),cMapPacked:true,standardFontDataUrl:chrome.runtime.getURL('pdf-assets/standard_fonts/'),wasmUrl:chrome.runtime.getURL('pdf-assets/wasm/')});
+  loadTask=getDocument({data:new Uint8Array(bytes),cMapUrl:chrome.runtime.getURL('pdf-assets/cmaps/'),cMapPacked:true,standardFontDataUrl:chrome.runtime.getURL('pdf-assets/standard_fonts/'),wasmUrl:chrome.runtime.getURL('pdf-assets/wasm/')});
   doc=await loadTask.promise;await tick();if(pendingReport){const report=reports.find(item=>item._id===pendingReport);if(report){if(report.status==='resolved')showResolved=true;await select(report);}}
  }
  async function loadLocal(){

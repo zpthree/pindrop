@@ -1,10 +1,10 @@
 <script lang="ts">
- import { createFormAction } from '$lib/app/action';
- import FormMessages from '$lib/app/FormMessages.svelte';
- import { DEFAULT_BRANDING } from '$lib/branding';
- import { invalidateAll } from '$app/navigation';
- import { api, updateImage } from '$lib/app/api';
- import UserAvatar from '$lib/UserAvatar.svelte';
+ import { createFormAction } from '#lib/app/action.ts';
+ import FormMessages from '#lib/app/FormMessages.svelte';
+ import { DEFAULT_BRANDING } from '#lib/branding.ts';
+ import { refreshAll } from '$app/navigation';
+ import { api, updateImage } from '#lib/app/api.ts';
+ import UserAvatar from '#lib/UserAvatar.svelte';
 
  export let data;
  $: user = data.user;
@@ -19,7 +19,7 @@
  async function saveProfile() {
   await profile.run(async () => {
    await api('me', 'PATCH', { firstName, lastName, username });
-   await invalidateAll();
+   await refreshAll();
    return 'Profile saved.';
   });
  }
@@ -33,7 +33,7 @@
     throw new Error('Profile picture must be 2 MB or smaller.');
    }
    await updateImage('me/avatar', 'profile picture', file);
-   await invalidateAll();
+   await refreshAll();
    return 'Profile picture updated.';
   });
   input.value = '';
@@ -42,7 +42,7 @@
  async function removeAvatar() {
   await avatar.run(async () => {
    await updateImage('me/avatar', 'profile picture', null);
-   await invalidateAll();
+   await refreshAll();
    return 'Profile picture removed.';
   });
  }

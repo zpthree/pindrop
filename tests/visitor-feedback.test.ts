@@ -14,7 +14,7 @@ test('website visitors can submit only to enabled projects without access to pri
  const project=await store.createProject(admin.user,{name:'Visitor project',origins:['https://website.test']});
  const other=await store.createProject(admin.user,{name:'Private project',origins:['https://other.test']});
  const id=String(project._id);
- const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--host','127.0.0.1','--port','5178','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'visitor_feedback',ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
+ const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5178','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'visitor_feedback',ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
  const post=(path:string,body:any,extra:Record<string,string>={},method='POST')=>fetch(origin+'/api/'+path,{method,headers:{Origin:origin,'Content-Type':'application/json',...extra},body:JSON.stringify(body)});
  const submission={title:'The button is hard to read',description:'Please increase contrast.',page:'https://website.test/products',email:'Alex@EXAMPLE.TEST',name:'Alex'};
  try{

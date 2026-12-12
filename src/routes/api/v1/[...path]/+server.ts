@@ -1,8 +1,8 @@
 import type {RequestHandler} from './$types';
 import {json} from '@sveltejs/kit';
-import {DEFAULT_BRANDING} from '$lib/branding';
-import {getStore} from '$lib/server/db';
-import {Problem} from '$lib/server/policy';
+import {DEFAULT_BRANDING} from '#lib/branding.ts';
+import {getStore} from '#lib/server/db.ts';
+import {Problem} from '#lib/server/policy.ts';
 import {
  defaultErrorCode,
  authenticateApiRequest,
@@ -14,7 +14,7 @@ import {
  serializeComment,
  serializeIssue,
  serializeProject
-} from '$lib/server/public-api';
+} from '#lib/server/public-api.ts';
 
 const handler:RequestHandler=async(event)=>{
  const {request,params,url}=event;

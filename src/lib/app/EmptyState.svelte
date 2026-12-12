@@ -1,5 +1,5 @@
 <script lang="ts">
- import BrandGlyph from '$lib/BrandGlyph.svelte';
+ import BrandGlyph from '#lib/BrandGlyph.svelte';
 
  export let title: string;
  export let body: string;

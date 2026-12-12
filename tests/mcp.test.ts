@@ -23,7 +23,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  process.env.AUTH_CODE_SECRET = 'synthetic-mcp-test-secret-32-bytes';
  const built = process.env.MCP_TEST_BUILD === '1';
  const mode = built ? 'production' : 'development';
- const app = spawn(process.execPath, built ? ['build'] : ['node_modules/vite/bin/vite.js', 'dev', '--host', '127.0.0.1', '--port', endpoint.port, '--strictPort'], {
+ const app = spawn(process.execPath, built ? ['build'] : ['node_modules/vite/bin/vite.js', 'dev', '--mode', 'test', '--host', '127.0.0.1', '--port', endpoint.port, '--strictPort'], {
   env: {
    ...process.env, APP_ENV: mode, NODE_ENV: mode, APP_ORIGIN: origin, ORIGIN: origin,
    HOST: '127.0.0.1', PORT: endpoint.port,
@@ -207,7 +207,9 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   const approval = await fetch(authorizationUrl, { headers: session });
   assert.equal(approval.status, 200);
   assert.equal(approval.headers.get('x-frame-options'), 'DENY');
+  assert.equal(approval.headers.get('referrer-policy'), 'strict-origin');
   const consent = await approval.text();
+  assert.match(consent, /name="referrer" content="strict-origin"/);
   assert.ok(consent.includes('Test assistant'));
   assert.ok(consent.includes('connect to pindrop'));
   const decide = async (decision: string, share = false) => {

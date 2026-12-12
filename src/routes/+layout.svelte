@@ -1,10 +1,10 @@
 <script lang="ts">
- import '$lib/theme.css';
- import defaultIcon from '$lib/pindrop.svg';
+ import '#lib/theme.css';
+ import defaultIcon from '#lib/pindrop.svg';
  import { page } from '$app/state';
  import { onMount } from 'svelte';
- import { sessionChanges } from '$lib/app/api';
- import { brandingThemeCss, DEFAULT_BRANDING } from '$lib/branding';
+ import { sessionChanges } from '#lib/app/api.ts';
+ import { brandingThemeCss, DEFAULT_BRANDING } from '#lib/branding.ts';
  let { data, children } = $props();
  let branding = $derived(page.data.branding ?? data?.branding ?? DEFAULT_BRANDING);
  let themeCss = $derived(brandingThemeCss(branding.accentColor));

@@ -1,9 +1,9 @@
 <script lang="ts">
  import { invalidate } from '$app/navigation';
- import { api } from '$lib/app/api';
- import { createFormAction } from '$lib/app/action';
- import FormMessages from '$lib/app/FormMessages.svelte';
- import { searchSelect } from '$lib/search-select';
+ import { api } from '#lib/app/api.ts';
+ import { createFormAction } from '#lib/app/action.ts';
+ import FormMessages from '#lib/app/FormMessages.svelte';
+ import { searchSelect } from '#lib/search-select.ts';
  import type { PageData } from './$types';
 
  export let data: PageData;

@@ -1,14 +1,14 @@
 <script lang="ts">
  import '@fontsource-variable/rubik';
- import '$lib/marketing.css';
- import MarketingFooter from '$lib/MarketingFooter.svelte';
- import MarketingHeader from '$lib/MarketingHeader.svelte';
- import MountainLandscape from '$lib/MountainLandscape.svelte';
- import {DEFAULT_BRANDING} from '$lib/branding';
+ import '#lib/marketing.css';
+ import MarketingFooter from '#lib/MarketingFooter.svelte';
+ import MarketingHeader from '#lib/MarketingHeader.svelte';
+ import MountainLandscape from '#lib/MountainLandscape.svelte';
+ import {DEFAULT_BRANDING} from '#lib/branding.ts';
  import {onMount,tick} from 'svelte';
- import {goto,replaceState} from '$app/navigation';
- import {page} from '$app/stores';
- import {api,isBrowserCallback,sessionChanges,sessionDestination} from '$lib/app/api';
+ import {goto} from '$app/navigation';
+ import {page} from '$app/state';
+ import {api,isBrowserCallback,sessionChanges,sessionDestination} from '#lib/app/api.ts';
  export let data;
  $: branding=data.branding??DEFAULT_BRANDING;
  let busy=false,error='',notice='',email='',loginCode='',codeSent=false;
@@ -22,7 +22,7 @@
  }
  async function requestLogin(){
   // An email link may open in another tab. Keep the callback bound to this tab.
-  const next=$page.url.searchParams.get('next');
+  const next=page.url.searchParams.get('next');
   await api('auth/request','POST',{email,next:isBrowserCallback(next)?undefined:next});
   if(codeSent) notice='We sent a new code. Use the latest email.';
   email=email.trim().toLowerCase();
@@ -30,24 +30,24 @@
   codeSent=true;
  }
  async function finishLogin({needsOrganization}:{needsOrganization:boolean}){
-  const next=sessionDestination($page.url.searchParams.get('next'),needsOrganization);
+  const next=sessionDestination(page.url.searchParams.get('next'),needsOrganization);
   if(isBrowserCallback(next)){location.replace(next);return;}
-  await goto(next,{replaceState:true,invalidateAll:true});
+  await goto(next,{replace:true,refreshAll:true});
  }
  async function redeemCode(){await finishLogin(await api('auth/code','POST',{email,code:loginCode}));}
  function clearLogin(){email='';loginCode='';codeSent=false;notice='';error='';}
  onMount(()=>{
-  const next=$page.url.searchParams.get('next');
+  const next=page.url.searchParams.get('next');
   if(!isBrowserCallback(next))return;
   const resume=()=>location.replace(next);
   sessionChanges?.addEventListener('message',resume);
   return ()=>sessionChanges?.removeEventListener('message',resume);
  });
- onMount(()=>{const token=$page.url.searchParams.get('login');if(token)void act(async()=>{
-  const clean=new URL($page.url);clean.searchParams.delete('login');
+ onMount(()=>{const token=page.url.searchParams.get('login');if(token)void act(async()=>{
+  const clean=new URL(page.url.href);clean.searchParams.delete('login');
   // Let the router initialize, then strip the token without reloading the sign-in route.
   await tick();
-  replaceState(clean, $page.state);
+  await goto(clean, { shallow: true, replace: true, state: page.state });
   await finishLogin(await api('auth/consume','POST',{token}));
  });});
 </script>

@@ -1,14 +1,14 @@
 import type {RequestHandler} from './$types';
 import {json} from '@sveltejs/kit';
-import {getStore} from '$lib/server/db';
-import {DEFAULT_BRANDING} from '$lib/branding';
-import {loginDestination} from '$lib/app/api';
-import {normalizeEmail,Problem,requireAdmin} from '$lib/server/policy';
-import {bundledExtensionOrigin} from '$lib/server/bundled-extension';
-import {allowDeviceRoute,deviceIdentity,extensionEnabled,revokeDevice} from '$lib/server/extension-api';
-import {requestGate} from '$lib/server/security';
-import {sendAccessRequest,sendOrganizationInvite,sendLogin,sendReviewRequest} from '$lib/server/mail';
-import {presentUser} from '$lib/server/store';
+import {getStore} from '#lib/server/db.ts';
+import {DEFAULT_BRANDING} from '#lib/branding.ts';
+import {loginDestination} from '#lib/app/api.ts';
+import {normalizeEmail,Problem,requireAdmin} from '#lib/server/policy.ts';
+import {bundledExtensionOrigin} from '#lib/server/bundled-extension.ts';
+import {allowDeviceRoute,deviceIdentity,extensionEnabled,revokeDevice} from '#lib/server/extension-api.ts';
+import {requestGate} from '#lib/server/security.ts';
+import {sendAccessRequest,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
+import {presentUser} from '#lib/server/store.ts';
 const handler:RequestHandler=async(event)=>{
  const {request,cookies,params,url}=event;
  const headers:Record<string,string>={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};

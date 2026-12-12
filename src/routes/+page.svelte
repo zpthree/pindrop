@@ -1,11 +1,11 @@
 <script lang="ts">
  import '@fontsource-variable/rubik';
- import '$lib/marketing.css';
- import MarketingFooter from '$lib/MarketingFooter.svelte';
- import MarketingHeader from '$lib/MarketingHeader.svelte';
- import MarketingSignInLink from '$lib/MarketingSignInLink.svelte';
- import MountainLandscape from '$lib/MountainLandscape.svelte';
- import StatusBadge from '$lib/app/StatusBadge.svelte';
+ import '#lib/marketing.css';
+ import MarketingFooter from '#lib/MarketingFooter.svelte';
+ import MarketingHeader from '#lib/MarketingHeader.svelte';
+ import MarketingSignInLink from '#lib/MarketingSignInLink.svelte';
+ import MountainLandscape from '#lib/MountainLandscape.svelte';
+ import StatusBadge from '#lib/app/StatusBadge.svelte';
  import RequestAccess from './RequestAccess.svelte';
 
  const notes = [

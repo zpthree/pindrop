@@ -1,5 +1,5 @@
 import { redirect } from '@sveltejs/kit';
-import { isBrowserCallback, loadApi, loginDestination } from '$lib/app/api';
+import { isBrowserCallback, loadApi, loginDestination } from '#lib/app/api.ts';
 import type { PageLoad } from './$types';
 
 type Invitation = { id: string; name: string; role: 'admin' | 'member' };

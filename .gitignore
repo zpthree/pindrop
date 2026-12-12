@@ -4,6 +4,7 @@ build/
 extension/dist/
 extension/pindrop-extension.zip
 .data/
+/mongo_data/
 .private-mail/
 .aws/
 .agents/

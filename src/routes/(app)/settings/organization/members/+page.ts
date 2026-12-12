@@ -1,5 +1,5 @@
 import { error } from '@sveltejs/kit';
-import { loadApi } from '$lib/app/api';
+import { loadApi } from '#lib/app/api.ts';
 import type { PageLoad } from './$types';
 
 type Member = { email: string; role: 'admin' | 'member'; expiresAt?: string };

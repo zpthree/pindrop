@@ -6,6 +6,6 @@ export default defineConfig({
  publicDir:false,
  build:{outDir:resolve('extension/dist'),emptyOutDir:false,
   lib:{entry:resolve('extension/src/content.ts'),name:'FieldNotesContent',formats:['iife'],fileName:()=> 'content.js'},
-  rollupOptions:{output:{inlineDynamicImports:true}}
+  rolldownOptions:{output:{codeSplitting:false}}
  }
 });

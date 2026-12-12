@@ -1,6 +1,6 @@
 import { redirect } from '@sveltejs/kit';
-import { sessionDestination } from '$lib/app/api';
-import { getStore } from '$lib/server/db';
+import { sessionDestination } from '#lib/app/api.ts';
+import { getStore } from '#lib/server/db.ts';
 import type { PageServerLoad } from './$types';
 
 export const load: PageServerLoad = async ({ cookies, setHeaders, url }) => {

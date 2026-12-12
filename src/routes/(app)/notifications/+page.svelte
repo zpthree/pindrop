@@ -1,12 +1,12 @@
 <script lang="ts">
- import Pagination from '$lib/app/Pagination.svelte';
- import EmptyState from '$lib/app/EmptyState.svelte';
- import StatusBadge from '$lib/app/StatusBadge.svelte';
- import { formatDate, projectName } from '$lib/app/feedback';
+ import Pagination from '#lib/app/Pagination.svelte';
+ import EmptyState from '#lib/app/EmptyState.svelte';
+ import StatusBadge from '#lib/app/StatusBadge.svelte';
+ import { formatDate, projectName } from '#lib/app/feedback.ts';
  import { goto, invalidate } from '$app/navigation';
- import MentionText from '$lib/MentionText.svelte';
- import UserAvatar from '$lib/UserAvatar.svelte';
- import { api, inboxUrl } from '$lib/app/api';
+ import MentionText from '#lib/MentionText.svelte';
+ import UserAvatar from '#lib/UserAvatar.svelte';
+ import { api, inboxUrl } from '#lib/app/api.ts';
 
  export let data;
 

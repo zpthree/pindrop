@@ -1,4 +1,5 @@
 import {DEFAULT_BRANDING} from '../branding.js';
+import {normalizeEmail} from './policy.js';
 import nodemailer from 'nodemailer';
 import {reviewEmailText,type ReviewEmail} from '../review-email.js';
 import {accessRequestHtml,emailImages,loginHtml,organizationInviteHtml,reviewEmailHtml} from '../email-html.js';
@@ -17,8 +18,9 @@ export async function sendLogin(email:string,token:string,origin:string,code?:st
  return deliver(email,{subject:`Sign in to ${brand}`,appName:brand,text,html:loginHtml(brand,link,code),link,code});
 }
 export async function sendAccessRequest(email:string) {
+ const recipient=normalizeEmail(process.env.ACCESS_REQUEST_EMAIL?.trim() || process.env.BOOTSTRAP_ADMIN_EMAIL);
  const text=`${email} requested access from the pindrop homepage.\n\nThis email address is unverified. No invitation has been sent.`;
- return deliver('zach@zachpatrick.com',{subject:'pindrop access request',text,html:accessRequestHtml(email)});
+ return deliver(recipient,{subject:'pindrop access request',text,html:accessRequestHtml(email)});
 }
 export async function sendOrganizationInvite(email:string,name:string,origin:string) {
  const link=origin+'/login?next=/organizations';

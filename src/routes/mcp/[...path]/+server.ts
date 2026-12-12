@@ -1,10 +1,10 @@
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { RequestHandler } from './$types';
-import { getStore } from '$lib/server/db';
-import { createMcpServer } from '$lib/server/mcp';
-import { mcpResource, portalOrigin } from '$lib/server/mcp-oauth';
-import { Problem } from '$lib/server/policy';
-import { authenticateApiRequest, readJsonObject } from '$lib/server/public-api';
+import { getStore } from '#lib/server/db.ts';
+import { createMcpServer } from '#lib/server/mcp.ts';
+import { mcpResource, portalOrigin } from '#lib/server/mcp-oauth.ts';
+import { Problem } from '#lib/server/policy.ts';
+import { authenticateApiRequest, readJsonObject } from '#lib/server/public-api.ts';
 
 const handle: RequestHandler = async event => {
  const { request } = event;

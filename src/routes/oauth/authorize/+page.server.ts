@@ -1,8 +1,8 @@
 import { error, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';
-import { getStore } from '$lib/server/db';
-import { authorizationRequest, issueCode, oauthHeaders, portalOrigin } from '$lib/server/mcp-oauth';
-import { Problem } from '$lib/server/policy';
+import { getStore } from '#lib/server/db.ts';
+import { authorizationRequest, issueCode, oauthHeaders, portalOrigin } from '#lib/server/mcp-oauth.ts';
+import { Problem } from '#lib/server/policy.ts';
 
 async function consent({ url, cookies }: RequestEvent) {
  const root = await getStore();
@@ -17,7 +17,8 @@ async function consent({ url, cookies }: RequestEvent) {
 }
 
 export const load: PageServerLoad = async event => {
- event.setHeaders({ ...oauthHeaders, 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' });
+ // Send only the origin so the browser can submit consent without sharing OAuth parameters.
+ event.setHeaders({ ...oauthHeaders, 'Referrer-Policy': 'strict-origin', 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' });
  const { request, user, team, store } = await consent(event);
  const projects = (await store.projects()).map(p => ({ id: String(p._id), name: p.name }));
  return { projects, team: team.name, email: user.email, name: request.clientName, callback: new URL(request.redirect_uri).origin, scopes: request.scopes };
@@ -32,7 +33,7 @@ export const actions: Actions = {
   const form = await event.request.formData();
   if (form.get('decision') !== 'allow') {
    callback.searchParams.set('error', 'access_denied');
-   redirect(303, callback.href);
+   redirect(303, callback, { external: [callback.origin] });
   }
   const projectId = form.get('projectId');
   const scopes = request.scopes.filter(scope => form.has(scope));
@@ -42,6 +43,6 @@ export const actions: Actions = {
   const name = (request.clientName.slice(0, 40) + ' · ' + callback.host).slice(0, 100);
   const { key } = await store.createApiKey(user, { name, projectId, scopes, days: 30 }, 'mcp');
   callback.searchParams.set('code', await issueCode(store, request, String(key._id)));
-  redirect(303, callback.href);
+  redirect(303, callback, { external: [callback.origin] });
  }
 };

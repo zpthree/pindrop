@@ -1,18 +1,21 @@
 <script lang="ts">
- import StatusBadge from '$lib/app/StatusBadge.svelte';
- import { assigneeIds, formatDate, projectName, statusLabels } from '$lib/app/feedback';
- import { createFormAction } from '$lib/app/action';
- import FormMessages from '$lib/app/FormMessages.svelte';
- import { issueLocationUrl } from '$lib/issue-location';
- import PageLink from '$lib/PageLink.svelte';
- import MentionText from '$lib/MentionText.svelte';
- import UserAvatar from '$lib/UserAvatar.svelte';
- import AssigneePicker from '$lib/AssigneePicker.svelte';
- import { page } from '$app/stores';
+ import StatusBadge from '#lib/app/StatusBadge.svelte';
+ import { assigneeIds, formatDate, projectName, statusLabels } from '#lib/app/feedback.ts';
+ import { createFormAction } from '#lib/app/action.ts';
+ import FormMessages from '#lib/app/FormMessages.svelte';
+ import { issueLocationUrl } from '#lib/issue-location.ts';
+ import PageLink from '#lib/PageLink.svelte';
+ import MentionText from '#lib/MentionText.svelte';
+ import UserAvatar from '#lib/UserAvatar.svelte';
+ import AssigneePicker from '#lib/AssigneePicker.svelte';
+ import { page } from '$app/state';
+ import { toStore } from 'svelte/store';
  import { goto, invalidate } from '$app/navigation';
- import { searchSelect } from '$lib/search-select';
- import ScreenshotPreview from '$lib/ScreenshotPreview.svelte';
- import { api, inboxUrl } from '$lib/app/api';
+ import { searchSelect } from '#lib/search-select.ts';
+ import ScreenshotPreview from '#lib/ScreenshotPreview.svelte';
+ import { api, inboxUrl } from '#lib/app/api.ts';
+
+ const pageUrl = toStore(() => page.url);
 
  export let data;
  type Item = Record<string, any>;
@@ -78,7 +81,7 @@
 {#key selected._id}
  <article id="feedback-detail" class="feedback-detail-page" aria-label="Feedback detail">
   <nav class="detail-nav" aria-label="Feedback navigation">
-   <a class="back-link" href={inboxUrl('', threadSearch($page.url.search))}>
+   <a class="back-link" href={inboxUrl('', threadSearch($pageUrl.search))}>
     <svg
      width="15"
      height="15"
@@ -145,7 +148,7 @@
     <section id="conversation" class="panel detail-card" aria-label="Conversation">
      <h2 class="section-heading">Conversation <span class="muted">{comments.length}</span></h2>
      {#if data.detail.hasOlderComments}
-      <a href={inboxUrl(selected._id,threadSearch($page.url.search,offset+limit))+'#conversation'}>Older comments</a>
+      <a href={inboxUrl(selected._id,threadSearch($pageUrl.search,offset+limit))+'#conversation'}>Older comments</a>
      {/if}
      {#each comments as c}
       <article class="comment">
@@ -165,7 +168,7 @@
      {/each}
 
      {#if offset>0}
-      <a href={inboxUrl(selected._id,threadSearch($page.url.search,offset-limit))+'#conversation'}>Newer comments</a>
+      <a href={inboxUrl(selected._id,threadSearch($pageUrl.search,offset-limit))+'#conversation'}>Newer comments</a>
      {/if}
      <form
       onsubmit={(e) => {
@@ -173,7 +176,7 @@
        action.run(async () => {
         await api('reports/' + selected._id + '/comments', 'POST', { body: comment });
         comment = '';
-        if(offset>0)await goto(inboxUrl(selected._id,threadSearch($page.url.search))+'#conversation');
+        if(offset>0)await goto(inboxUrl(selected._id,threadSearch($pageUrl.search))+'#conversation');
         else await invalidate('app:detail');
        });
       }}
