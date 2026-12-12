@@ -676,7 +676,7 @@ export class Store {
   }
   if(report.pdfPin&&!report.hasScreenshot)throw new Problem(400,'PDF pins require a screenshot');
   if(input.screenshotPin!==undefined){if(!report.hasScreenshot)throw new Problem(400,'A screenshot is required for its pin position');report.screenshotPin=screenshotPinInput(input.screenshotPin);}
-  if(report.pdfPin)report.screenshotPin={x:report.pdfPin.x,y:report.pdfPin.y};
+  if(report.pdfPin)report.screenshotPin=screenshotPinInput(report.pdfPin);
   report.visitorSubmitted=typeof reporterResolver==='function';
   const reporterUser=typeof reporterResolver==='function'?await reporterResolver():reporterResolver;
   report.reporterId=String(reporterUser._id);
@@ -764,7 +764,7 @@ export class Store {
   }
   if(report.pdfPin&&!report.hasScreenshot)throw new Problem(400,'PDF pins require a screenshot');
   if(input.screenshotPin!==undefined){if(!report.hasScreenshot)throw new Problem(400,'A screenshot is required for its pin position');report.screenshotPin=screenshotPinInput(input.screenshotPin);}
-  if(report.pdfPin)report.screenshotPin={x:report.pdfPin.x,y:report.pdfPin.y};
+  if(report.pdfPin)report.screenshotPin=screenshotPinInput(report.pdfPin);
   report.visitorSubmitted=typeof user==='function';
   if(typeof user==='function')user=await user();
   report.reporterId=String(user._id);

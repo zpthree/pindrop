@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {findPinAnchor,selectorForPin} from '../src/lib/pin-anchor';
+import {viewportPin} from '../src/lib/pin-selection';
+import {issueLocationUrl,readIssueLocation} from '../src/lib/issue-location';
+import {pinInput,pdfPinInput,screenshotPinInput} from '../src/lib/server/policy';
 
 function element(tag:string,text:string,visible=true){
  return {tagName:tag,textContent:text,getBoundingClientRect:()=>({width:visible?100:0,height:visible?30:0})} as Element;
@@ -42,4 +45,24 @@ test('new paths use same-tag sibling position so other element types can be inse
  Object.assign(html,{children:[body]});Object.assign(body,{children:[{tagName:'DIV'},button]});
  const document={documentElement:html} as Document;
  assert.equal(selectorForPin(button,document),'html > body:nth-of-type(1) > button:nth-of-type(1)');
+});
+
+test('area pins round trip through page links, PDF positions and viewport capture',()=>{
+ const area={x:.25,y:.5,width:.5,height:.25};
+ const pin={selector:'#target',signature:'BUTTON:Save',scrollContent:true as const,...area};
+ assert.deepEqual(pinInput(pin),pin);
+ assert.deepEqual(readIssueLocation(new URL(issueLocationUrl('https://example.test',pin,3)).hash),{...pin,feedbackNumber:3});
+ const pdf={...area,pageNumber:2,documentId:'a'.repeat(64)};
+ assert.deepEqual(pdfPinInput(pdf),pdf);
+ assert.deepEqual(screenshotPinInput(pdf),area);
+ const rect={left:100,top:50,width:400,height:200} as DOMRect;
+ assert.deepEqual(viewportPin(rect,pin,{width:800,height:500}),{x:.25,y:.3,width:.25,height:.1});
+ assert.throws(()=>viewportPin(rect,pin,{width:300,height:500}),/entire selection/);
+});
+test('selection bounds must have two positive dimensions inside the anchor',()=>{
+ for(const dims of [{width:.5},{height:.1},{width:0,height:.2},{width:.51,height:.1},{height:Infinity,width:.2}]){
+  const pin={selector:'#target',x:.5,y:.5,...dims};
+  assert.throws(()=>pinInput(pin),/selection bounds/);
+  assert.throws(()=>screenshotPinInput(pin),/selection bounds/);
+ }
 });
