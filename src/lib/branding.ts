@@ -11,7 +11,7 @@ export type PublicBranding = {
 };
 
 export const DEFAULT_BRANDING: PublicBranding = {
- appName: 'Field Notes',
+ appName: 'pindrop',
  workspaceLabel: 'Internal workspace',
  loginHeadline: 'Small observations.\nBetter experiences.',
  loginSubtitle: 'Capture what needs attention. Keep the page, the people, and the conversation together.',
@@ -148,13 +148,14 @@ export function deriveBrandPalette(accentHex: string): BrandPalette {
  const accent = normalizeHexColor(accentHex) || DEFAULT_BRANDING.accentColor;
  const hsl = rgbToHsl(hexToRgb(accent));
  const factor = hsl.s < 8 ? 0 : Math.min(hsl.s, 75) / 75;
+ const neutralFactor = factor * 0.6;
  const contrast = accentContrastColor(accent);
 
  const lightSurface = '#ffffff';
  const lightAccentInk = accessibleLightInk(hsl, lightSurface);
  const lightFocus = contrastRatio(accent, lightSurface) >= 3 ? accent : lightAccentInk;
 
- const darkSurface = hslHex(hsl.h, 16 * factor, 13);
+ const darkSurface = hslHex(hsl.h, 16 * neutralFactor, 13);
  const darkAccentInk = accessibleDarkInk(hsl, darkSurface);
  const darkFocus = contrastRatio(accent, darkSurface) >= 3 ? accent : darkAccentInk;
 
@@ -162,14 +163,14 @@ export function deriveBrandPalette(accentHex: string): BrandPalette {
   light: {
    '--fn-sidebar': hslHex(hsl.h, 65 * factor, 24),
    '--fn-sidebar-border': hslHex(hsl.h, 60 * factor, 32),
-   '--fn-canvas': hslHex(hsl.h, 18 * factor, 98.5),
+   '--fn-canvas': hslHex(hsl.h, 18 * neutralFactor, 98.5),
    '--fn-surface': lightSurface,
-   '--fn-soft': hslHex(hsl.h, 72 * factor, 95),
-   '--fn-border': hslHex(hsl.h, 24 * factor, 89),
-   '--fn-ink': hslHex(hsl.h, 14 * factor, 15),
-   '--fn-body': hslHex(hsl.h, 10 * factor, 36),
-   '--fn-muted': hslHex(hsl.h, 8 * factor, 44),
-   '--fn-scroll': hslHex(hsl.h, 20 * factor, 78),
+   '--fn-soft': hslHex(hsl.h, 72 * neutralFactor, 95),
+   '--fn-border': hslHex(hsl.h, 24 * neutralFactor, 89),
+   '--fn-ink': hslHex(hsl.h, 14 * neutralFactor, 15),
+   '--fn-body': hslHex(hsl.h, 10 * neutralFactor, 36),
+   '--fn-muted': hslHex(hsl.h, 8 * neutralFactor, 44),
+   '--fn-scroll': hslHex(hsl.h, 20 * neutralFactor, 78),
    '--fn-accent': accent,
    '--fn-accent-ink': lightAccentInk,
    '--fn-accent-contrast': contrast,
@@ -178,14 +179,14 @@ export function deriveBrandPalette(accentHex: string): BrandPalette {
   dark: {
    '--fn-sidebar': hslHex(hsl.h, 60 * factor, 14),
    '--fn-sidebar-border': hslHex(hsl.h, 50 * factor, 22),
-   '--fn-canvas': hslHex(hsl.h, 16 * factor, 9),
+   '--fn-canvas': hslHex(hsl.h, 16 * neutralFactor, 9),
    '--fn-surface': darkSurface,
-   '--fn-soft': hslHex(hsl.h, 30 * factor, 19),
-   '--fn-border': hslHex(hsl.h, 20 * factor, 28),
-   '--fn-ink': hslHex(hsl.h, 22 * factor, 95),
-   '--fn-body': hslHex(hsl.h, 18 * factor, 82),
-   '--fn-muted': hslHex(hsl.h, 14 * factor, 70),
-   '--fn-scroll': hslHex(hsl.h, 18 * factor, 40),
+   '--fn-soft': hslHex(hsl.h, 30 * neutralFactor, 19),
+   '--fn-border': hslHex(hsl.h, 20 * neutralFactor, 28),
+   '--fn-ink': hslHex(hsl.h, 22 * neutralFactor, 95),
+   '--fn-body': hslHex(hsl.h, 18 * neutralFactor, 82),
+   '--fn-muted': hslHex(hsl.h, 14 * neutralFactor, 70),
+   '--fn-scroll': hslHex(hsl.h, 18 * neutralFactor, 40),
    '--fn-accent': accent,
    '--fn-accent-ink': darkAccentInk,
    '--fn-accent-contrast': contrast,
