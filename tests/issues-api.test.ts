@@ -1,3 +1,4 @@
+import {addTeammate} from './team-fixture.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {MongoMemoryServer} from 'mongodb-memory-server';
@@ -48,6 +49,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
  process.env.AUTH_CODE_SECRET=pepper;
 
  const admin=(await store.consumeLogin(await store.issueLogin('admin@example.test'),'admin@example.test'))!;
+ await addTeammate(store,'member@example.test');
  const member=(await store.consumeLogin(await store.issueLogin('member@example.test'),'admin@example.test'))!;
  const projectA=await store.createProject(admin.user,{name:'Portal Alpha',origins:['https://alpha.example.test']});
  const projectB=await store.createProject(admin.user,{name:'Portal Beta',origins:['https://beta.example.test']});
@@ -289,7 +291,8 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.equal(revokeRes.status,200);
   assert.equal((await fetch(origin+'/api/v1/me',{headers:{Authorization:'Bearer '+writeOnly.token}})).status,401);
 
-  await store.db.collection('users').updateOne({_id:admin.user._id},{$set:{role:'member'}});
+  await store.organizations.change(store.organizationId,admin.user.email,member.user.email,'admin');
+  await store.organizations.change(store.organizationId,member.user.email,admin.user.email,'member');
   assert.equal((await fetch(origin+'/api/v1/me',{headers:{'X-API-Key':fullKey.token}})).status,401);
 
   // Brute-force invalid API key attempts hit rate limiting.
