@@ -14,7 +14,8 @@ services:
       ORIGIN: ${APP_ORIGIN:?Set canonical HTTPS origin}
       MONGODB_URI: ${MONGODB_URI:-mongodb://pindrop:${MONGO_APP_PASSWORD}@mongo:27017/${MONGODB_DATABASE:-internal_feedback}}
       MONGODB_DATABASE: ${MONGODB_DATABASE:-internal_feedback}
-      ALLOWED_EMAIL_DOMAINS: ${ALLOWED_EMAIL_DOMAINS:?Set allowed domains}
+      # Only used when migrating a database that predates organizations.
+      ALLOWED_EMAIL_DOMAINS: ${ALLOWED_EMAIL_DOMAINS:-}
       BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:?Set bootstrap admin}
       ACCESS_REQUEST_EMAIL: ${ACCESS_REQUEST_EMAIL:-}
       POSTMARK_SERVER_TOKEN: ${POSTMARK_SERVER_TOKEN:-}

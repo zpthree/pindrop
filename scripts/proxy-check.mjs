@@ -22,7 +22,7 @@ const app=spawn(process.execPath,['build'],{env:{
  ...process.env,NODE_ENV:'production',APP_ENV:'production',APP_ORIGIN:origin,ORIGIN:origin,
  HOST:host,PORT:String(port),ADDRESS_HEADER:'x-forwarded-for',XFF_DEPTH:'1',
  AUTH_CODE_SECRET:'synthetic-adapter-check-secret-at-least-32-bytes',
- MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'proxy_check',ALLOWED_EMAIL_DOMAINS:'example.test',
+ MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'proxy_check',
  BOOTSTRAP_ADMIN_EMAIL:'admin@example.test'
 },stdio:'ignore'});
 function attempt(localAddress,index=0){
