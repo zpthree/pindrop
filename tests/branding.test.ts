@@ -39,6 +39,7 @@ test('branding color helpers normalize hex values, enforce contrast, and produce
   }
   assert.ok(contrastRatio(hex,accentContrastColor(hex)) >= 4.5, 'button contrast for '+hex);
  }
+ assert.equal(accentContrastColor(DEFAULT_BRANDING.accentColor), '#ffffff');
  assert.equal(accentContrastColor('#2563eb'), '#ffffff');
  assert.equal(accentContrastColor('#facc15'), '#141416');
 
@@ -140,7 +141,7 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
   assert.equal(initialRes.status, 200);
   const initial = await initialRes.json();
   assert.equal(initial.appName, 'pindrop');
-  assert.equal(initial.accentColor, '#fa383f');
+  assert.equal(initial.accentColor, '#ed020a');
   assert.equal(initial.logoUrl, null);
   assert.equal((await fetch(origin + '/api/branding/logo', { headers: adminJson })).status, 404);
 
@@ -279,7 +280,7 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
   assert.equal(resetRes.status, 200);
   const reset = await resetRes.json();
   assert.equal(reset.appName, 'pindrop');
-  assert.equal(reset.accentColor, '#fa383f');
+  assert.equal(reset.accentColor, '#ed020a');
   assert.equal(reset.logoUrl, null);
   assert.equal(reset.faviconUrl, null);
   assert.equal((await fetch(origin + '/api/branding/favicon', { headers: adminJson })).status, 404);

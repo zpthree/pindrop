@@ -49,8 +49,8 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
  if(document.getElementById('fieldnotes-visitor-'+config.projectId))return;
  const host=document.createElement('div');host.id='fieldnotes-visitor-'+config.projectId;
  const shadow=host.attachShadow({mode:'open'});
- const accent=config.accentColor||'#fa383f';
- const accentContrast=config.accentContrast||'#141416';
+ const accent=config.accentColor||'#ed020a';
+ const accentContrast=config.accentContrast||'#ffffff';
  const border=config.borderColor||'#e7dede';
  const style=document.createElement('style');style.textContent=`
  :host{all:initial;position:fixed;inset:0;overflow:clip;pointer-events:none;z-index:2147483646}
