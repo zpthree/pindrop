@@ -92,7 +92,7 @@
       </label>
       <button class="marketing-button" disabled={busy}>Send sign-in code</button>
      </form>
-     <small>Use your invited email address or an approved domain.</small>
+     <small>Use your approved or invited email address. <a href="/#request-access">Request access</a></small>
     {/if}
     {#if notice}<p role="status">{notice}</p>{/if}
     {#if error}<p role="alert">{error}</p>{/if}
