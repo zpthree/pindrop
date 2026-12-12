@@ -83,11 +83,13 @@ const handler:RequestHandler=async(event)=>{
    if(!await store.organizations.canSignIn(auth.user.email)){await store.logout(auth.token);throw new Problem(403,'Use an approved or invited email address');}
    cookies.set('feedback_session',auth.token,{path:'/',httpOnly:true,secure:process.env.NODE_ENV==='production'||portal.startsWith('https:'),sameSite:'lax',maxAge:7*86400});return reply({user:presentUser(auth.user),needsOrganization:auth.needsOrganization});
   }
-  const visitorFeedback=/^visitor-feedback\/([a-f0-9]{24})$/.exec(path);
-  if(visitorFeedback&&method==='POST'){
+  const feedback=/^(visitor|review)-feedback\/([a-f0-9]{24})$/.exec(path);
+  if(feedback&&method==='POST'){
    await store.rate(`visitor-feedback:${event.getClientAddress()}`,20,15*60e3);
-   await store.rate(`visitor-project:${visitorFeedback[1]}`,100,15*60e3);
-   await store.submitVisitorFeedback(visitorFeedback[1],body);return reply({ok:true},201);
+   await store.rate(`visitor-project:${feedback[2]}`,100,15*60e3);
+   if(feedback[1]==='review')await store.submitReviewFeedback(feedback[2],body);
+   else await store.submitVisitorFeedback(feedback[2],body);
+   return reply({ok:true},201);
   }
   const identity=deviceOrigin?await deviceIdentity(root,request):await root.identity(session);
   if(!identity)throw new Problem(401,'Authentication required');
@@ -169,7 +171,7 @@ const handler:RequestHandler=async(event)=>{
    const deliveries:{email:string;status:'sent'|'captured'|'failed'}[]=[];
    for(const email of review.recipients){
     let status:'sent'|'captured'|'failed';
-    try{const result=await sendReviewRequest(email,{...review,reviewUrl:guideUrl(email),expiresAt:review.expiresAt.toISOString(),appName:branding.appName});status=result.transport==='smtp'?'sent':'captured';}
+    try{const result=await sendReviewRequest(email,{...review,reviewUrl:guideUrl(email),expiresAt:review.expiresAt?.toISOString()??null,appName:branding.appName});status=result.transport==='smtp'?'sent':'captured';}
     catch{status='failed';}
     await store.recordReviewDelivery(review.id,email,status);deliveries.push({email,status});
    }
@@ -177,8 +179,7 @@ const handler:RequestHandler=async(event)=>{
    return reply({url,expiresAt:review.expiresAt,deliveries},201);
   }
   if(path==='invitations'&&method==='GET'){
-   requireAdmin(user);
-   return reply(await store.db.collection('invitations').find({...store.scope,kind:'review'},{projection:{projectId:1,rules:1,expiresAt:1,revokedAt:1}}).sort({createdAt:-1}).limit(200).toArray());
+   return reply(await store.listReviewGuides(user));
   }
   if(/^invitations\/[a-f0-9]{24}$/.test(path)&&method==='DELETE'){await store.revokeInvitation(user,path.split('/')[1]);return reply({ok:true});}
   if(path==='mcp-keys'){

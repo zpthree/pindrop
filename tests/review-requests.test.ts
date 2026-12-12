@@ -1,3 +1,4 @@
+import {addTeammate} from './team-fixture.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {MongoMemoryServer} from 'mongodb-memory-server';
@@ -9,7 +10,7 @@ function links(html:string,origin:string){
  return [...html.matchAll(/href="([^"]+)"/g)].map(match=>new URL(match[1].replaceAll('&amp;','&'),origin));
 }
 
-test('review emails validate pages, capture separate deliveries and provide revocable visitor guides',async()=>{
+test('review emails validate pages, capture separate deliveries and provide revocable review guides',async()=>{
  const origin='http://localhost:5181',pepper='synthetic-review-test-secret-32-bytes';
  const mongo=await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}});
  const client=await new MongoClient(mongo.getUri()).connect(),store=new Store(client.db('reviews'));await store.init();
@@ -29,13 +30,14 @@ test('review emails validate pages, capture separate deliveries and provide revo
   for(const hours of [undefined,24,72,168,672]){
    const start=Date.now();
    const review=await store.createReviewRequest(admin.user,{...payload,hours});
+   assert.ok(review.expiresAt);
    const issued=review.expiresAt.getTime()-(hours??72)*3600000;
    assert.ok(issued>=start&&issued<=Date.now());
   }
   await assert.rejects(store.createReviewRequest(admin.user,{...payload,hours:1}),/Choose 1, 3, 7, or 28 days/);
   let ready=false;for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(resolve=>setTimeout(resolve,100));}assert.ok(ready);
   assert.equal((await post(payload,false)).status,401);
-  assert.equal((await post({...payload,pages:['https://other.test/']})).status,400);
+  assert.equal((await post({...payload,pages:['javascript:alert(1)']})).status,400);
   assert.equal((await post({...payload,recipients:['not-an-email']})).status,400);
   const response=await post(payload);assert.equal(response.status,201);const result=await response.json();
   assert.deepEqual(result.deliveries.map((d:any)=>d.status),['captured','captured']);
@@ -75,8 +77,14 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.ok(!html.includes('file:///D:/Shared/'));
   await store.setVisitorFeedback(admin.user,id,false);
   const disabled=await (await fetch(result.url)).text();
-  assert.ok(!disabled.includes('Email me a code'));
+  assert.match(disabled,/Leave feedback/);
+  const legacyVisitor=await store.createReviewRequest(admin.user,payload);
+  await store.db.collection('invitations').updateOne({hash:hash(legacyVisitor.token)},{$set:{reviewMode:'visitor'}});
+  const legacyVisitorGuide=await (await fetch(origin+'/join/'+legacyVisitor.token)).text();
+  assert.doesNotMatch(legacyVisitorGuide,/Leave feedback/);
+  await assert.rejects(store.submitReviewFeedback(id,{page:payload.pages[0],review:legacyVisitor.token,email:payload.recipients[0],title:'Disabled'}),/no longer available/);
   await store.setVisitorFeedback(admin.user,id,true);
+  assert.ok(await store.reviewProject(id,payload.pages[0],legacyVisitor.token));
   const file='file:///D:/Shared/Sample%20catalog_2027.pdf';
   const fileRequest=await post({...payload,pages:[file]});assert.equal(fileRequest.status,201);
   const fileGuide=await (await fetch((await fileRequest.json()).url)).text();assert.match(fileGuide,/Copy file URL/);
@@ -88,17 +96,33 @@ test('review emails validate pages, capture separate deliveries and provide revo
   // Uploaded files are private until included in a live review guide.
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
   const upload=(bytes:Buffer,cookie=true,requestOrigin=origin)=>fetch(origin+'/api/uploads?'+new URLSearchParams({projectId:id,name:'Review image.png'}),{method:'POST',headers:{Origin:requestOrigin,'Content-Type':'application/octet-stream',...(cookie?{Cookie:'feedback_session='+admin.token}:{})},body:new Uint8Array(bytes)});
-  assert.equal((await upload(png,false)).status,401);
+  const signedOut=await upload(png,false);
+  assert.equal(signedOut.status,401);
+  assert.match((await signedOut.json()).error,/Sign in/);
+  assert.equal(signedOut.headers.get('cache-control'),'no-store');
+  assert.equal(signedOut.headers.get('x-content-type-options'),'nosniff');
+  assert.equal((await fetch(origin+'/api/uploads?projectId='+id+'&name=%01',{method:'POST',
+   headers:{Origin:origin,Cookie:'feedback_session='+admin.token,'Content-Type':'image/png'},body:new Uint8Array(png)})).status,400);
   assert.equal((await upload(png,true,'https://other.test')).status,403);
   assert.equal((await upload(Buffer.from('<svg onload="alert(1)"></svg>'))).status,400);
   assert.equal((await upload(Buffer.alloc(10*1024*1024+1))).status,413);
   const uploadedResponse=await upload(png);assert.equal(uploadedResponse.status,201);const uploaded=await uploadedResponse.json();
+  assert.equal(uploadedResponse.headers.get('referrer-policy'),'no-referrer');
   const content=origin+'/files/'+uploaded.id+'/content';
   assert.equal((await fetch(content)).status,401);
+  const viewer=await (await fetch(uploaded.page,{headers:{Cookie:'feedback_session='+admin.token}})).text();
+  const account=viewer.match(/name="account" value="([^"]+)"/)?.[1];
+  assert.equal(account,admin.user._id+':'+store.organizationId);
+  await addTeammate(store,'replacement@example.test');
+  const replacement=(await store.consumeLogin(await store.issueLogin('replacement@example.test'),'admin@example.test'))!;
+  const postFile=(token:string,title:string)=>fetch(uploaded.page,{method:'POST',headers:{Origin:origin,Cookie:'feedback_session='+token},body:new URLSearchParams({account,title})});
+  assert.equal((await postFile(replacement.token,'Stale draft')).status,409);
+  assert.equal(await store.db.collection('reports').countDocuments({title:'Stale draft'}),0);
+  assert.equal((await postFile(admin.token,'Private note')).status,200);
   const privateContent=await fetch(content,{headers:{Cookie:'feedback_session='+admin.token}});assert.equal(privateContent.status,200);assert.deepEqual(Buffer.from(await privateContent.arrayBuffer()),png);
   await store.setVisitorFeedback(admin.user,id,false);
   const fileEmail='alex+files@external.test';
-  const fileRequestBody={...payload,pages:[uploaded.page],recipients:[fileEmail]};
+  const fileRequestBody={...payload,pages:[uploaded.page+'/'],recipients:[fileEmail]};
   assert.equal((await post({...fileRequestBody,fileLabels:{unknown:'Another asset'}})).status,400);
   assert.equal((await post({...fileRequestBody,fileLabels:{[uploaded.id]:'x'.repeat(201)}})).status,400);
   const uploadReview=await post({...fileRequestBody,fileLabels:{[uploaded.id]:' Header & <logo> '}});
@@ -110,9 +134,22 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.ok(mail.at(-1).Text.includes(uploadGuide.url));
   const uploadToken=new URL(uploadGuide.url).pathname.split('/').at(-1)!;
   await assertSubmissionOnly(uploadToken);
+  const managed=await (await fetch(origin+'/api/invitations',{headers:{Cookie:'feedback_session='+admin.token}})).json();
+  const row=managed.find((guide:any)=>guide.targets.some((target:string)=>target.includes('Header & <logo>')));
+  assert.ok(row.createdAt);assert.match(row.targets[0],/Review image.png/);
+  assert.ok(managed.some((guide:any)=>guide.targets.includes(payload.pages[0])));
+  assert.ok(!JSON.stringify(managed).includes(uploadToken));
   // Old upload guides predate the filesOnly flag.
   await store.db.collection('invitations').updateOne({hash:hash(uploadToken)},{$unset:{filesOnly:''}});
   await assertSubmissionOnly(uploadToken);
+  const named=await fetch(origin+'/api/uploads?'+new URLSearchParams({projectId:id,name:"Team's (cover)*.png"}),{
+   method:'POST',headers:{Origin:origin,Cookie:'feedback_session='+admin.token,'Content-Type':'image/png'},body:new Uint8Array(png)
+  });
+  assert.equal(named.status,201);
+  const namedContent=await fetch((await named.json()).page+'/content',{headers:{Cookie:'feedback_session='+admin.token}});
+  assert.equal(namedContent.headers.get('content-disposition'),"inline; filename*=UTF-8''Team%27s%20%28cover%29%2A.png");
+  const unlisted=await (await upload(png)).json();
+  for(const suffix of ['','/content'])assert.equal((await fetch(unlisted.page+suffix+'?review='+uploadToken)).status,410);
   const fileUrl=uploaded.page+'?review='+uploadToken;
   assert.equal((await fetch(fileUrl)).status,200);
   const uploadHtml=await (await fetch(uploadGuide.url)).text();
@@ -126,7 +163,7 @@ test('review emails validate pages, capture separate deliveries and provide revo
   const fileForm=await fileResponse.text();
   assert.match(fileForm,/name="referrer" content="strict-origin"/);
   assert.match(fileForm,/<h1[^>]*>Header &amp; &lt;logo/);
-  assert.ok(fileForm.match(/<input[^>]*type="email"[^>]*>/)?.[0].includes('value="'+fileEmail+'"'));
+  assert.ok(fileForm.match(/<input[^>]*type="email"[^>]*>/)?.[0].includes(' value="'+fileEmail+'"'));
   assert.ok(links(fileForm,origin).some(url=>url.href===content+'?review='+uploadToken));
   const publicContent=await fetch(content+'?review='+uploadToken);assert.equal(publicContent.status,200);assert.equal(publicContent.headers.get('content-type'),'image/png');assert.deepEqual(Buffer.from(await publicContent.arrayBuffer()),png);
   assert.match(publicContent.headers.get('content-disposition')!,/Review%20image.png/);
@@ -144,10 +181,42 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.equal((await fetch(content+'?review='+uploadToken)).status,410);
   assert.equal((await fetch(fileUrl,{method:'POST',headers:{Origin:origin},body:new URLSearchParams({title:'Revoked'})})).status,410);
   await store.setVisitorFeedback(admin.user,id,false);
-  assert.equal((await post({...payload,pages:[file]})).status,400);
-  const privatePages=await post(payload);
-  assert.equal(privatePages.status,400);
-  assert.match((await privatePages.json()).error,/Enable visitor feedback/);
+  const privatePages=await post({...payload,hours:'until-revoked',pages:[payload.pages[0],file,'/shared/A #1.pdf','D:\\Shared\\Sample catalog_2027.pdf',uploaded.page]});
+  assert.equal(privatePages.status,201);
+  const privateGuide=await privatePages.json();
+  const privateHtml=await (await fetch(privateGuide.url)).text();
+  assert.equal(privateGuide.expiresAt,null);
+  for(const content of [privateHtml,mail.at(-1).Text,mail.at(-1).HTML])assert.match(content,/available until revoked/);
+  const forms=links(privateHtml,origin).filter(url=>url.pathname==='/feedback/'+id);
+  const review=forms[0].searchParams.get('review')!;
+  assert.deepEqual(forms.map(url=>url.searchParams.get('page')),[payload.pages[0],file,'file:///shared/A%20%231.pdf']);
+  assert.ok(forms.every(url=>url.searchParams.get('review')===review));
+  assert.ok(links(privateHtml,origin).some(url=>url.pathname==='/files/'+uploaded.id));
+  const send=(page:string,projectId=id,kind='review')=>fetch(origin+'/api/'+kind+'-feedback/'+projectId,{
+   method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},
+   body:JSON.stringify({page,review,email:fileEmail,title:'Guide feedback'})
+  });
+  for(const form of forms){
+   assert.equal((await fetch(form)).status,200);
+   assert.equal((await send(form.searchParams.get('page')!)).status,201);
+  }
+  assert.equal(await store.db.collection('reports').countDocuments({projectId:id,title:'Guide feedback',environment:'review'}),3);
+  assert.equal((await send(payload.pages[0],id,'visitor')).status,404);
+  assert.equal((await send(payload.pages[1])).status,410);
+  assert.equal((await send(uploaded.page)).status,410);
+  assert.equal((await send(file,String(unrelated._id))).status,410);
+  const altered=new URL(forms[0]);altered.searchParams.set('page',payload.pages[1]);
+  assert.equal((await fetch(altered)).status,410);
+  const privateInvite=await store.invitation(review);
+  assert.equal(privateInvite?.expiresAt,null);
+  assert.equal((await fetch(content+'?review='+review)).status,200);
+  await store.revokeInvitation(admin.user,String(privateInvite!._id));
+  assert.equal((await fetch(content+'?review='+review)).status,410);
+  assert.equal((await fetch(forms[0])).status,410);
+  assert.equal((await send(file)).status,410);
+  const expired=await store.createReviewRequest(admin.user,payload);
+  await store.db.collection('invitations').updateOne({hash:hash(expired.token)},{$set:{expiresAt:new Date(0)}});
+  await assert.rejects(store.submitReviewFeedback(id,{review:expired.token,page:payload.pages[0]}),/expired/);
   assert.doesNotMatch(html+fileGuide+disabled+JSON.stringify(mail),/extension|Email me a code/i);
   const legacy=await store.createInvitation(admin.user,{projectId:id,rules:payload.recipients});
   const guides=await (await fetch(origin+'/api/invitations',{headers:{Cookie:'feedback_session='+admin.token}})).json();
