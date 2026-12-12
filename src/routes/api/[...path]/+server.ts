@@ -5,7 +5,7 @@ import {DEFAULT_BRANDING} from '$lib/branding';
 import {loginDestination} from '$lib/app/api';
 import {normalizeEmail,Problem,requireAdmin} from '$lib/server/policy';
 import {requestGate} from '$lib/server/security';
-import {sendOrganizationInvite,sendLogin,sendReviewRequest} from '$lib/server/mail';
+import {sendAccessRequest,sendOrganizationInvite,sendLogin,sendReviewRequest} from '$lib/server/mail';
 import {presentUser} from '$lib/server/store';
 const handler:RequestHandler=async(event)=>{
  const {request,cookies,params,url}=event;
@@ -31,6 +31,14 @@ const handler:RequestHandler=async(event)=>{
   }
   if(path==='auth/logout'&&method==='POST'){
    await root.logout(session);cookies.delete('feedback_session',{path:'/'});return reply({ok:true});
+  }
+  if(path==='access-requests'&&method==='POST'){
+   await root.rate(`access-request-ip:${event.getClientAddress()}`,5,15*60e3);
+   const email=normalizeEmail(body.email);
+   await root.rate(`access-request-email:${email}`,2,60*60e3);
+   try{await sendAccessRequest(email);}
+   catch{throw new Problem(503,'We couldn’t send your request. Please try again later.');}
+   return reply({ok:true});
   }
   if(path==='auth/request'&&method==='POST'){
    await store.rate(`login-ip:${event.getClientAddress()}`,10,15*60e3);

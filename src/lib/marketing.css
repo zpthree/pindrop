@@ -1,0 +1,92 @@
+.marketing {
+ --paper: #ffffff;
+ --ink: var(--fn-ink);
+ --muted: var(--fn-body);
+ --line: var(--fn-border);
+ --page: light-dark(var(--paper), var(--fn-canvas));
+ --text: var(--ink);
+ --subtle: var(--muted);
+ --rule: var(--line);
+ --divider-color: var(--rule);
+ color: var(--text);
+ background: var(--page);
+ --button-fill: light-dark(var(--fn-ink), var(--fn-soft));
+ --button-edge: light-dark(transparent, var(--fn-muted));
+ --coral: var(--fn-accent);
+ --marker: #ffb8a4;
+ --heading: 'Rubik Variable', system-ui, sans-serif;
+ font: 16px/1.55 ui-sans-serif, system-ui, sans-serif;
+}
+.marketing .highlight {
+ position: relative;
+ isolation: isolate;
+}
+.marketing .highlight::before {
+ content: '';
+ position: absolute;
+ z-index: -1;
+ inset: auto -.04em .1em;
+ height: .29em;
+ background: light-dark(var(--marker), #994338);
+ transform: rotate(-1.5deg);
+ border-radius: 8% 3% 10% 4% / 25% 15% 30% 18%;
+}
+
+.marketing-bar {
+ position: relative;
+ background: inherit;
+ padding-block: 24px;
+}
+.marketing-bar a:not(.marketing-button) {
+ color: inherit;
+ text-decoration: none;
+ font-weight: 600;
+}
+.marketing-bar a:not(.marketing-button):hover {
+ text-decoration: underline;
+ text-underline-offset: 4px;
+}
+.marketing-button {
+ display: inline-flex;
+ align-items: center;
+ justify-content: center;
+ gap: 6px;
+ padding: 13px 24px;
+ border: 1px solid var(--button-edge, transparent);
+ border-radius: var(--fn-radius);
+ background: var(--button-fill);
+ color: var(--paper);
+ font: inherit;
+ font-size: 15px;
+ font-weight: 600;
+ text-decoration: none;
+ cursor: pointer;
+ transition: background-color .18s ease, color .18s ease, border-color .18s ease;
+}
+.marketing-button.outline {
+ padding: 9px 20px;
+ border-color: var(--fn-muted);
+ background: transparent;
+ color: inherit;
+ font-size: 14px;
+}
+.marketing-button:not(.outline, :disabled):hover {
+ background: var(--coral);
+ border-color: var(--coral);
+}
+.marketing-button.outline:hover {
+ background: var(--button-fill);
+ border-color: var(--button-edge, var(--ink));
+ color: var(--paper);
+}
+.marketing-button:focus-visible {
+ outline: 3px solid var(--coral);
+ outline-offset: 3px;
+}
+@media (prefers-reduced-motion: reduce) {
+ .marketing-button {transition:none}
+}
+@media (max-width: 540px) {
+ .marketing-bar {padding-block:17px}
+ .marketing-button.outline {padding:7px 15px;font-size:13px}
+}
