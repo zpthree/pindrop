@@ -13,6 +13,7 @@
  $: branding=data.branding??DEFAULT_BRANDING;
  let busy=false,error='',notice='',email='',loginCode='',codeSent=false;
  async function act(fn:()=>Promise<void>){
+  if(busy)return;
   error='';
   notice='';
   busy=true;
@@ -24,7 +25,7 @@
   // An email link may open in another tab. Keep the callback bound to this tab.
   const next=page.url.searchParams.get('next');
   await api('auth/request','POST',{email,next:isBrowserCallback(next)?undefined:next});
-  if(codeSent) notice='We sent a new code. Use the latest email.';
+  if(codeSent) notice='If your account is eligible, use the latest email.';
   email=email.trim().toLowerCase();
   loginCode='';
   codeSent=true;
@@ -62,7 +63,7 @@
  <main>
   {#if codeSent}
    <h1>Check your <span class="highlight">email</span></h1>
-   <p role="status">Enter the six-digit code or use the sign-in link we sent to <strong>{email}</strong>.</p>
+   <p role="status">If <strong>{email}</strong> is approved or invited, you’ll receive a six-digit code and a sign-in link.</p>
   {:else}
    <h1>Welcome <span class="highlight">back</span></h1>
    <p>Sign in with an email code or a single-use link.</p>
@@ -122,7 +123,7 @@
  small{display:block;margin-top:16px;color:var(--subtle);font-size:13px;text-wrap:balance}
  .options{display:flex;justify-content:space-between;gap:10px;margin-top:12px}
  .options button{border:0;background:none;padding:8px 0;color:var(--text);font:600 14px/1.5 system-ui;cursor:pointer}
- .options button:enabled:hover{color:var(--coral)}
+ .options button:enabled:hover{color:var(--fn-accent-ink)}
  .controls p{font-size:14px;color:var(--fn-success-ink)}
  .controls [role="alert"]{color:var(--fn-error-ink)}
 </style>

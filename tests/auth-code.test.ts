@@ -21,6 +21,13 @@ test('one email challenge has independent hash-only code and link with one atomi
  assert.equal(await store.consumeCode('admin@example.test',challenge.code,''),null);
  assert.equal(await store.db.collection('sessions').countDocuments({hash:auth.token}),0);
 }));
+test('concurrent initial sign-in requests leave one usable challenge',()=>fixture(async store=>{
+ const email='concurrent@example.test';
+ const challenges=await Promise.all(Array.from({length:10},()=>store.issueChallenge(email)));
+ assert.equal(await store.db.collection('links').countDocuments({email}),1);
+ const results=await Promise.all(challenges.map(({token})=>store.consumeLogin(token,'')));
+ assert.equal(results.filter(Boolean).length,1);
+}));
 test('wrong email, expiry, resend, persistent five-attempt lock and legacy links',()=>fixture(async store=>{
  const first=await store.issueChallenge('member@example.test');
  assert.equal(await store.consumeCode('other@example.test',first.code,''),null);

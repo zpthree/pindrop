@@ -8,6 +8,16 @@ import { Organizations, ORIGINAL_ORG } from './organizations.js';
 import { normalizeEmail, Problem, textInput, projectLocation, projectPageAllowed, canonicalPage, pinInput, pdfPinInput, screenshotPinInput, requireAdmin, reportFilter, statuses, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
 import { type Db, ObjectId, Binary } from 'mongodb';
+// A competing insert may win the first upsert on a unique key. Only retry
+// duplicate-key errors, so an ambiguous write can never double-charge a rate.
+async function retryUpsert<T>(write:()=>Promise<T>):Promise<T>{
+ try{return await write();}
+ catch(cause){
+  if((cause as {code?:number})?.code!==11000)throw cause;
+  return write();
+ }
+}
+
 export const hash = (value:string) => createHash('sha256').update(value).digest('hex');
 export const secret = () => randomBytes(32).toString('base64url');
 export type User = { _id:ObjectId; email:string; role:'admin'|'member'; guest?:boolean; mergedInto?:ObjectId; contactEmail?:string; name?:string; firstName?:string; lastName?:string; username?:string; avatarVersion?:string; avatarUrl?:string|null };
@@ -152,11 +162,11 @@ export class Store {
   const type=validateAvatarAsset(bytes);
   const version=randomBytes(8).toString('hex');
   const now=new Date();
-  await this.db.collection<{_id:ObjectId;[key:string]:any}>('avatars').updateOne(
+  await retryUpsert(()=>this.db.collection<{_id:ObjectId;[key:string]:any}>('avatars').updateOne(
    {_id:user._id},
    {$set:{bytes:new Binary(bytes),type,size:bytes.length,version,updatedAt:now}},
    {upsert:true}
-  );
+  ));
   const updated=await this.db.collection<User>('users').findOneAndUpdate(
    {_id:user._id},
    {$set:{avatarVersion:version}},
@@ -206,17 +216,26 @@ export class Store {
   // Legacy links for other users remain valid until their expiry or their next resend.
   await this.db.collection<any>('links').deleteMany({email,_id:{$ne:id}});
   // A deterministic ID makes replacement atomic on standalone Mongo, including concurrent resends.
-  await this.db.collection<any>('links').replaceOne({_id:id},
-   {_id:id,hash:hash(token),email,codeHash,attempts:0,expiresAt:new Date(Date.now()+15*60e3)}, {upsert:true});
+  await retryUpsert(()=>this.db.collection<any>('links').replaceOne({_id:id},
+   {_id:id,hash:hash(token),email,codeHash,attempts:0,expiresAt:new Date(Date.now()+15*60e3)}, {upsert:true}));
   return {token,code};
  }
  async issueLogin(email:string) {return (await this.issueChallenge(email)).token;}
+ // Match and charge an attempt in one write. A correct guess exhausts the
+ // challenge immediately, including the alternative magic link. TTL reaps it.
+ private async claimCode(collection:'links'|'extensionCodes',id:string,codeHash:string) {
+  const challenge=await this.db.collection<any>(collection).findOneAndUpdate(
+   {_id:id,expiresAt:{$gt:new Date()},attempts:{$lt:5}},
+   [{$set:{attempts:{$cond:[{$eq:['$codeHash',codeHash]},5,{$add:['$attempts',1]}]}}}],
+   {returnDocument:'before'}
+  );
+  return challenge?.codeHash===codeHash?challenge:null;
+ }
  async consumeCode(input:string,code:string,adminEmail:string) {
   let email:string;try{email=normalizeEmail(input);}catch{return null;}
   if(!/^\d{6}$/.test(code))return null;
-  const codeHash=this.codeHash(email,code),query={_id:'email:'+hash(email),expiresAt:{$gt:new Date()},attempts:{$lt:5}};
-  const link=await this.db.collection<any>('links').findOneAndDelete({...query,codeHash});
-  if(!link){await this.db.collection<any>('links').updateOne({...query,codeHash:{$ne:codeHash}},{$inc:{attempts:1}});return null;}
+  const link=await this.claimCode('links','email:'+hash(email),this.codeHash(email,code));
+  if(!link)return null;
   return this.loginSession(link.email,adminEmail);
  }
  async consumeLogin(token:string, adminEmail:string) {
@@ -331,9 +350,9 @@ export class Store {
   if(email.endsWith('@guest.invalid'))throw new Problem(400,'Invalid email');
   const label=textInput(name??'','name',80,0)||'Guest';
   // Unverified input must never look up another team's account or contact.
-  const contact=await this.db.collection<User & {organizationId:string}>('contacts').findOneAndUpdate(
+  const contact=await retryUpsert(()=>this.db.collection<User & {organizationId:string}>('contacts').findOneAndUpdate(
    {...this.scope,email},{$setOnInsert:{role:'member',guest:true,name:label,contactEmail:email}},
-   {upsert:true,returnDocument:'after'});
+   {upsert:true,returnDocument:'after'}));
   if(!contact)throw new Error('Could not save contact');
   return contact;
  }
@@ -377,8 +396,8 @@ export class Store {
   const invitation=await this.db.collection('invitations').insertOne({...this.scope,kind:'portal',hash:hash(token),projectId,rules:[user.email],createdBy:String(user._id),createdAt:new Date(),expiresAt});
   const code=randomInt(0,100000000).toString().padStart(8,'0');
   const codeExpiresAt=new Date(Date.now()+15*60e3);
-  await this.db.collection<any>('extensionCodes').replaceOne({_id:hash(user.email)},
-   {_id:hash(user.email),email:user.email,codeHash:this.codeHash(user.email,code),invitationId:invitation.insertedId,attempts:0,expiresAt:codeExpiresAt},{upsert:true});
+  await retryUpsert(()=>this.db.collection<any>('extensionCodes').replaceOne({_id:hash(user.email)},
+   {_id:hash(user.email),email:user.email,codeHash:this.codeHash(user.email,code),invitationId:invitation.insertedId,attempts:0,expiresAt:codeExpiresAt},{upsert:true}));
   return {email:user.email,code,expiresAt:codeExpiresAt,accessExpiresAt:expiresAt};
  }
  async requestExtensionCode(token:string,input:string) {
@@ -386,16 +405,15 @@ export class Store {
   if(!invite||!grantsExtensionAccess(invite)||!approvedExtensionEmail(email,invite.rules))return null;
   const code=randomInt(0,100000000).toString().padStart(8,'0');
   // One current challenge per email, across invitations. Resends replace the old code.
-  await this.db.collection<any>('extensionCodes').replaceOne({_id:hash(email)},
-   {_id:hash(email),email,codeHash:this.codeHash(email,code),invitationId:invite._id,attempts:0,expiresAt:invite.expiresAt},{upsert:true});
+  await retryUpsert(()=>this.db.collection<any>('extensionCodes').replaceOne({_id:hash(email)},
+   {_id:hash(email),email,codeHash:this.codeHash(email,code),invitationId:invite._id,attempts:0,expiresAt:invite.expiresAt},{upsert:true}));
   return {code,expiresAt:invite.expiresAt};
  }
  async exchangeExtensionCode(input:string,code:string) {
   let email:string;try{email=normalizeEmail(input);}catch{return null;}
   if(typeof code!=='string'||!/^\d{8}$/.test(code))return null;
-  const codeHash=this.codeHash(email,code),query={_id:hash(email),expiresAt:{$gt:new Date()},attempts:{$lt:5}};
-  const challenge=await this.db.collection<any>('extensionCodes').findOneAndDelete({...query,codeHash});
-  if(!challenge){await this.db.collection<any>('extensionCodes').updateOne({...query,codeHash:{$ne:codeHash}},{$inc:{attempts:1}});return null;}
+  const challenge=await this.claimCode('extensionCodes',hash(email),this.codeHash(email,code));
+  if(!challenge)return null;
   const invite=await this.db.collection('invitations').findOne({_id:challenge.invitationId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
   if(!invite||!grantsExtensionAccess(invite)||!approvedExtensionEmail(email,invite.rules))return null;
   if(invite.kind==='portal'&&!await this.organizations.role(invite.organizationId,email))return null;
@@ -1037,18 +1055,18 @@ export class Store {
    changes.logoIncludesName=input.logoIncludesName;
   }
   if(!Object.keys(changes).length)throw new Problem(400,'No branding settings provided');
-  await this.db.collection<{_id:string;[key:string]:any}>('settings').updateOne({_id:this.brandingId},{$set:{...changes,updatedAt:new Date(),updatedBy:String(user._id)}},{upsert:true});
+  await retryUpsert(()=>this.db.collection<{_id:string;[key:string]:any}>('settings').updateOne({_id:this.brandingId},{$set:{...changes,updatedAt:new Date(),updatedBy:String(user._id)}},{upsert:true}));
   return this.getBranding();
  }
  async setBrandingAsset(user:User,kind:BrandAssetKind,bytes:Buffer):Promise<PublicBranding> {
   requireAdmin(user);
   const type=validateBrandAsset(kind,bytes);
   const version=randomBytes(8).toString('hex');
-  await this.db.collection<{_id:string;[key:string]:any}>('settings').updateOne(
+  await retryUpsert(()=>this.db.collection<{_id:string;[key:string]:any}>('settings').updateOne(
    {_id:this.brandingId},
    {$set:{[kind]:{bytes:new Binary(bytes),type,size:bytes.length,version},updatedAt:new Date(),updatedBy:String(user._id)}},
    {upsert:true}
-  );
+  ));
   return this.getBranding();
  }
  async deleteBrandingAsset(user:User,kind:BrandAssetKind):Promise<PublicBranding> {
@@ -1072,7 +1090,7 @@ export class Store {
  }
  async rate(key:string,max:number,windowMs=60e3) {
   const bucket=Math.floor(Date.now()/windowMs);const id=hash(`${key}:${bucket}`);
-  const result=await this.db.collection<{_id:string;count:number;expiresAt:Date}>('rates').findOneAndUpdate({_id:id},{$inc:{count:1},$setOnInsert:{expiresAt:new Date((bucket+1)*windowMs)}},{upsert:true,returnDocument:'after'});
+  const result=await retryUpsert(()=>this.db.collection<{_id:string;count:number;expiresAt:Date}>('rates').findOneAndUpdate({_id:id},{$inc:{count:1},$setOnInsert:{expiresAt:new Date((bucket+1)*windowMs)}},{upsert:true,returnDocument:'after'}));
   if(result!.count>max)throw new Problem(429,'Too many requests; try again later');
  }
 }
