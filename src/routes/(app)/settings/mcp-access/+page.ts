@@ -1,6 +1,6 @@
 import { loadApi } from '#lib/app/api.ts';
 import type { PageLoad } from './$types';
-import type { Access } from '#lib/app/AccessList.svelte';
+import type { Access } from '#lib/app/access.ts';
 
 export const load: PageLoad = async ({ fetch, url, depends }) => {
  depends('app:mcp-keys');

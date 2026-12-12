@@ -6,11 +6,11 @@
 
 Use a host with Docker Compose and an HTTPS reverse proxy. The supplied [Compose file](../compose.yaml) runs the Node app and MongoDB 7. MongoDB stores its files in `./mongo_data/` beside `compose.yaml` and stays on a private network. Only the web app publishes a port.
 
-**Upgrading from the named volume?** [Move your existing data](#move-an-existing-mongodb-volume) before starting the new configuration. An empty directory starts a fresh database.
+**Existing installation?** [Create database users](#enable-mongodb-authentication-on-existing-data) before starting the new stack. If upgrading from the named volume, [move your existing data](#move-an-existing-mongodb-volume) before starting the new configuration. An empty directory starts a fresh database.
 
 1. Copy [.env.example](../.env.example) to `.env` on the host and restrict access with `chmod 600 .env`. Keep production secrets out of Git, images, and build logs.
 2. Set the values below. Keep `PRIVATE_DEV_SETUP=false`, `DEV_FILE_MAIL=false`, and `MAILPIT_API_URL` empty.
-3. Forward the public HTTPS origin to `http://127.0.0.1:3000`, replacing `3000` with your chosen `APP_PORT`. Preserve the host, allow uploads of at least 11,000,000 bytes, and only trust forwarding headers set by your proxy.
+3. Forward the public HTTPS origin to `http://127.0.0.1:3000`, replacing `3000` with your chosen `APP_PORT`. Preserve the host, allow uploads of at least 11,000,000 bytes, and set the outgoing `X-Forwarded-For` header to the connecting client address. For a single Nginx proxy, use `proxy_set_header X-Forwarded-For $remote_addr;`. Keep the Node port private so requests cannot skip the proxy.
 4. Run `docker compose up -d --build` and check `docker compose ps`. Open `/login` on the public origin and sign in with the bootstrap address. Verify delivery and the admin role before inviting teammates.
 
 | Setting | How to choose it |
@@ -18,17 +18,34 @@ Use a host with Docker Compose and an HTTPS reverse proxy. The supplied [Compose
 | `APP_ENV` | Use `production` for real email delivery. |
 | `APP_ORIGIN` | Use the full public origin, such as `https://feedback.example.com`, without a path or trailing slash. Compose also passes this as `ORIGIN`. |
 | `APP_PORT` | Compose host port, default `3000`. For example, `APP_PORT=8080` publishes the app at `127.0.0.1:8080`. The container still listens on port 3000. |
+| `XFF_DEPTH` | Compose sets `ADDRESS_HEADER=x-forwarded-for`. The default depth of `1` uses the rightmost address for per-client rate limits. If multiple trusted proxies append addresses, set the depth to the number of trusted hops. The edge proxy must discard incoming client-supplied values. |
 | `AUTH_CODE_SECRET` | Generate at least 32 random bytes in a password manager or secret store. Use the same private value on every instance. Rotation invalidates outstanding codes. |
 | `ALLOWED_EMAIL_DOMAINS` | Comma-separated exact domains whose users may sign in and create organizations. Add subdomains individually. |
 | `BOOTSTRAP_ADMIN_EMAIL` | The one address that can claim the original organization's first admin role. Changing it later won't transfer that role. |
 | `ACCESS_REQUEST_EMAIL` | One inbox for homepage requests. A blank value sends requests to `BOOTSTRAP_ADMIN_EMAIL`. Use a monitored address, especially if the original admin leaves. |
-| `MAIL_FROM` | Sender accepted by the mail provider, such as `pindrop <feedback@example.com>`. |
+| `MONGO_ROOT_PASSWORD`, `MONGO_APP_PASSWORD` | Generate separate values with `openssl rand -hex 32`. Use hex for the app password because it goes into the connection URI. Only MongoDB receives the admin password. |
+| `MONGODB_DATABASE` | Defaults to `internal_feedback`. Choose it before initialization. The portal user has read/write access only to this database. |
+| `MONGODB_URI` | Leave blank for the bundled database. An explicit URI overrides the portal connection. Compose still starts the bundled database and requires its credentials. |
+| `MAIL_FROM` | Required in production. Optional with staging Mailpit. Sender accepted by the mail provider, such as `pindrop <feedback@example.com>`. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` | Use the provider's host and port. Port 587 with `false` requires STARTTLS. For implicit TLS, typically use port 465 with `true`. |
 | `SMTP_USER`, `SMTP_PASSWORD` | Supply both if the mail provider requires authentication. |
 
 A homepage request emails the visitor's unverified address to the configured inbox. It grants no access. If the destination is missing or invalid, delivery fails. Test the form with a non-sensitive address after deployment.
 
 Sharing a domain does not enroll anyone in a team. An existing membership or valid invitation allows sign-in from outside the domain list. See [team access](feedback.md#set-up-your-team) for roles and invitations.
+
+### Enable MongoDB authentication on existing data
+
+The image runs initialization scripts only on an empty database. Back up the existing database, stop the portal, and keep MongoDB isolated on the private network. Before replacing an unauthenticated stack, run `docker compose exec mongo mongosh` with the old Compose file. Create the following users, entering the matching new passwords at the prompts. Substitute your database name if it differs.
+
+```js
+use admin
+db.createUser({user: "root", pwd: passwordPrompt(), roles: ["root"]})
+use internal_feedback
+db.createUser({user: "pindrop", pwd: passwordPrompt(), roles: ["readWrite"]})
+```
+
+Stop the old stack, preserve the MongoDB owner's access, and restrict the data directory with `chmod 700 ./mongo_data`. Set both passwords in the new environment before starting Compose. Verify MongoDB is healthy and existing projects are visible. Changing the environment alone does not rotate stored passwords. Update the corresponding MongoDB users first.
 
 ### Move an existing MongoDB volume
 
@@ -38,7 +55,9 @@ Back up the database and stop the old stack with `docker compose stop`. Copy the
 
 Use Node.js 22.17 or newer. Run `npm ci` and `npm run build` in the repository root. Deploy the resulting `build/` directory with the package files and install runtime dependencies with `npm ci --omit=dev`.
 
-Provide the settings above as environment variables. Also set `NODE_ENV=production`, `ORIGIN` equal to `APP_ORIGIN`, `BODY_SIZE_LIMIT=11000000`, and `MONGODB_URI` for your MongoDB service. The default `MONGODB_DATABASE` is `internal_feedback`. Start with `node build` from the directory containing `build/`. Compose sets its own database URI and name.
+Behind the HTTPS reverse proxy described above, set `ADDRESS_HEADER=x-forwarded-for` and `XFF_DEPTH=1` in the Node process environment. Bind `HOST=127.0.0.1` for a proxy on the same host. Follow the trusted proxy and header replacement rules above for other topologies. If clients connect directly, leave `ADDRESS_HEADER` unset.
+
+Provide the settings above as environment variables. Also set `NODE_ENV=production`, `ORIGIN` equal to `APP_ORIGIN`, `BODY_SIZE_LIMIT=11000000`, and `MONGODB_URI` for your MongoDB service. The default `MONGODB_DATABASE` is `internal_feedback`. Start with `node build` from the directory containing `build/`. For Compose, see the database settings above.
 
 ### Before accepting real feedback
 
@@ -70,7 +89,13 @@ The [quick start](../README.md#run-locally) creates a minimal local configuratio
 
 ## Upgrade an existing installation
 
-Back up the database first. If the old version allowed several memberships per account, run this query in `mongosh` against the app database before upgrading.
+Existing visitor-mode review guides continue to follow the project’s visitor feedback switch. New website review guides are independent of that switch. Revoke their links under Settings → Review guides to end access.
+
+Back up the database first. This upgrade removes project location restrictions. Projects can receive feedback from any supported website or file location. Successful initialization deletes the legacy `origins` settings, and project API responses no longer include that field. Review your projects and update integrations that depend on the old restrictions before upgrading. A rollback requires restoring the backup.
+
+For private development installations, upgrade the Chrome extension and server together. Version 0.2.1 depends on the removed `origins` field and will fail on websites and local files. Set `APP_ORIGIN` to the portal origin, run `npm run build:extension`, and replace each unpacked installation with version 0.3.0 or later. Click Reload at `chrome://extensions`, refresh open website tabs, and reopen file viewers.
+
+If the old version allowed several memberships per account, run this query in `mongosh` against the app database before upgrading.
 
 ```js
 db.organizations.aggregate([

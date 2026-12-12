@@ -4,7 +4,7 @@
  import FormMessages from '#lib/app/FormMessages.svelte';
  import '#lib/app/dashboard.css';
  import AppHeader from '#lib/app/AppHeader.svelte';
- import { api, isBrowserCallback } from '#lib/app/api.ts';
+ import { api } from '#lib/app/api.ts';
  import type { PageData } from './$types';
 
  export let data: PageData;
@@ -14,13 +14,13 @@
  function join(id: string) {
   return action.run(async () => {
    await api('organizations/' + id + '/accept', 'POST', {});
-   location.replace(data.next);
+   location.replace(data.next ?? '/inbox');
   });
  }
  function create() {
   return action.run(async () => {
    await api('organizations', 'POST', { name });
-   location.replace(isBrowserCallback(data.next)?data.next:'/projects');
+   location.replace(data.next ?? '/projects');
   });
  }
 </script>
@@ -34,7 +34,7 @@
   })}>Log out</button>
  </AppHeader>
  <main>
-  <h1>{data.invitations.length ? 'Join your team' : 'Create an organization'}</h1>
+  <h1>{data.invitations.length || !data.canCreate ? 'Join your team' : 'Create an organization'}</h1>
   <p>Signed in as <strong>{data.email}</strong>. Each account can belong to one organization.</p>
   <FormMessages error={$action.error} />
   {#if data.invitations.length}
@@ -44,12 +44,16 @@
      <button disabled={$action.busy} onclick={() => join(invitation.id)}>Join</button>
     </div>
    {/each}
-  {:else}
+  {/if}
+  {#if data.canCreate}
+   {#if data.invitations.length}<h2>Or create an organization</h2>{/if}
    <form onsubmit={event => { event.preventDefault(); create(); }}>
     <label>Organization name<input required maxlength="80" bind:value={name} placeholder="Your team’s name" /></label>
     <button disabled={$action.busy}>Create organization</button>
    </form>
    <p>Already on a team? Ask its admin to invite this email address, then refresh this page.</p>
+  {:else if !data.invitations.length}
+   <p>Ask your team’s admin to invite this email address, then refresh this page.</p>
   {/if}
  </main>
  <SiteFooter />

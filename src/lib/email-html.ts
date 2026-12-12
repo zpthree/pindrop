@@ -120,5 +120,5 @@ export function reviewEmailHtml(review: ReviewEmail, preview = false) {
     ${uploadedFiles ? `<p style="${small};margin-bottom:12px">${escape(uploadedFiles)}</p>` : ''}
     <ol style="${small};padding-left:22px">${instructions}</ol>
    </div>`,
-  `The review guide is available until ${dateLabel(review.expiresAt)}.`, preview);
+  `The review guide is available until ${review.expiresAt ? dateLabel(review.expiresAt) : 'revoked'}.`, preview);
 }

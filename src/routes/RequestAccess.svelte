@@ -51,7 +51,7 @@
  input{flex:1;min-width:0;padding:12px 15px;border:1px solid transparent;border-radius:var(--fn-radius);font:inherit}
  input::placeholder{color:var(--fn-muted)}
  input:focus-visible,button.marketing-button:focus-visible{outline:3px solid var(--fn-ink);outline-offset:3px}
- button{justify-content:center;--coral:#47191b}
+ button{justify-content:center;--coral:#47191b;--fn-accent-contrast:var(--paper)}
  button span{font-size:22px;line-height:1}
  button:disabled{opacity:.65;cursor:wait}
  [role=status],[role=alert]{font-weight:600}

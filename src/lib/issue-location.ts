@@ -1,8 +1,10 @@
-type IssueLocation={selector:string;x:number;y:number;feedbackNumber?:number};
+import type {PinPosition} from './pin-selection';
+type IssueLocation=PinPosition & {selector:string;signature?:string;feedbackNumber?:number;projectId?:string;reportId?:string};
 
-export function issueLocationUrl(page:string,pin:IssueLocation,feedbackNumber?:number){
+export function issueLocationUrl(page:string,pin:IssueLocation,feedbackNumber?:number,identity?:{projectId:string;reportId:string}){
  const url=new URL(page);
- url.hash='fieldnotes-pin='+encodeURIComponent(JSON.stringify({selector:pin.selector,x:pin.x,y:pin.y,feedbackNumber}));
+ if(!['http:','https:'].includes(url.protocol))return '#';
+ url.hash='fieldnotes-pin='+encodeURIComponent(JSON.stringify({selector:pin.selector,signature:pin.signature,x:pin.x,y:pin.y,width:pin.width,height:pin.height,scrollContent:pin.scrollContent,feedbackNumber,...identity}));
  return url.href;
 }
 
@@ -10,8 +12,20 @@ export function readIssueLocation(hash:string):IssueLocation|null{
  const prefix='#fieldnotes-pin=';
  if(!hash.startsWith(prefix)||hash.length>15000)return null;
  try{
-  const {selector,x,y,feedbackNumber}=JSON.parse(decodeURIComponent(hash.slice(prefix.length)));
+  const {selector,signature,x,y,width,height,scrollContent,feedbackNumber,projectId,reportId}=JSON.parse(decodeURIComponent(hash.slice(prefix.length)));
   if(typeof selector!=='string'||!selector||selector.length>1000||typeof x!=='number'||x<0||x>1||typeof y!=='number'||y<0||y>1)return null;
-  return Number.isSafeInteger(feedbackNumber)&&feedbackNumber>0?{selector,x,y,feedbackNumber}:{selector,x,y};
+  const result:IssueLocation={selector,x,y};
+  if(projectId!==undefined||reportId!==undefined){
+   if(typeof reportId!=='string'||typeof projectId!=='string'||!(/^[a-f0-9]{24}$/).test(projectId)||!(/^[a-f0-9]{24}$/).test(reportId))return null;
+   Object.assign(result,{projectId,reportId});
+  }
+  if(signature!==undefined){
+   if(typeof signature!=='string'||!signature||signature.length>150)return null;
+   result.signature=signature;
+  }
+  if(Number.isSafeInteger(feedbackNumber)&&feedbackNumber>0)result.feedbackNumber=feedbackNumber;
+  if(Number.isFinite(width)&&Number.isFinite(height)&&width>0&&height>0&&x+width<=1&&y+height<=1)Object.assign(result,{width,height});
+  if(result.width&&scrollContent===true)result.scrollContent=true;
+  return result;
  }catch{return null;}
 }

@@ -38,7 +38,8 @@
    .some((v) => String(v).toLowerCase().includes(needle));
  });
  $: if (activeIndex >= filtered.length) activeIndex = Math.max(0, filtered.length - 1);
- $: atLimit = selectedIds.length >= max;
+ $: activeIds = selectedUsers.map(person => person._id as string);
+ $: atLimit = activeIds.length >= max;
 
  async function openMenu() {
   if (disabled || open) return;
@@ -64,10 +65,10 @@
  function toggleId(id: string) {
   if (disabled) return;
   if (selectedSet.has(id)) {
-   void onChange(selectedIds.filter((item) => item !== id));
+   void onChange(activeIds.filter((item) => item !== id));
   } else {
    if (atLimit) return;
-   void onChange([...selectedIds, id]);
+   void onChange([...activeIds, id]);
   }
  }
 
@@ -81,6 +82,13 @@
   if (!event.composedPath().includes(containerEl)) closeMenu(false);
  }
 
+ async function moveActive(step: number) {
+  if (!filtered.length) return;
+  activeIndex = (activeIndex + step + filtered.length) % filtered.length;
+  await tick();
+  containerEl?.querySelector('.assignee-option.active')?.scrollIntoView({block:'nearest'});
+ }
+
  function handleKeydown(event: KeyboardEvent) {
   if (!open) {
    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -89,16 +97,18 @@
    }
    return;
   }
-  if (event.key === 'Escape') {
+  if (event.key === 'Tab') {
+   closeMenu();
+  } else if (event.key === 'Escape') {
    event.preventDefault();
    event.stopPropagation();
    closeMenu(true);
   } else if (event.key === 'ArrowDown') {
    event.preventDefault();
-   if (filtered.length) activeIndex = (activeIndex + 1) % filtered.length;
+   void moveActive(1);
   } else if (event.key === 'ArrowUp') {
    event.preventDefault();
-   if (filtered.length) activeIndex = (activeIndex - 1 + filtered.length) % filtered.length;
+   void moveActive(-1);
   } else if (event.key === 'Enter') {
    event.preventDefault();
    const target = filtered[activeIndex];
@@ -114,7 +124,7 @@
   <span class="assignee-picker-label" id="assignees-picker-label">
    Assignees{#if selectedUsers.length} <span class="assignee-count">{selectedUsers.length}</span>{/if}
   </span>
-  {#if selectedUsers.length}
+  {#if selectedIds.length}
    <button
     type="button"
     class="assignee-clear"
@@ -126,6 +136,9 @@
   {/if}
  </div>
 
+ {#if selectedUsers.length < selectedIds.length}
+  <small>Former assignees will be removed when you update this list.</small>
+ {/if}
  {#if selectedUsers.length}
   <ul class="assignee-list" aria-labelledby="assignees-picker-label">
    {#each selectedUsers as person (person._id)}
@@ -155,7 +168,7 @@
    type="button"
    class="assignee-trigger"
    aria-labelledby="assignees-picker-label"
-   aria-haspopup="listbox"
+   aria-haspopup="dialog"
    aria-expanded={open}
    disabled={disabled}
    onclick={toggleMenu}
@@ -170,7 +183,10 @@
   </button>
 
   {#if open}
-   <div class="assignee-menu" role="dialog" aria-label="Select assignees">
+   <div class="assignee-menu" role="dialog" aria-label="Select assignees"
+    onfocusout={event => {
+     if (!containerEl?.contains(event.relatedTarget as Node | null)) closeMenu();
+    }}>
     <input
      bind:this={searchEl}
      type="search"
@@ -178,10 +194,17 @@
      autocomplete="off"
      placeholder="Search members…"
      aria-label="Search assignees"
+     role="combobox"
+     aria-autocomplete="list"
+     aria-expanded={open}
+     aria-controls="assignee-options"
+     aria-activedescendant={filtered.length ? 'assignee-option-'+activeIndex : undefined}
+     oninput={() => activeIndex = 0}
      bind:value={query}
      onkeydown={handleKeydown}
     />
     <div
+     id="assignee-options"
      class="assignee-options"
      role="listbox"
      aria-multiselectable="true"
@@ -193,6 +216,9 @@
       <button
        type="button"
        role="option"
+       id={'assignee-option-'+idx}
+       tabindex="-1"
+       onmousedown={event=>event.preventDefault()}
        class="assignee-option"
        class:selected={isSelected}
        class:active={idx === activeIndex}

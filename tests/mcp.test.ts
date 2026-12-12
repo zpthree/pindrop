@@ -35,8 +35,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   await Promise.all(clients.map(c => c.close()));
   if (app.exitCode === null && app.signalCode === null) {
    const done = once(app, 'exit');
-   // The Node adapter handles SIGTERM but the production Mongo pool stays open.
-   app.kill(built ? 'SIGKILL' : 'SIGTERM');
+   app.kill('SIGTERM');
    await done;
   }
   await db.close();
@@ -47,8 +46,8 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const { user, token } = (await store.consumeLogin(await store.issueLogin(email), email))!;
  await addTeammate(store, 'member@example.test');
  const member = (await store.consumeLogin(await store.issueLogin('member@example.test'), email))!;
- const projectId = String((await store.createProject(user, { name: 'Alpha', origins: ['https://alpha.test'] }))._id);
- const other = String((await store.createProject(user, { name: 'Beta', origins: ['https://beta.test'] }))._id);
+ const projectId = String((await store.createProject(user, { name: 'Alpha' }))._id);
+ const other = String((await store.createProject(user, { name: 'Beta' }))._id);
  const reader = await store.createApiKey(user, { name: 'Read', scopes: ['issues:read'], projectId });
  const writer = await store.createApiKey(user, { name: 'Post', scopes: ['issues:write'], projectId });
  const full = await store.createApiKey(user, { name: 'Workspace' });
@@ -85,9 +84,22 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.equal((await post({ Authorization: 'Bearer invalid' })).status, 401);
  assert.equal((await post(session)).status, 401);
  assert.equal((await post({ ...auth, Origin: 'https://other.test' })).status, 403);
+ const mixed = await post({ ...auth, 'Content-Type': 'Application/JSON; charset=utf-8' }, JSON.stringify({jsonrpc:'2.0',id:1,method:'ping'}));
+ assert.equal(mixed.status, 200);
  assert.equal((await post(auth, '[]')).status, 400);
  assert.equal((await post(auth, 'x'.repeat(65537))).status, 413);
- for (const type of ['application/x-www-form-urlencoded', 'text/plain', 'multipart/form-data', 'application/x-sveltekit-formdata']) {
+ if (built) assert.equal((await fetch(origin + '/auth/extension-callback?state=' + 'a'.repeat(64))).status, 404);
+ assert.equal((await fetch(origin + '/files/' + projectId, { method: 'POST', headers: session })).status, 403);
+ const missingType = await fetch(origin + '/oauth/register', { method:'POST' });
+ assert.equal(missingType.status,415);
+ assert.equal((await missingType.json()).error,'UNSUPPORTED_MEDIA_TYPE');
+ assert.equal((await fetch(origin + '/oauth/register', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+ })).status, 400);
+ assert.equal((await fetch(origin + '/oauth/token', {
+  method: 'POST', headers: { 'Content-Type': 'Application/X-WWW-Form-Urlencoded ; charset=UTF-8' }, body: 'grant_type=unknown'
+ })).status, 400);
+ for (const type of ['text/ping', 'application/x-www-form-urlencoded', 'text/plain', 'multipart/form-data', 'application/x-sveltekit-formdata']) {
   for (const headers of [{ ...session }, { ...session, Origin: 'https://other.test' }]) {
    const form = await fetch(origin + '/files/' + projectId, { method: 'POST', headers: { ...headers, 'Content-Type': type }, body: 'title=test' });
    assert.equal(form.status, 403);
@@ -112,6 +124,10 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   assert.equal(response.isError, true);
  };
  assert.deepEqual((await call(read, 'list_projects')).projects, [{ id: projectId, name: 'Alpha' }]);
+ const extraProjects=await store.db.collection('projects').insertMany(Array.from({length:201},(_,i)=>({...store.scope,name:'Additional '+i,createdAt:new Date()})));
+ const available=(await call(all,'list_projects')).projects;
+ assert.ok(available.length>200&&available.some((p:any)=>p.id===projectId));
+ await store.db.collection('projects').deleteMany({_id:{$in:Object.values(extraProjects.insertedIds)}});
  const summary = { title: 'Checkout fails', summary: 'Only mobile Safari. Can someone reproduce?', idempotencyKey: 'chat-1' };
  await denied(read, 'create_issue', summary);
  await denied(write, 'create_issue', { ...summary, projectId: other });
@@ -157,6 +173,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  await denied(write, 'add_comment', { issue: beta.id, body: 'Wrong project' });
  await denied(read, 'get_issue', { issue: 'https://other.test/inbox/' + created.id });
  await denied(read, 'search_issues', { projectId: other });
+ assert.deepEqual((await call(read,'search_issues',{query:'x'.repeat(200)})).issues,[]);
  const results = await call(read, 'search_issues', { query: 'check', status: 'open' });
  assert.equal(results.total, 1);
  assert.equal(results.issues[0].url, issue);
@@ -173,6 +190,14 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.equal(older.comments[0].body, 'Confirmed on iOS.');
  assert.equal(older.comments[0].authorId, String(member.user._id));
  assert.equal(older.nextCommentOffset, null);
+ const reply=await store.addComment(member.user,created.id,'Reply',{replyToId:comment.commentId});
+ const nested=await store.addComment(member.user,created.id,'Nested',{replyToId:String(reply._id)});
+ await store.editComment(member.user,created.id,String(nested._id),'Edited reply');
+ const thread=await call(read,'get_issue',{issue});
+ const last=thread.comments.find((c:any)=>c.id===String(nested._id));
+ assert.equal(last.parentId,comment.commentId);
+ assert.equal(last.replyToId,String(reply._id));
+ assert.ok(last.editedAt);
  await denied(read, 'get_issue_screenshot', { issue });
  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
  const report = await store.createReport(user, { projectId, page: 'https://alpha.test', environment: 'production', title: 'Screenshot', screenshot: 'data:image/png;base64,' + png });
@@ -212,10 +237,23 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   assert.match(consent, /name="referrer" content="strict-origin"/);
   assert.ok(consent.includes('Test assistant'));
   assert.ok(consent.includes('connect to pindrop'));
+  const account = consent.match(/name="account" value="([^"]+)"/)?.[1];
+  assert.equal(account, user._id + ':' + store.organizationId);
+  const stale = await fetch(authorizationUrl, {
+   method:'POST', headers:{Cookie:'feedback_session='+member.token,Origin:origin},redirect:'manual',
+   body:new URLSearchParams({decision:'allow',account,projectId,'issues:read':'on'})
+  });
+  assert.equal(stale.status,409);
+  const deletedProject = await fetch(authorizationUrl, {
+   method:'POST', headers:{...session, Origin:origin}, redirect:'manual',
+   body:new URLSearchParams({decision:'allow',account,projectId:'0'.repeat(24),'issues:read':'on'})
+  });
+  assert.equal(deletedProject.status,404);
+  assert.equal((await store.listApiKeys(member.user,'mcp')).length,0);
   const decide = async (decision: string, share = false) => {
    const response = await fetch(authorizationUrl, {
     method: 'POST', headers: { ...session, Origin: origin, Accept: 'text/html' }, redirect: 'manual',
-    body: new URLSearchParams({ decision, projectId, 'issues:read': 'on', ...(share ? { 'issues:write': 'on' } : {}) })
+    body: new URLSearchParams({ decision, account, projectId, 'issues:read': 'on', ...(share ? { 'issues:write': 'on' } : {}) })
    });
    assert.equal(response.status, 303);
    const callback = new URL(response.headers.get('location')!);

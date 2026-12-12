@@ -45,7 +45,7 @@ export class Organizations {
    await this.teams.createIndex({ 'members.email': 1, 'members.expiresAt': 1 }, { unique: true });
   } catch (error) {
    if (error instanceof MongoServerError && error.code === 11000) {
-    throw new Error('Resolve duplicate organization memberships before upgrading. See the upgrade instructions in README.md.');
+    throw new Error('Resolve duplicate organization memberships before upgrading. See the upgrade instructions in docs/deployment.md.');
    }
    throw error;
   }
@@ -84,8 +84,12 @@ export class Organizations {
   ]).catch(membershipConflict);
  }
 
+ canCreate(email: string) {
+  return allowedEmail(email, process.env.ALLOWED_EMAIL_DOMAINS || '');
+ }
+
  async canSignIn(email: string) {
-  return allowedEmail(email, process.env.ALLOWED_EMAIL_DOMAINS || '') ||
+  return this.canCreate(email) ||
    email === process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase() ||
    !!await this.teams.findOne({ members: { $elemMatch: { email, ...live() } } }, { projection: { _id: 1 } });
  }

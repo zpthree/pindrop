@@ -1,16 +1,22 @@
+import {DEFAULT_BRANDING} from '#lib/branding.ts';
 import {error} from '@sveltejs/kit';
 import {getStore} from '#lib/server/db.ts';
-import {canonicalPage,projectPageAllowed,Problem,reviewEmailHint} from '#lib/server/policy.ts';
+import {canonicalPage,Problem,reviewEmailHint} from '#lib/server/policy.ts';
 
-export async function load({params,url,setHeaders}){
+import type {PageServerLoad} from './$types';
+export const load:PageServerLoad=async({params,url,setHeaders})=>{
  setHeaders({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'});
  try{
-  const project=await (await getStore()).visitorProject(params.id);
+  const store=await getStore();
+  const review=url.searchParams.get('review');
   const page=canonicalPage(url.searchParams.get('page'));
-  if(!projectPageAllowed(page,project.origins))throw new Problem(403,'This website is not approved for feedback.');
-  setHeaders({'Content-Security-Policy':"frame-ancestors 'self' "+project.origins.filter((origin:string)=>!origin.startsWith('file:')).join(' ')});
-  const embedded=url.searchParams.get('embed')==='1';
-  return {projectId:params.id,projectName:project.name,page,parentOrigin:new URL(page).protocol==='file:'?url.origin:new URL(page).origin,embedded,reviewerEmail:embedded?'':reviewEmailHint(url),captureSupported:url.searchParams.get('capture')==='1'};
+  const project=review===null?await store.visitorProject(params.id):await store.reviewProject(params.id,page,review);
+  const parentOrigin=page.startsWith('file:')?url.origin:new URL(page).origin;
+  setHeaders({'Content-Security-Policy':review===null?"frame-ancestors 'self' "+parentOrigin:"frame-ancestors 'none'"});
+  const embedded=review===null&&url.searchParams.get('embed')==='1';
+  // The launcher already publishes the accent. Keep private branding out of the frame.
+  const branding=embedded?{...DEFAULT_BRANDING,accentColor:(await store.forOrganization(project.organizationId).getBranding()).accentColor}:DEFAULT_BRANDING;
+  return {branding,review,projectId:params.id,projectName:project.name,page,parentOrigin,embedded,reviewerEmail:embedded?'':reviewEmailHint(url),captureSupported:url.searchParams.get('capture')==='1'};
  }catch(cause){
   if(cause instanceof Problem)error(cause.status,cause.message);
   error(503,'Feedback is temporarily unavailable. Please try again later.');

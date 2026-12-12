@@ -36,7 +36,7 @@
  }
 </script>
 
-<svelte:window onfocus={() => invalidate('app:mcp-keys')} />
+<svelte:window onfocus={() => { if (!locked) void invalidate('app:mcp-keys'); }} />
 
 <section id="mcp-access" class="settings-section" aria-labelledby="mcp-heading">
  <h1 id="mcp-heading">MCP access</h1>

@@ -54,7 +54,7 @@ export function createMcpServer({ apiKey, store, user }: Access, portal: string)
    description: 'List pindrop issues newest first. Search by title or filter by project, status or affected page. Use get_issue to read the discussion.',
    annotations: read,
    inputSchema: z.strictObject({
-    query: z.string().trim().min(1).max(100).optional().describe('Case-insensitive title substring.'),
+    query: z.string().trim().max(200).optional().describe('Case-insensitive title substring.'),
     projectId, status: z.enum(['open', 'in_progress', 'resolved', 'unresolved']).optional().describe('Filter by issue status. Unresolved includes open and in-progress issues.'),
     page: z.string().trim().min(1).max(2048).optional().describe('Exact URL of the affected page.'),
     limit: z.number().int().min(1).max(25).default(10).describe('Maximum issues to return.'), offset
@@ -80,8 +80,8 @@ export function createMcpServer({ apiKey, store, user }: Access, portal: string)
    const report = await store.externalIssue(apiKey, id);
    const { comments, hasOlderComments } = await store.reportComments(id, commentOffset, commentLimit);
    return result({
-    issue: { ...serializeIssue(report, portal), pdfPin: report.pdfPin ?? null },
-    comments: comments.map(c => ({ id: String(c._id), authorId: c.authorId, body: c.body, createdAt: c.createdAt, unverifiedAuthor: !!c.unverifiedAuthor })),
+    issue: serializeIssue(report, portal),
+    comments: comments.map(c => ({ id: String(c._id), authorId: c.authorId, body: c.body, parentId: c.parentId, replyToId: c.replyToId, editedAt: c.editedAt, createdAt: c.createdAt, unverifiedAuthor: !!c.unverifiedAuthor })),
     nextCommentOffset: hasOlderComments ? commentOffset + commentLimit : null
    });
   }));
@@ -106,7 +106,7 @@ export function createMcpServer({ apiKey, store, user }: Access, portal: string)
     projectId: projectId.describe('Required for an organization-wide key. Omit for a single-project key.'),
     title: z.string().trim().min(1).max(200).describe('A short issue title for the team.'),
     summary: z.string().trim().min(1).max(10000).describe('Team-facing summary with findings and open questions. Exclude secrets and transcripts.'),
-    page: z.string().max(2048).optional().describe('Affected page URL if known. Defaults to the project location.'),
+    page: z.string().max(2048).optional().describe('Affected page URL if known. Defaults to the issue URL.'),
     environment: z.string().trim().min(1).max(80).optional().describe('Affected environment, for example staging or production.'),
     conversationUrl: z.string().max(2048).optional().describe('Only include if the user explicitly wants to share a link to the chat.'),
     idempotencyKey: z.string().trim().min(1).max(196).optional().describe('Unique per summary. Reuse only for retries.')
@@ -123,7 +123,7 @@ export function createMcpServer({ apiKey, store, user }: Access, portal: string)
 
   server.registerTool('add_comment', {
    description: 'Post a summary, follow-up question or fix to an existing pindrop discussion when the user asks to share it with the team.',
-   annotations: append, inputSchema: z.strictObject({ issue, body: z.string().trim().min(1).max(5000).describe('Comment to post to the team.') })
+   annotations: append, inputSchema: z.strictObject({ issue, body: z.string().min(1).max(5000).refine(value=>!!value.trim()).describe('Comment to post to the team.') })
   }, ({ issue, body }) => run(async () => {
    const id = issueId(issue, portal);
    const comment = await store.addExternalComment(apiKey, user, id, { body });

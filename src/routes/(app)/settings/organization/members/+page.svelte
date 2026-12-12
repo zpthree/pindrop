@@ -1,10 +1,13 @@
 <script lang="ts">
+ import { useConfirmation } from '#lib/app/ConfirmationDialog.svelte';
  import { invalidate } from '$app/navigation';
  import { api } from '#lib/app/api.ts';
  import { createFormAction } from '#lib/app/action.ts';
  import FormMessages from '#lib/app/FormMessages.svelte';
  import { searchSelect } from '#lib/search-select.ts';
  import type { PageData } from './$types';
+
+ const ask = useConfirmation();
 
  export let data: PageData;
  let email = '', role = 'member';
@@ -23,9 +26,15 @@
   });
  }
 
- function change(address: string, newRole?: string) {
-  if (!newRole && !confirm('Remove access for ' + address + '?')) return;
-  if (newRole === 'admin' && !confirm('Give ' + address + ' full admin access to ' + data.organization.name + '?')) return;
+ async function change(address: string, newRole?: string) {
+  if (!newRole && !await ask({
+   title: 'Remove access?', message: `${address} will lose access to ${data.organization.name}.`,
+   label: 'Remove access'
+  })) return;
+  if (newRole === 'admin' && !await ask({
+   title: 'Make admin?', message: `${address} will have full admin access to ${data.organization.name}.`,
+   label: 'Make admin'
+  })) return;
   return memberAction.run(async () => {
    await api(endpoint, newRole ? 'PATCH' : 'DELETE', { email: address, role: newRole });
    await Promise.all([invalidate('app:members'), invalidate('app:workspace')]);

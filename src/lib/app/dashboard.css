@@ -22,7 +22,6 @@
 .dashboard .data-table tbody th {min-width:160px;max-width:260px;overflow-wrap:anywhere;font-weight:600}
 .dashboard .data-table tbody tr:last-child > :is(th, td) {border-bottom:0}
 
-.dashboard .project-origins code{display:block;min-width:180px;max-width:320px;margin-bottom:4px;color:var(--fn-body)}
 .dashboard .projects-empty{text-align:center;color:var(--fn-muted);padding:36px!important}
 .dashboard .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .dashboard .visitor-toggle{display:flex;align-items:flex-start;gap:10px}
@@ -65,11 +64,8 @@
 .dashboard .card{padding:24px;margin-bottom:18px;overflow-wrap:anywhere}
 .dashboard .card button{margin-top:14px}
 .dashboard .detail{min-width:0;padding:32px;overflow-wrap:anywhere}
-.dashboard .description,.dashboard .comment p{white-space:pre-wrap;color:var(--fn-body)}
+.dashboard .description{white-space:pre-wrap;color:var(--fn-body)}
 .dashboard .muted{color:var(--fn-muted);font-size:12px}
-.dashboard .comment{padding:16px 0;border-bottom:1px solid var(--fn-border)}
-.dashboard .comment b{font-size:12px}
-.dashboard .comment small{float:right}
 .dashboard .page-header>div{min-width:0}
 
 .dashboard .list-content>.filters{margin:0 0 18px;align-items:center}
@@ -96,7 +92,6 @@
  .dashboard .page-header h1{font-size:28px}
  .dashboard .page-header button{font-size:12px;white-space:nowrap}
  .dashboard .detail{padding:24px 20px}
- .dashboard .comment small{float:none;margin-top:4px}
  .dashboard .list-content>.filters{gap:6px}
  .dashboard .list-content>.filters input,.dashboard .list-content>.filters select,.dashboard .list-content>.filters button{padding:7px 10px;font-size:12px}
 }

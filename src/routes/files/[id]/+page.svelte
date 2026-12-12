@@ -6,6 +6,7 @@
  import {DEFAULT_BRANDING} from '#lib/branding.ts';
  export let data;
  export let form;
+ let sending=false;
  $: branding=data.branding??DEFAULT_BRANDING;
  $: source='/files/'+data.file.id+'/content'+(data.review?'?review='+encodeURIComponent(data.review):'');
 </script>
@@ -14,7 +15,13 @@
 <main><header><div class="file-brand"><BrandMark {branding} size="sm"/><span>/ FILE REVIEW</span></div><h1>{data.file.name}</h1><a href={source} target="_blank" rel="noreferrer">Open original file</a></header><div class="review">
  <section aria-label="File preview">{#if data.file.type==='application/pdf'}{#key source}<UploadedPdf {source}/>{/key}{:else}<img src={source} alt={data.file.name}/>{/if}</section>
  <aside><h2>Leave feedback</h2><p>Describe what needs attention. For a PDF, include the page number in your feedback.</p>{#if form?.success}<p role="status">Your feedback has been sent to the team.</p>{/if}
- <form method="POST" use:enhance><label>Summary<input name="title" required maxlength="200"/></label><label>Details<textarea name="description" rows="6" maxlength="10000"></textarea></label>{#if data.review}<label>Email<input name="email" type="email" defaultValue={data.reviewerEmail} autocomplete="email" maxlength="254" required/></label><label>Your name (optional)<input name="name" maxlength="80"/></label>{/if}{#if form?.error}<p role="alert">{form.error}</p>{/if}<button>Send feedback</button></form></aside>
+ <form method="POST" autocomplete={data.account?"off":"on"} use:enhance={({cancel})=>{
+  if(sending){cancel();return;}
+  sending=true;
+  return async({update})=>{try{await update();}finally{sending=false;}};
+ }}>
+  {#if data.account}<input type="hidden" name="account" value={data.account}/>{/if}
+  <label>Summary<input name="title" required maxlength="200"/></label><label>Details<textarea name="description" rows="6" maxlength="10000"></textarea></label>{#if data.review}<label>Email<input name="email" type="email" value={data.reviewerEmail} autocomplete="email" maxlength="254" required/></label><label>Your name (optional)<input name="name" maxlength="80"/></label>{/if}{#if form?.error}<p role="alert">{form.error}</p>{/if}<button disabled={sending}>{sending?'Sending…':'Send feedback'}</button></form></aside>
  </div></main>
 <SiteFooter />
 </div>

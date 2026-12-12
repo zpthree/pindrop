@@ -64,7 +64,7 @@ export function searchSelect(select:HTMLSelectElement,_value?:unknown){
  }
  function close(focus=false){
   if(!open)return;open=false;button.setAttribute('aria-expanded','false');
-  if(menu.matches(':popover-open'))menu.hidePopover();menu.hidden=true;error.hidden=true;
+  if(typeof menu.hidePopover==='function'&&menu.matches(':popover-open'))menu.hidePopover();menu.hidden=true;error.hidden=true;
   if(focus&&button.isConnected)button.focus({preventScroll:true});
  }
  function show(){
@@ -85,14 +85,21 @@ export function searchSelect(select:HTMLSelectElement,_value?:unknown){
   if(event.key==='ArrowDown'||event.key==='ArrowUp'||event.key==='Home'||event.key==='End'){
    event.preventDefault();if(!open){show();return;}
    const enabled=items.map((_,i)=>i).filter(i=>list.children[i]?.getAttribute('aria-disabled')!=='true');
+   if(!enabled.length){active=-1;highlight();return;}
    const pos=enabled.indexOf(active);
    active=event.key==='Home'?enabled[0]:event.key==='End'?enabled.at(-1)!:enabled[(pos+(event.key==='ArrowDown'?1:-1)+enabled.length)%enabled.length];
    highlight(true);
   }else if(event.key==='Enter'&&open){event.preventDefault();if(items[active])choose(items[active]);}
   else if(event.currentTarget===button&&event.key.length===1&&event.key!==' '&&!event.metaKey&&!event.ctrlKey&&!event.altKey){event.preventDefault();show();search.value=event.key;render();}
  }
- function outside(event:Event){if(root instanceof ShadowRoot&&event.target===root.host)return;if(open&&!event.composedPath().includes(menu)&&!event.composedPath().includes(button))close();}
- function invalid(event:Event){event.preventDefault();show();error.textContent=select.validationMessage;error.hidden=false;place();}
+ function outside(event:Event){if(root instanceof ShadowRoot&&event.target===root.host)return;if(open&&!event.composedPath().includes(menu)&&!event.composedPath().includes(button)){
+  if(event.type==='pointerdown'&&event.target===dialog)event.preventDefault();
+  close();
+ }}
+ function invalid(event:Event){
+  event.preventDefault();
+  if(select.form&&select.form.querySelector('input:invalid,select:invalid,textarea:invalid')!==select)return;
+  show();error.textContent=select.validationMessage;error.hidden=false;place();}
  function focus(){button.focus();}
  button.onclick=()=>open?close(true):show();button.onkeydown=key;search.onkeydown=key;search.oninput=render;
  select.addEventListener('change',sync);select.addEventListener('invalid',invalid);select.addEventListener('focus',focus);

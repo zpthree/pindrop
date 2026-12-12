@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "pindrop \u00b7 Internal feedback",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "description": "Capture contextual feedback with optional automatic activation on any website.",
   "permissions": [
     "activeTab",
@@ -29,7 +29,6 @@
       "16": "icons/16.png",
       "32": "icons/32.png"
     },
-    "default_popup": "popup.html",
     "default_title": "pindrop"
   },
   "commands": {

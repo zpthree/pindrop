@@ -26,7 +26,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
  const member=await store.updateProfile(memberAuth.user,{firstName:'Sam',lastName:'Lee',username:'sam_lee'});
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
  const userWithAvatar=await store.setUserAvatar(auth.user,png);
- const project=await store.createProject(auth.user,{name:'Routing website',origins:['https://website.test']});
+ const project=await store.createProject(auth.user,{name:'Routing website'});
  await store.setVisitorFeedback(auth.user,String(project._id),true);
  const report=await store.createReport(auth.user,{projectId:String(project._id),title:'A linked observation',page:'https://website.test/home',environment:'production'});
  await store.updateReport(auth.user,String(report._id),{assigneeIds:[String(auth.user._id),String(member._id)]});
@@ -65,6 +65,35 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   assert.ok(!guide.includes('Routing website') && !guide.includes('A linked observation'));
   response=await fetch(origin+'/?login=inert',{redirect:'manual'});assert.equal(response.headers.get('location'),'/login?login=inert');
   const detail='/inbox/'+report._id+'?projectId='+project._id+'&status=open';
+  const reportId=String(report._id);
+  const root=await store.addComment(member,reportId,'Thread starter');
+  const rootId=String(root._id);
+  const next=await store.addComment(member,reportId,'Separate discussion');
+  const postReply=async(body:string,replyToId:string)=>{
+   const result=await fetch(origin+'/api/reports/'+reportId+'/comments',{
+    method:'POST',headers:{...headers,Origin:origin,'Content-Type':'application/json'},body:JSON.stringify({body,replyToId})
+   });
+   assert.equal(result.status,201);
+   return result.json();
+  };
+  const child=await postReply('**First response**',rootId);
+  const sibling=await postReply('Following up',child._id);
+  assert.equal(child.parentId,rootId);
+  assert.equal(sibling.parentId,rootId);
+  assert.equal(sibling.replyToId,child._id);
+  await assert.rejects(store.addComment(member,String(resolvedReport._id),'Wrong issue',{replyToId:rootId}),/Comment not found/);
+  await assert.rejects(store.addComment(member,reportId,'Invalid target',{replyToId:'bad'}),/Invalid ID/);
+  const newest=await store.reportActivity(reportId,0,1);
+  assert.deepEqual(newest.activity.map(c=>c.body),[next.body]);
+  assert.equal(newest.hasOlderActivity,true);
+  const previous=await store.reportActivity(reportId,1,1);
+  assert.deepEqual(previous.activity.map(c=>c.body),[root.body,child.body,sibling.body]);
+  assert.equal(previous.hasOlderActivity,true);
+  const earliest=await store.reportActivity(reportId,2,1);
+  assert.equal(earliest.activity[0].kind,'assignment');
+  assert.equal(earliest.hasOlderActivity,false);
+  await store.updateReport(auth.user,reportId,{status:'in_progress'});
+  assert.deepEqual((await store.reportComments(reportId,0,1)).comments.map(c=>c.body),[sibling.body]);
   for (const [path,expected] of [['/login','/inbox'],['/login?next='+encodeURIComponent(detail),detail],['/login?next=//example.test','/inbox']]) {
    response=await fetch(origin+path,{headers,redirect:'manual'});
    assert.equal(response.status,303);
@@ -77,6 +106,15 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   }
   response=await fetch(origin+'/organizations',{headers,redirect:'manual'});
   assert.equal(response.headers.get('location'),'/settings/organization');
+  const consent='/oauth/authorize?client_id=abc&state=123';
+  response=await fetch(origin+'/organizations?next='+encodeURIComponent(consent),{headers,redirect:'manual'});
+  assert.equal(response.headers.get('location'),consent);
+  for(const path of ['/users/'+member._id,'/inbox']){
+   response=await fetch(origin+path+'?q=none&page=99',{headers,redirect:'manual'});
+   assert.equal(response.headers.get('location'),path+'?q=none');
+  }
+  response=await fetch(origin+'/users/'+member._id+'?page=abc',{headers});
+  assert.equal(response.status,200);
   const directory=await (await fetch(origin+'/settings/organization',{headers})).text();
   assert.match(directory,/Organization settings/);
   assert.match(directory,/href="\/settings\/organization\/members"/);
@@ -101,6 +139,11 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    }
    if(path==='/projects'){
     assert.match(html,/<header[^>]*class="[^"]*app-topbar[^>]*>[\s\S]*?>New project<\/button>/);
+    const table=html.match(/<table\b[\s\S]*?<\/table>/)?.[0]??'';
+    assert.match(table,/<a [^>]*>View feedback<\/a>/);
+    assert.match(table,/<button [^>]*>Manage members<\/button>/);
+    assert.match(table,/<button [^>]*>Request review<\/button>/);
+    assert.doesNotMatch(table,/role="menuitem"|popovertarget="actions-/);
     assert.doesNotMatch(html,/Marketing website/,'creation form starts closed');
    }
    if(path==='/inbox'){
@@ -120,10 +163,52 @@ test('dashboard routes render directly, preserve login destinations, and leave p
     assert.ok(!/<table[^>]*class="[^"]*\bfeedback-table\b/.test(html),'detail route does not render the full feedback table');
     assert.ok(!/<form[^>]*class="[^"]*\bfilters\b/.test(html),'detail route does not render the feedback list filters');
     assert.ok(!/<h1[^>]*>All feedback<\/h1>/.test(html),'detail route does not render the All feedback page header');
-    assert.ok(html.includes(`href="/inbox?projectId=${project._id}&amp;status=open"`),'detail route back link preserves active filter query');
+    assert.ok(!html.includes('Back to feedback'));
+    const conversation=html.split('id="conversation"')[1].split('</section>')[0];
+    assert.match(conversation.replace(/<[^>]*>/g,''),/Assigned to[\s\S]*Sam Lee[\s\S]*Thread starter[\s\S]*Changed status from Open to In progress/);
+    assert.ok(conversation.includes('<strong>First response</strong>'));
+    assert.ok(conversation.includes('>Preview</button>'));
+    assert.equal(conversation.match(/title="Reply"/g)?.length,4);
+    assert.equal(conversation.match(/title="Edit comment"/g)?.length,2);
+    assert.equal(conversation.match(/title="Delete comment"/g)?.length,2);
+    assert.match(conversation,/Thread starter[\s\S]*class="replies[^"]*"[\s\S]*First response[\s\S]*Following up[\s\S]*Separate discussion/);
+    assert.equal(conversation.match(/class="replies\b/g)?.length,1);
+    assert.ok(conversation.includes('href="#comment-'+child._id+'"'));
     assert.ok(html.includes('Assignees')&&html.includes('Sam Lee'),'detail route renders multiple assigned members');
    }
   }
+  const changeComment=(method:string,id:string,body='',token=auth.token,issueId=reportId)=>
+   fetch(origin+'/api/reports/'+issueId+'/comments/'+id,{
+    method,headers:{Cookie:'feedback_session='+token,Origin:origin,'Content-Type':'application/json'},
+    body:JSON.stringify({body,authorId:String(member._id)})
+   });
+  for(const method of ['PATCH','DELETE']){
+   assert.equal((await changeComment(method,rootId,'Not mine')).status,404,'admin cannot change a member’s comment');
+   assert.equal((await changeComment(method,child._id,'Wrong issue',auth.token,String(resolvedReport._id))).status,404);
+  }
+  assert.equal((await changeComment('PATCH',child._id,'   ')).status,400);
+  const edited=await changeComment('PATCH',child._id,'Revised @sam_lee');
+  assert.equal(edited.status,200);
+  const revision=await edited.json();
+  assert.equal(revision.parentId,rootId);
+  assert.equal(revision.authorId,String(auth.user._id));
+  assert.equal(revision.createdAt,child.createdAt);
+  assert.ok(revision.editedAt);
+  const mentions=()=>store.db.collection('notifications').find({commentId:child._id}).toArray();
+  assert.equal((await mentions()).length,1);
+  assert.equal((await changeComment('PATCH',child._id,'Updated @sam_lee')).status,200);
+  assert.deepEqual((await mentions()).map(item=>item.commentBody),['Updated @sam_lee']);
+  assert.equal((await changeComment('DELETE',rootId,'',memberAuth.token)).status,200);
+  const afterDeletion=await (await fetch(origin+detail,{headers})).text();
+  assert.match(afterDeletion,/Comment deleted[\s\S]*Updated[\s\S]*Following up/);
+  assert.ok(!afterDeletion.includes('Thread starter'));
+  assert.equal((await changeComment('PATCH',rootId,'Restore',memberAuth.token)).status,404);
+  await assert.rejects(store.addComment(member,reportId,'Deleted target',{replyToId:rootId}),/Comment not found/);
+  assert.equal((await changeComment('DELETE',child._id)).status,200);
+  assert.equal((await mentions()).length,0);
+  assert.deepEqual((await store.reportComments(reportId)).comments.map(c=>c.body),[next.body,sibling.body]);
+  assert.equal((await changeComment('DELETE',sibling._id)).status,200);
+  assert.ok(!(await store.reportActivity(reportId)).activity.some(item=>item.deletedAt));
   response=await fetch(origin+'/inbox?status=resolved',{headers});assert.equal(response.status,200);
   {const html=await response.text();assert.ok(html.includes('A resolved observation'),'status=resolved shows resolved feedback');assert.ok(!html.includes('A linked observation'),'status=resolved hides open feedback');}
   response=await fetch(origin+'/inbox?status=all',{headers});assert.equal(response.status,200);
@@ -150,6 +235,16 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   assert.equal((await fetch(origin+'/api/users/'+auth.user._id)).status,401);
   assert.equal((await fetch(origin+'/users/000000000000000000000000',{headers})).status,404);
   response=await fetch(origin+'/inbox/000000000000000000000000',{headers});assert.equal(response.status,404);assert.match(await response.text(),/Feedback not found/);
+  for(const page of ['file:///Users/test/Local%20review.pdf',origin+'/files/'+'a'.repeat(24)]){
+   const fileIssue=await store.createReport(auth.user,{projectId:String(project._id),page,title:'Review file',environment:'review'});
+   const html=await (await fetch(origin+'/inbox/'+fileIssue._id,{headers})).text();
+   const article=html.split('id="feedback-detail"')[1].split('</article>')[0];
+   const [heading,body]=article.split('</header>');
+   assert.match(heading,/Copy file URL[\s\S]*Open file/);
+   assert.ok(!body.includes('Copy file URL')&&!body.includes(page));
+   if(page.startsWith('file:'))assert.ok(!heading.includes(page));
+   else assert.ok(heading.includes('href="'+page+'"'));
+  }
   const feedbackUrl=origin+'/feedback/'+project._id+'?page='+encodeURIComponent('https://website.test/home');
   response=await fetch(feedbackUrl);assert.equal(response.status,200);assertFooter(await response.text());
   const embeddedFooter=assertFooter(await (await fetch(feedbackUrl+'&embed=1')).text());

@@ -13,37 +13,25 @@ Each account can belong to one organization. Use separate organizations for team
 
 To rename your organization, open **Organization settings → General**. **White-labeling** changes the workspace name, color, logo, and favicon. The public homepage and sign-in page keep the pindrop brand.
 
-## Choose project locations
-
-In **Projects → New project**, enter up to 20 locations, one per line. Use **Edit locations** to change them later.
-
-| Location | What it covers |
-| --- | --- |
-| `https://example.com` | All pages on this exact origin, including `https://example.com/checkout` |
-| `https://staging.example.com` | A separate host that you must add explicitly |
-| `http://localhost:3000` | A development site on port 3000 |
-| `file:///Users/me/Designs/` | Local files under this folder. Keep the trailing slash to include its contents. |
-| `file:///Users/me/brief.pdf` | A single local file |
-
-For a website, enter only the scheme, host, and optional port. Save the full page URL on the report. pindrop ignores the fragment after `#` when matching pages, but keeps query strings and their order. Check URLs and screenshots for private information before submitting.
+Save the full page URL on the report. pindrop ignores the fragment after `#` when matching pages, but keeps query strings and their order. Check URLs and screenshots for private information before submitting.
 
 ## Install the website widget
 
 1. In **Projects**, open the setting in the **Visitor feedback** column. Turn on **Allow feedback from anyone**.
-2. Select **Copy embed code** and add the script to the HTML of an approved website.
+2. Select **Copy embed code** and add the script to the HTML of your website.
 3. Visit that site, open the feedback button, and send a test note. Check **All feedback** for the report.
 
 Visitors supply an email address and a summary. They can add their name, details, a pin, and an optional screenshot. The form remembers their email and name in browser storage when available. Visitor addresses are unverified. Visitors cannot browse the inbox or be assigned reports.
 
-If the button is missing, check the exact website origin, including the port. Visitors must be able to reach the widget script and feedback form through your proxy. The site's content security policy must allow scripts and frames from your pindrop origin. Disabling visitor feedback stops new website submissions, including those from existing review links.
+Visitors must be able to reach the widget script and feedback form through your proxy. The site's content security policy must allow scripts and frames from your pindrop origin. Disabling visitor feedback stops public widget submissions. Review guides remain active until revoked or expired.
 
 ## Request a review
 
 Admins can select **Request review** from **All feedback** or a project's actions menu.
 
-1. Choose a project. Add up to 20 pages and files combined. Website and local file URLs require visitor feedback to be enabled. Uploaded files work on any project.
+1. Choose a project. Add up to 20 pages and files combined. Enter website URLs, file URLs, or absolute file paths, one per line. Reviewers use **Leave feedback** in the guide, so you can request reviews of third-party sites without installing a script or configuring project URLs. For local paths, reviewers need access to the same location.
 2. Use **Add files** for PNG, JPEG, GIF, WebP, or PDF uploads up to 10 MiB each. A display name changes the label in the guide and email. Downloads retain the original filename.
-3. Enter up to 20 reviewers’ email addresses and optional notes. Choose 1, 3, 7, or 28 days of access. The default is 3 days.
+3. Enter up to 20 reviewers’ email addresses and optional notes. Choose 1, 3, 7, or 28 days of access, or **Until revoked** for a guide with no expiration date. The default is 3 days.
 4. Preview the message, then select **Send review email**. Check the delivery results. For a link you can share with several people, use **Copy review link**.
 
 Each emailed link includes the recipient's email to prefill the form. **Copy review link** includes the address for a single reviewer and omits it for multiple reviewers. Anyone who receives a working link can view the included files and submit feedback. For PDFs, include the page number in the note.
@@ -62,10 +50,12 @@ In desktop Chrome, **Capture & submit** asks you to share the current tab. Captu
 
 ## Chrome extension
 
-The extension is optional. Sign-in requires a development server with `PRIVATE_DEV_SETUP=true` and a non-production `APP_ENV`. The [local preview](../README.md#run-locally) supplies these settings. The production server disables extension sign-in.
+The optional extension supports sign-in only on a development server with `PRIVATE_DEV_SETUP=true` and `APP_ENV=development` (the default when unset). The [local preview](../README.md#run-locally) supplies these settings. Staging, test, and production environments disable extension sign-in.
 
 1. Start the local preview. In another terminal, run `npm run build:extension` from the repository root.
 2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select `extension/dist/`.
-3. Open the extension and select **Sign in**. Finish signing in through the browser tab, then open the extension on a project website. For local files, grant the extension file URL access in Chrome.
+3. Open **Settings** in the extension toolbar and select **Sign in**. In the browser tab, check the email address and select **Connect extension**. If it shows the wrong account, close the tab and switch accounts before trying again.
+4. On a website, open the toolbar and select **Show pins**. If you have multiple projects, choose which project to view. Select **Drop pin** to mark a point or drag across an area.
+5. For local files, grant the extension file URL access in Chrome. Open the toolbar on the file to review existing feedback or add a note.
 
 The build reads `APP_ORIGIN` and also produces `extension/pindrop-extension.zip`. If the origin changes, rebuild and reload the extension.

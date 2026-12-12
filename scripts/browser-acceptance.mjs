@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {MongoMemoryServer} from 'mongodb-memory-server';
 import {MongoClient} from 'mongodb';
-import {mkdir,readdir,readFile,writeFile,unlink,mkdtemp,rm} from 'node:fs/promises';
+import {mkdir,readdir,readFile,writeFile,mkdtemp,rm} from 'node:fs/promises';
 import {spawn} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
@@ -16,8 +16,8 @@ const origin='http://localhost:5175',fixtureOrigin='http://localhost:5176';
 const database='browser_qa_'+randomUUID().replaceAll('-','');
 const log={started:new Date().toISOString(),browser:'',database,scenarios:[],records:[],consoleErrors:[],cleanup:{}};
 async function checkpoint(name,status,details={}){log.scenarios.push({name,status,...details});await writeFile(out+'/run.json',JSON.stringify(log,null,2));console.log(status.toUpperCase()+': '+name);}
-const mailFiles=[];
-let browser,mongo,client,app,fixture,mailFile,profile,worker;let phase='setup';
+const mailDir=await mkdtemp(join(tmpdir(),'pindrop-browser-mail-'));
+let browser,mongo,client,app,fixture,profile,worker;let phase='setup';
 async function shot(page,name){await page.screenshot({path:out+'/screenshots/'+name+'.png',fullPage:true,timeout:15000});}
 async function wait(fn){for(let i=0;i<100;i++){if(await fn())return;await new Promise(r=>setTimeout(r,100));}throw Error('Bounded condition timeout');}
 try{
@@ -27,39 +27,156 @@ try{
  if(!portalOnly){worker=browser.serviceWorkers()[0]||await browser.waitForEvent('serviceworker',{timeout:15000});extensionId=new URL(worker.url()).hostname;await checkpoint('Unpacked built MV3 service worker loads','passed',{extensionId});}
  log.browser=browser.browser()?.version()||'Chromium';
  mongo=await MongoMemoryServer.create({binary:{downloadDir:resolve('.data/mongodb-binaries')},instance:{ip:'127.0.0.1'}});client=await new MongoClient(mongo.getUri()).connect();
- app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5175','--strictPort'],{env:{...process.env,AUTH_CODE_SECRET:'synthetic-acceptance-pepper-32-bytes-minimum',APP_ENV:'development',MAILPIT_API_URL:'',NODE_ENV:'development',MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:database,APP_ORIGIN:origin,ALLOWED_EMAIL_DOMAINS:'example.test',BOOTSTRAP_ADMIN_EMAIL:'admin@example.test',PRIVATE_DEV_SETUP:'true',DEV_FILE_MAIL:'true',EXTENSION_ORIGINS:'chrome-extension://'+extensionId},stdio:'ignore'});
+ app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5175','--strictPort'],{env:{...process.env,AUTH_CODE_SECRET:'synthetic-acceptance-pepper-32-bytes-minimum',APP_ENV:'development',MAILPIT_API_URL:'',NODE_ENV:'development',MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:database,APP_ORIGIN:origin,ALLOWED_EMAIL_DOMAINS:'example.test',BOOTSTRAP_ADMIN_EMAIL:'admin@example.test',PRIVATE_DEV_SETUP:'true',DEV_FILE_MAIL:'true',DEV_MAIL_DIR:mailDir},stdio:'ignore'});
  await wait(async()=>{try{return (await fetch(origin+'/api/me')).status===401}catch{return false}});
  fixture=createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<!doctype html><html><head><title>Synthetic QA fixture</title></head><body style="font:20px system-ui;padding:60px;background:#edf4ef"><h1>Private synthetic test page</h1><button id="save" style="padding:25px;margin:40px">Save synthetic settings</button><p>No customer data.</p></body></html>')});await new Promise(r=>fixture.listen(5176,'127.0.0.1',r));
  const page=browser.pages()[0];page.on('pageerror',e=>log.consoleErrors.push({surface:'portal',message:e.message.replace(/login=[^\s]+/g,'login=[REDACTED]')}));
- phase='Synthetic magic-link browser login';await page.goto(origin);await page.getByLabel('Work email').waitFor();
- const before=new Set(await readdir('.private-mail').catch(()=>[]));await page.getByLabel('Work email').fill('admin@example.test');await page.getByRole('button',{name:'Send sign-in code'}).click();await page.getByText('Check your email for a sign-in code or magic link.',{exact:false}).waitFor();
- mailFile=(await readdir('.private-mail')).find(f=>!before.has(f));assert.ok(mailFile);mailFiles.push(mailFile);const mail=JSON.parse(await readFile('.private-mail/'+mailFile,'utf8'));await page.goto(mail.link);await page.getByRole('heading',{name:'All feedback',exact:true}).waitFor();assert.equal(new URL(page.url()).search,'');await checkpoint(phase,'passed');
- phase='Fresh email code login after magic-link sign out';await page.getByRole('button',{name:'Sign out',exact:true}).click();await page.getByLabel('Work email').waitFor();
- const beforeCode=new Set(await readdir('.private-mail'));await page.getByLabel('Work email').fill('admin@example.test');await page.getByRole('button',{name:'Send sign-in code',exact:true}).click();await page.getByLabel('Email code',{exact:true}).waitFor();
- const codeFile=(await readdir('.private-mail')).find(f=>!beforeCode.has(f));assert.ok(codeFile);mailFiles.push(codeFile);const codeMail=JSON.parse(await readFile('.private-mail/'+codeFile,'utf8'));
- assert.match(codeMail.code,/^[0-9]{6}$/);await page.setViewportSize({width:390,height:900});await shot(page,'email-code-390');await page.setViewportSize({width:1440,height:1000});await page.getByLabel('Email code',{exact:true}).fill(codeMail.code);assert.equal(await page.getByLabel('Email code',{exact:true}).evaluate(e=>e.checkValidity()),true,'six-digit code accepted by browser constraint');await page.getByRole('button',{name:'Sign in',exact:true}).click();await page.getByRole('heading',{name:'All feedback',exact:true}).waitFor();assert.equal(await page.getByLabel('Email code',{exact:true}).count(),0);await checkpoint(phase,'passed');
- phase='Project and report created through UI; reload durable detail';await page.locator('nav').getByRole('button',{name:'Projects',exact:false}).click();await page.getByLabel('Project name').fill('Browser QA synthetic');await page.getByLabel('Allowed origins').fill(fixtureOrigin);await page.getByRole('button',{name:'Create project',exact:true}).click();await page.getByRole('heading',{name:'Browser QA synthetic',exact:true}).waitFor();
- const projects=await page.evaluate(async()=>fetch('/api/projects').then(r=>r.json()));const project=projects.find(p=>p.name==='Browser QA synthetic');assert.ok(project);log.records.push({type:'project',id:project._id});
- await page.getByRole('button',{name:'All feedback',exact:false}).click();await page.getByRole('button',{name:'New feedback',exact:false}).first().click();let dialog=page.getByRole('dialog',{name:'New feedback'});await dialog.getByLabel('Title',{exact:true}).fill('Browser QA durable report');await dialog.getByLabel('Page URL').fill(fixtureOrigin+'/settings?mode=test#save');await dialog.getByLabel('Environment',{exact:true}).fill('qa');await dialog.getByLabel('Description').fill('Synthetic browser acceptance only');await dialog.getByRole('button',{name:'Create feedback',exact:true}).click();await page.getByRole('dialog',{name:'Feedback detail'}).waitFor();await page.reload();await page.getByRole('button',{name:/Browser QA durable report/}).click();dialog=page.getByRole('dialog',{name:'Feedback detail'});await dialog.getByRole('heading',{name:'Browser QA durable report'}).waitFor();
- let reports=await page.evaluate(async()=>fetch('/api/reports').then(r=>r.json()));const report=reports[0];log.records.push({type:'report',id:report._id});await checkpoint(phase,'passed',{projectId:project._id,reportId:report._id});
- phase='Comment status assignee and combined filters via UI';await dialog.getByLabel('Add a comment').fill('Browser QA comment retained');await dialog.getByRole('button',{name:'Post comment'}).click();await dialog.getByText('Browser QA comment retained',{exact:true}).waitFor();await dialog.getByLabel('Status',{exact:false}).selectOption('in_progress');await wait(async()=>{const d=await page.evaluate(id=>fetch('/api/reports/'+id).then(r=>r.json()),report._id);return d.report.status==='in_progress'});const me=await page.evaluate(async()=>fetch('/api/me').then(r=>r.json()));await dialog.getByLabel('Assignee',{exact:false}).selectOption(me.user._id);await wait(async()=>{const d=await page.evaluate(id=>fetch('/api/reports/'+id).then(r=>r.json()),report._id);return d.report.assigneeId===me.user._id});await page.reload();await page.getByRole('button',{name:/Browser QA durable report/}).click();dialog=page.getByRole('dialog',{name:'Feedback detail'});await dialog.getByText('Browser QA comment retained',{exact:true}).waitFor();assert.equal(await dialog.getByLabel('Status',{exact:false}).inputValue(),'in_progress');assert.equal(await dialog.getByLabel('Assignee',{exact:false}).inputValue(),me.user._id);await shot(page,'desktop-detail');await dialog.getByRole('button',{name:'Close',exact:true}).click();await page.getByLabel('Search titles').fill('durable');await page.getByLabel('Project filter').selectOption(project._id);await page.getByLabel('Status filter').selectOption('in_progress');await page.getByLabel('Assignee filter').selectOption(me.user._id);await page.getByLabel('Environment filter').fill('qa');await page.getByRole('button',{name:'Filter',exact:true}).click();await wait(async()=>await page.locator('.report-row').count()===1);await page.getByLabel('Environment filter').fill('missing');await page.getByRole('button',{name:'Filter',exact:true}).click();await page.getByText('No feedback matches this view.',{exact:false}).waitFor();assert.equal(await page.locator('.report-row').count(),0);await page.getByLabel('Environment filter').fill('qa');await page.getByRole('button',{name:'Filter',exact:true}).click();await page.locator('.report-row').waitFor();await checkpoint(phase,'passed');
- phase='Responsive desktop and mobile measured overflow';const widths=[];for(const width of [1440,1000,700,390]){await page.setViewportSize({width,height:900});await page.waitForTimeout(150);const metrics=await page.evaluate(()=>({client:document.documentElement.clientWidth,scroll:document.documentElement.scrollWidth}));widths.push({width,...metrics});const controls=await page.locator('nav button, .sidebar-foot button, header button, .filters button').allTextContents();assert.ok(controls.every(label=>!/[▤▦⌁↗＋→✕←]/u.test(label)));assert.equal(await page.getByLabel('Email code',{exact:true}).count(),0);await shot(page,'portal-'+width);assert.ok(metrics.scroll<=metrics.client,JSON.stringify(metrics));if(width===390){await page.getByRole('button',{name:/Browser QA durable report/}).click();const mobileDialog=page.getByRole('dialog',{name:'Feedback detail'});await mobileDialog.getByRole('button',{name:'Close',exact:true}).waitFor();await shot(page,'mobile-detail');await mobileDialog.getByRole('button',{name:'Close',exact:true}).click();}}await page.setViewportSize({width:1440,height:1000});await checkpoint(phase,'passed',{widths});
- if(portalOnly){await checkpoint('Extension toolbar scenarios','skipped',{reason:'PORTAL_ONLY=true; extension was not exercised.'});}else{
- phase='Actual extension pairing and activation';await page.getByRole('button',{name:'Browser devices',exact:false}).click();await page.getByLabel('Project',{exact:false}).selectOption(project._id);await page.getByLabel('Device name').fill('Synthetic Chromium QA');await page.getByRole('button',{name:'Generate pairing code'}).click();await page.getByLabel('Paste into extension').waitFor();const code=await page.getByLabel('Paste into extension').inputValue();
- // Popup is a real extension document, not a mocked Chrome API. Clicking grants the optional localhost host.
- const popupPending=browser.waitForEvent('page',{timeout:5000}).catch(()=>null);await worker.evaluate(()=>chrome.action.openPopup());const popup=await popupPending;if(!popup)throw Error('Harness blocker: real Chrome toolbar action popup is not exposed as a Playwright page. Unpacked worker loaded; normal extension tabs are intentionally untrusted and are not a valid substitute.');await popup.waitForLoadState();await popup.getByLabel('Portal URL').fill(origin);await popup.getByLabel('One-time pairing code').fill(code);await popup.getByRole('button',{name:'Pair this browser'}).click();await popup.waitForTimeout(800);await new Promise(r=>spawn('xdotool',['key','shift+Tab','Return']).once('exit',r));await popup.getByRole('status').waitFor({timeout:5000});const pairMessage=await popup.getByRole('status').innerText();assert.match(pairMessage,/Paired\./);await checkpoint('Actual extension popup pairing','passed');
- const target=await browser.newPage();await target.goto(fixtureOrigin+'/settings?mode=test');await target.bringToFront();
- const actionPending=browser.waitForEvent('page',{timeout:5000}).catch(()=>null);await worker.evaluate(()=>chrome.action.openPopup());const actionPopup=await actionPending;
- // Browser action popup can be exposed as a page or extension target depending on Chromium.
- let activationPopup=actionPopup||browser.pages().find(p=>p!==popup&&p.url().endsWith('/popup.html'));
- if(!activationPopup){await checkpoint('Pin capture and per-tab guard','blocked',{reason:'Chromium action popup is not exposed as a Playwright page; activeTab cannot be honestly granted through a normal extension tab.'});}
- else{await activationPopup.getByLabel('Environment').fill('qa-a');await activationPopup.getByRole('button',{name:'Activate on this page'}).click();await target.locator('#fieldnote-extension').waitFor({timeout:10000});await shot(target,'extension-activated');await checkpoint('Actual extension activeTab overlay','passed');
- // Closed shadow DOM inspected through CDP without changing the installed extension.
- const cdp=await browser.newCDPSession(target);await cdp.send('DOM.enable');const doc=await cdp.send('DOM.getDocument',{depth:-1,pierce:true});function find(n){if(n.attributes?.includes('fieldnote-extension'))return n;for(const child of n.children||[]){const hit=find(child);if(hit)return hit;}}const host=find(doc.root);assert.ok(host?.shadowRoots?.[0]);const obj=await cdp.send('DOM.resolveNode',{backendNodeId:host.shadowRoots[0].backendNodeId});
- async function shadow(expr){const r=await cdp.send('Runtime.callFunctionOn',{objectId:obj.object.objectId,functionDeclaration:'function(){return ('+expr+');}',returnByValue:true});return r.result.value;}
- async function clickShadow(text){const xy=await shadow(`(()=>{const e=[...this.querySelectorAll('button')].find(e=>e.textContent.includes(${JSON.stringify(text)}));if(!e)return null;const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);assert.ok(xy,'Shadow button missing');await target.mouse.click(xy.x,xy.y);}
- await clickShadow('Pin feedback');await target.locator('#save').click();const inputXY=await shadow(`(()=>{const r=this.querySelector('input').getBoundingClientRect();return {x:r.x+20,y:r.y+10}})()`);await target.mouse.click(inputXY.x,inputXY.y);await target.keyboard.type('Actual extension screenshot report');await clickShadow('Capture & submit');await wait(async()=>{reports=await page.evaluate(async()=>fetch('/api/reports').then(r=>r.json()));return reports.some(r=>r.title==='Actual extension screenshot report')});const captured=reports.find(r=>r.title==='Actual extension screenshot report');assert.equal(captured.environment,'qa-a');assert.equal(captured.pin.selector,'#save');assert.equal(captured.hasScreenshot,true);const png=await page.evaluate(async id=>{const r=await fetch('/api/reports/'+id+'/screenshot');return {status:r.status,type:r.headers.get('content-type'),size:(await r.arrayBuffer()).byteLength}},captured._id);assert.equal(png.status,200);assert.ok(png.size>1000);log.records.push({type:'extension-report',id:captured._id});await shot(target,'extension-pin-captured');await checkpoint('Pin and real capture persisted to Mongo','passed',{reportId:captured._id,png});await checkpoint('Per-tab environment and switch-during-capture rejection','blocked',{reason:'Not exercised in this bounded run; pure regression tests are not browser integration evidence.'});}
-}
+ browser.setDefaultTimeout(15000);
+ const button=name=>page.getByRole('button',{name,exact:true});
+ const email='admin@example.test';
+ async function requestMail(email='admin@example.test'){
+  await page.goto(origin+'/login',{waitUntil:'networkidle'});
+  const before=new Set(await readdir(mailDir).catch(()=>[]));
+  await page.getByLabel('Email address').fill(email);
+  await button('Send sign-in code').click();
+  await page.getByLabel('Email code').waitFor();
+  for(const file of await readdir(mailDir)){
+   if(before.has(file))continue;
+   const mail=JSON.parse(await readFile(mailDir+'/'+file,'utf8'));
+   if(mail.to===email){return mail;}
+  }
+  throw Error('Local sign-in mail missing');
+ }
+ phase='Portal magic link and fresh code sign-in';
+ const inbox=page.getByRole('heading',{name:'All feedback',exact:true});
+ await page.goto((await requestMail()).link);
+ await inbox.waitFor();
+ await browser.clearCookies();
+ const mail=await requestMail();
+ await page.getByLabel('Email code').fill(mail.code);
+ await button('Sign in').click();
+ await inbox.waitFor();
+ await checkpoint(phase,'passed');
+ phase='Project, routed issue, comment and responsive layout';
+ await page.goto(origin+'/projects',{waitUntil:'networkidle'});
+ await button('New project').click();
+ await page.getByLabel('Project name').fill('Browser QA synthetic');
+ await button('Create project').click();
+ await page.getByText('Browser QA synthetic',{exact:true}).first().waitFor();
+ await page.goto(origin+'/inbox',{waitUntil:'networkidle'});
+ await page.getByRole('banner').getByRole('button',{name:'New feedback'}).click();
+ const dialog=page.getByRole('dialog',{name:'New feedback'});
+ await dialog.getByLabel('Title',{exact:true}).fill('Browser QA report');
+ await dialog.getByLabel('Page or file URL').fill(fixtureOrigin+'/settings');
+ await button('Create feedback').click();
+ await page.waitForURL(/\/inbox\/[a-f0-9]{24}/);
+ await page.getByLabel('Add a comment').fill('**Browser QA comment**');
+ await button('Post comment').click();
+ await page.locator('#conversation strong').filter({hasText:'Browser QA comment'}).waitFor();
+ await page.reload();
+ await page.locator('#conversation strong').filter({hasText:'Browser QA comment'}).waitFor();
+ for(const width of [1440,1000,700,390]){
+  await page.setViewportSize({width,height:900});
+  await page.evaluate(()=>document.fonts.ready);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Overflow at '+width);
+  await shot(page,'detail-'+width);
+ }
+ await checkpoint(phase,'passed');
+ if(!portalOnly){
+  phase='Unpacked extension Settings sign-in';
+  const settings=await browser.newPage();
+  await settings.goto('chrome-extension://'+extensionId+'/settings.html');
+  const opened=browser.waitForEvent('page');
+  await settings.getByRole('button',{name:'Sign in',exact:true}).click();
+  const approval=await opened;
+  await approval.getByText(email,{exact:true}).waitFor();
+  const original=await browser.cookies(origin);
+  await browser.clearCookies();
+  const other=await requestMail('other@example.test');
+  await page.getByLabel('Email code').fill(other.code);
+  await button('Sign in').click();
+  await page.getByLabel('Organization name').fill('Other workspace');
+  await button('Create organization').click();
+  await page.waitForURL(origin+'/projects');
+  await approval.getByRole('button',{name:'Connect extension'}).click();
+  await approval.getByText(/Could not complete sign-in/).waitFor();
+  assert.equal(await client.db(database).collection('devices').countDocuments(),0);
+  await checkpoint('Stale extension confirmation after switching workspaces rejected','passed');
+  await browser.clearCookies();
+  await browser.addCookies(original);
+  await page.goto(origin+'/inbox',{waitUntil:'networkidle'});
+  await approval.reload();
+  await approval.getByText(email,{exact:true}).waitFor();
+  await approval.getByRole('button',{name:'Connect extension'}).click();
+  const logout=settings.getByRole('button',{name:'Sign out',exact:true});
+  await logout.waitFor();
+  await checkpoint(phase,'passed');
+  phase='Real keyboard shortcut, injected pin composer and screenshot persistence';
+  const target=await browser.newPage();
+  await target.goto(fixtureOrigin+'/settings');
+  await target.bringToFront();
+  // Force Chrome's native PNG over the server limit without changing the anchor.
+  await target.evaluate(()=>{
+   const canvas=document.createElement('canvas');
+   canvas.width=innerWidth;canvas.height=innerHeight;
+   canvas.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:-1';
+   const ctx=canvas.getContext('2d'),pixels=ctx.createImageData(innerWidth,innerHeight);
+   for(let i=0;i<pixels.data.length;i+=4){
+    const n=Math.floor(Math.random()*16777216);
+    pixels.data[i]=n&255;pixels.data[i+1]=(n>>8)&255;pixels.data[i+2]=n>>16;pixels.data[i+3]=255;
+   }
+   ctx.putImageData(pixels,0,0);document.body.append(canvas);
+  });
+  assert.ok((await target.screenshot()).length>2*1024*1024);
+  const shortcut=()=>new Promise((resolve,reject)=>{
+   const keys=spawn('xdotool',['key','ctrl+shift+y']);
+   keys.once('error',reject);
+   keys.once('exit',code=>code?reject(Error('Could not press shortcut')):resolve());
+  });
+  await shortcut();
+  await target.locator('#fieldnote-extension').waitFor();
+  const cdp=await browser.newCDPSession(target);
+  await cdp.send('DOM.enable');
+  async function shadow(expression){
+   const {root}=await cdp.send('DOM.getDocument',{depth:-1,pierce:true});
+   const find=node=>node.attributes?.includes('fieldnote-extension')?node:(node.children||[]).map(find).find(Boolean);
+   const host=find(root);
+   if(!host?.shadowRoots?.length)return null;
+   const {object}=await cdp.send('DOM.resolveNode',{backendNodeId:host.shadowRoots[0].backendNodeId});
+   const result=await cdp.send('Runtime.callFunctionOn',{objectId:object.objectId,functionDeclaration:'function(){return ('+expression+');}',returnByValue:true});
+   return result.result.value;
+  }
+  await wait(async()=>{await target.mouse.move(50,50);return shadow("!!this.querySelector('.cursor-pin')");});
+  await target.locator('#save').click();
+  await wait(()=>shadow("!!this.querySelector('.composer')"));
+  await target.keyboard.type('Unpacked extension capture');
+  await shortcut();
+  await target.waitForFunction(()=>document.hasFocus());
+  await wait(()=>shadow("this.activeElement?.tagName==='INPUT'"));
+  assert.equal(await shadow("this.activeElement.value"),'Unpacked extension capture');
+  await shadow("[...this.querySelectorAll('button')].find(b=>b.textContent==='Capture & submit').click()");
+  let captured;
+  await wait(async()=>{
+   captured=await page.evaluate(async()=>(await (await fetch('/api/reports')).json()).find(r=>r.title==='Unpacked extension capture'));
+   return !!captured;
+  });
+  assert.equal(captured.pin.selector,'#save');
+  const png=await page.request.get(origin+'/api/reports/'+captured._id+'/screenshot');
+  assert.equal(png.headers()['content-type'],'image/png');
+  const bytes=await png.body();
+  assert.ok(bytes.length>1000&&bytes.length<=2*1024*1024);
+  await target.evaluate(()=>document.querySelector('canvas').remove());
+  await worker.evaluate(async url=>{
+   const tab=(await chrome.tabs.query({})).find(tab=>tab.url===url);
+   await chrome.tabs.sendMessage(tab.id,{type:'toggle-toolbar'},{frameId:0});
+  },target.url());
+  await wait(()=>shadow("!!this.querySelector('.pindrop-toolbar') && !!this.querySelector('button.pin')"));
+  await shot(target,'extension-capture');
+  await logout.click();
+  await settings.getByRole('button',{name:'Sign in',exact:true}).waitFor();
+  await checkpoint(phase,'passed');
+ }
+ assert.deepEqual(log.consoleErrors,[]);
 }catch(e){process.exitCode=1;await checkpoint(phase,'blocked',{classification:'Requires bounded classification; see error',error:String(e.message).slice(0,700).replace(/login=[^\s]+/g,'login=[REDACTED]')});}
 finally{
  if(browser)await browser.close();log.cleanup.browserClosed=true;
@@ -67,7 +184,7 @@ finally{
  if(fixture)await new Promise(r=>fixture.close(r));log.cleanup.fixtureStopped=true;
  if(client){await client.db(database).dropDatabase();log.cleanup.databaseDropped=(await client.db().admin().listDatabases({nameOnly:true})).databases.every(d=>d.name!==database);await client.close();}
  if(mongo){await mongo.stop();log.cleanup.mongoStopped=true;}
- for(const file of mailFiles)await unlink('.private-mail/'+file);log.cleanup.ownMailDeleted=true;if(profile)await rm(profile,{recursive:true,force:true});log.cleanup.profileDeleted=true;
+ await rm(mailDir,{recursive:true,force:true});log.cleanup.ownMailDeleted=true;if(profile)await rm(profile,{recursive:true,force:true});log.cleanup.profileDeleted=true;
  log.finished=new Date().toISOString();await writeFile(out+'/run.json',JSON.stringify(log,null,2));
- const report='# Bounded real-browser acceptance\n\n'+log.scenarios.map(s=>'- **'+s.status.toUpperCase()+'** '+s.name+' — '+JSON.stringify(Object.fromEntries(Object.entries(s).filter(([k])=>!['name','status'].includes(k))))).join('\n')+'\n\n## Scope and evidence\nReal headed Chromium, isolated real mongod; extension scope is recorded per scenario, synthetic admin@example.test, local private file mail. No external email or production mutation. Portal 5175 and fixture 5176 only; intended preview 5173 untouched. Screenshots: `.data/browser-acceptance/screenshots/`. Raw structured evidence: `.data/browser-acceptance/run.json`. No auth links, cookies, pairing codes, tokens, browser profiles, traces or HARs retained.\n\n## Cleanup\n'+JSON.stringify(log.cleanup,null,2)+'\n\n## Browser exceptions\n'+JSON.stringify(log.consoleErrors,null,2)+'\n\n## Reproduce\nInstall Playwright (`playwright`) and its Chromium dependencies (optionally set `PLAYWRIGHT_PATH` to a custom Playwright entry module). From repository root run `PORTAL_ONLY=true xvfb-run -a node scripts/browser-acceptance.mjs` for bounded portal checks; omit PORTAL_ONLY for extension checks. Ports 5175 and 5176 must be free. Uses already-built extension/dist, does not rebuild or publish.\n';await writeFile(out+'/report.md',report);console.log('REPORT '+out+'/report.md');
+ const report='# Bounded real-browser acceptance\n\n'+log.scenarios.map(s=>'- **'+s.status.toUpperCase()+'** '+s.name+' — '+JSON.stringify(Object.fromEntries(Object.entries(s).filter(([k])=>!['name','status'].includes(k))))).join('\n')+'\n\n## Scope and evidence\nReal headed Chromium, isolated real mongod; extension scope is recorded per scenario, synthetic admin@example.test and other@example.test, local private file mail. No external email or production mutation. Portal 5175 and fixture 5176 only; intended preview 5173 untouched. Screenshots: `.data/browser-acceptance/screenshots/`. Raw structured evidence: `.data/browser-acceptance/run.json`. No auth links, cookies, pairing codes, tokens, browser profiles, traces or HARs retained.\n\n## Cleanup\n'+JSON.stringify(log.cleanup,null,2)+'\n\n## Browser exceptions\n'+JSON.stringify(log.consoleErrors,null,2)+'\n\n## Reproduce\nInstall Playwright (`playwright`) and its Chromium dependencies (optionally set `PLAYWRIGHT_PATH` to a custom Playwright entry module). From repository root run `PORTAL_ONLY=true xvfb-run -a node scripts/browser-acceptance.mjs` for bounded portal checks; omit PORTAL_ONLY for extension checks. Ports 5175 and 5176 must be free. Install xdotool and build with APP_ORIGIN=http://localhost:5175 npm run build:extension first.\n';await writeFile(out+'/report.md',report);console.log('REPORT '+out+'/report.md');
 }

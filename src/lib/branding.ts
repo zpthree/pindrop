@@ -118,7 +118,8 @@ export function contrastRatio(hexA: string, hexB: string): number {
 
 export function accentContrastColor(accentHex: string): string {
  const normalized = normalizeHexColor(accentHex) || DEFAULT_BRANDING.accentColor;
- return relativeLuminance(normalized) > 0.42 ? '#141416' : '#ffffff';
+ if (contrastRatio(normalized, '#ffffff') >= 4.5) return '#ffffff';
+ return contrastRatio(normalized, '#141416') >= 4.5 ? '#141416' : '#000000';
 }
 
 function accessibleLightInk(hsl: HSL, bgHex: string): string {
@@ -152,11 +153,13 @@ export function deriveBrandPalette(accentHex: string): BrandPalette {
  const contrast = accentContrastColor(accent);
 
  const lightSurface = '#ffffff';
- const lightAccentInk = accessibleLightInk(hsl, lightSurface);
+ const lightSoft = hslHex(hsl.h, 72 * neutralFactor, 95);
+ const lightAccentInk = accessibleLightInk(hsl, lightSoft);
  const lightFocus = contrastRatio(accent, lightSurface) >= 3 ? accent : lightAccentInk;
 
  const darkSurface = hslHex(hsl.h, 16 * neutralFactor, 13);
- const darkAccentInk = accessibleDarkInk(hsl, darkSurface);
+ const darkSoft = hslHex(hsl.h, 30 * neutralFactor, 19);
+ const darkAccentInk = accessibleDarkInk(hsl, darkSoft);
  const darkFocus = contrastRatio(accent, darkSurface) >= 3 ? accent : darkAccentInk;
 
  return {
@@ -165,7 +168,7 @@ export function deriveBrandPalette(accentHex: string): BrandPalette {
    '--fn-sidebar-border': hslHex(hsl.h, 60 * factor, 32),
    '--fn-canvas': hslHex(hsl.h, 18 * neutralFactor, 98.5),
    '--fn-surface': lightSurface,
-   '--fn-soft': hslHex(hsl.h, 72 * neutralFactor, 95),
+   '--fn-soft': lightSoft,
    '--fn-border': hslHex(hsl.h, 24 * neutralFactor, 89),
    '--fn-ink': hslHex(hsl.h, 14 * neutralFactor, 15),
    '--fn-body': hslHex(hsl.h, 10 * neutralFactor, 36),
@@ -181,7 +184,7 @@ export function deriveBrandPalette(accentHex: string): BrandPalette {
    '--fn-sidebar-border': hslHex(hsl.h, 50 * factor, 22),
    '--fn-canvas': hslHex(hsl.h, 16 * neutralFactor, 9),
    '--fn-surface': darkSurface,
-   '--fn-soft': hslHex(hsl.h, 30 * neutralFactor, 19),
+   '--fn-soft': darkSoft,
    '--fn-border': hslHex(hsl.h, 20 * neutralFactor, 28),
    '--fn-ink': hslHex(hsl.h, 22 * neutralFactor, 95),
    '--fn-body': hslHex(hsl.h, 18 * neutralFactor, 82),

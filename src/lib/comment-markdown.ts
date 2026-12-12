@@ -1,0 +1,99 @@
+import MarkdownIt, { type Token } from 'markdown-it';
+import footnote from 'markdown-it-footnote';
+import { mentionParts, type Mention } from './mentions.js';
+
+const markdown = MarkdownIt({ html: false, linkify: true, breaks: true }).use(footnote);
+const escape = markdown.utils.escapeHtml;
+const defaultValidate = markdown.validateLink;
+markdown.validateLink = url => defaultValidate(url) &&
+ (!/^[a-z][a-z0-9+.-]*:/i.test(url) || /^(https?:|mailto:)/i.test(url));
+
+// Only literal prose can tag someone. Link labels, destinations, image alt text
+// and code must agree between the notification service and the rendered view.
+function* prose(tokens: Token[]) {
+ for (const block of tokens) {
+  if (block.type !== 'inline') continue;
+  let inLink = false;
+  for (const token of block.children ?? []) {
+   if (token.type === 'link_open') inLink = true;
+   if (token.type === 'link_close') inLink = false;
+   if (!inLink && token.type === 'text' && token.content.includes('@')) yield token;
+  }
+ }
+}
+
+export function commentMentionIds(body: string, people: Mention[]) {
+ const ids = new Set<string>();
+ if (!body.includes('@')) return ids;
+ const text = Array.from(prose(markdown.parse(body, {})), token => token.content).join('\n');
+ for (const part of mentionParts(text, people)) if (part.userId) ids.add(part.userId);
+ return ids;
+}
+
+markdown.core.ruler.push('task_lists', state => {
+ const blocks = state.tokens;
+ for (let i = 2; i < blocks.length; i++) {
+  if (blocks[i-2].type !== 'list_item_open' || blocks[i-1].type !== 'paragraph_open') continue;
+  const children = blocks[i].children;
+  const first = children?.[0];
+  if (!children || first?.type !== 'text' || !/^\[[ xX]\]\s/.test(first.content)) continue;
+  blocks[i-2].attrSet('class', 'task-item');
+  const checkbox = new state.Token('checkbox', 'input', 0);
+  checkbox.content = first.content[1];
+  first.content = first.content.slice(4);
+  children.unshift(checkbox);
+ }
+});
+markdown.renderer.rules.checkbox = (tokens, i) =>
+ '<input type="checkbox" disabled' + (tokens[i].content === ' ' ? '' : ' checked') + '> ';
+
+// Extension documents and injected popovers inherit unrelated base URLs.
+function resolveDestination(token: Token, attribute: string, portal: unknown) {
+ const raw = token.attrGet(attribute);
+ if (typeof portal !== 'string' || typeof raw !== 'string' || (attribute === 'href' && raw.startsWith('#'))) return;
+ try { token.attrSet(attribute, new URL(raw, portal).href); }
+ catch { token.attrSet(attribute, 'about:blank'); }
+}
+
+markdown.renderer.rules.link_open = (tokens, i, options, env, renderer) => {
+ const link = tokens[i];
+ resolveDestination(link, 'href', env?.portal);
+ if (!String(link.attrGet('href')).startsWith('#')) {
+  link.attrSet('target', '_blank');
+  link.attrSet('rel', 'noopener noreferrer nofollow ugc');
+ }
+ return renderer.renderToken(tokens, i, options);
+};
+const image = markdown.renderer.rules.image!;
+markdown.renderer.rules.image = (tokens, i, options, env, renderer) => {
+ resolveDestination(tokens[i], 'src', env?.portal);
+ // API authors and notification excerpts must not trigger image requests.
+ if (env?.linkImages) {
+  const alt = escape(tokens[i].content || 'View image');
+  const url = tokens[i].attrGet('src');
+  if (typeof url !== 'string' || !url || tokens[i].level > 0) return alt;
+  return '<a href="' + escape(url) + '" target="_blank" rel="noopener noreferrer nofollow ugc">' + alt + '</a>';
+ }
+ tokens[i].attrSet('loading', 'lazy');
+ tokens[i].attrSet('referrerpolicy', 'no-referrer');
+ return image(tokens, i, options, env, renderer);
+};
+
+markdown.renderer.rules.mention_text = (tokens, i) => tokens[i].content;
+
+export function renderComment(body: string, mentions: Mention[] = [], docId = '', profileBase = '/users/', linkImages = false) {
+ // The footnote plugin embeds this prefix directly into HTML attributes.
+ const env = { linkImages, portal: /^https?:\/\//i.test(profileBase) ? new URL('/', profileBase).href : undefined, docId: docId.replace(/[^a-z0-9_-]/gi, '') };
+ const tokens = markdown.parse(body, env);
+ const base = /^https?:\/\//i.test(profileBase) ? profileBase : '/users/';
+ for (const token of prose(tokens)) {
+  token.type = 'mention_text';
+  token.content = mentionParts(token.content, mentions).map(part => {
+   const label = escape(part.text);
+   if (!part.userId) return label;
+   const target = base === '/users/' ? '' : ' target="_blank" rel="noreferrer"';
+   return '<a class="mention" href="' + escape(base + part.userId) + '"' + target + '>' + label + '</a>';
+  }).join('');
+ }
+ return markdown.renderer.render(tokens, markdown.options, env);
+}

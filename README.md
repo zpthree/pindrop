@@ -46,7 +46,7 @@ The code expires after 15 minutes. If you request another one, use the newest fi
 
 ### 3. Create your first report
 
-1. Go to **Projects → New project**. Name it `Storefront` and enter `https://example.com` under **Allowed websites or files**. Select **Create project**.
+1. Go to **Projects → New project**. Name it `Storefront`. Select **Create project**.
 2. Go to **All feedback → New feedback**. Choose **Storefront**, enter `Checkout button overlaps the total` as the title, and use `https://example.com/checkout` as the page URL.
 3. Select **Create feedback**. The report opens in your inbox. Try adding a comment or assigning it to yourself.
 

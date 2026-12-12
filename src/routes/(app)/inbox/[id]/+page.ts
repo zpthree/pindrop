@@ -1,8 +1,12 @@
-import {loadApi} from '#lib/app/api.ts';
+import {loadApi,withPeople} from '#lib/app/api.ts';
 import type {PageLoad} from './$types';
 export const load:PageLoad=async({fetch,url,params,parent,depends})=>{
- await parent();depends('app:detail');
+ const {users}=await parent();depends('app:detail');
  const offset=url.searchParams.get('commentOffset');
- const query=offset?'?'+new URLSearchParams({commentOffset:offset}):'';
- return {detail:await loadApi(fetch,'reports/'+encodeURIComponent(params.id)+query,url)};
+ const query=new URLSearchParams({activity:'1'});
+ const focus=url.searchParams.get('comment');
+ if(focus)query.set('comment',focus);
+ if(offset)query.set('commentOffset',offset);
+ const detail=await loadApi(fetch,'reports/'+encodeURIComponent(params.id)+'?'+query,url);
+ return {detail,users:await withPeople(fetch,url,users,[detail.report.reporterId,...detail.activity.map((item:{authorId?:string})=>item.authorId)])};
 };

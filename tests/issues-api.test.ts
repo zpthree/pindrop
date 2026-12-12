@@ -6,9 +6,13 @@ import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store,oid} from '../src/lib/server/store.js';
 import {apiKeyExpiry,apiKeyScopesInput,metadataInput,optionalExternalUrl} from '../src/lib/server/policy.js';
-import {extractApiKey} from '../src/lib/server/public-api.js';
+import {extractApiKey,serializeIssue,openApiSpec} from '../src/lib/server/public-api.js';
 
 test('API key policy helpers validate scopes, expiry, URLs, metadata, and auth headers',()=>{
+ const pdfPin={x:.2,y:.4,pageNumber:3,documentId:'a'.repeat(64)};
+ assert.deepEqual(serializeIssue({_id:'1',pdfPin},'http://localhost').pdfPin,pdfPin);
+ const schema=openApiSpec('http://localhost').components.schemas.Issue.properties;
+ for(const key of ['pdfPin','pin','screenshotPin','viewport'])assert.ok(key in schema);
  assert.deepEqual(apiKeyScopesInput(undefined),['issues:write','issues:read']);
  assert.deepEqual(apiKeyScopesInput(['issues:write','issues:write']),['issues:write']);
  assert.throws(()=>apiKeyScopesInput([]));
@@ -51,8 +55,8 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
  const admin=(await store.consumeLogin(await store.issueLogin('admin@example.test'),'admin@example.test'))!;
  await addTeammate(store,'member@example.test');
  const member=(await store.consumeLogin(await store.issueLogin('member@example.test'),'admin@example.test'))!;
- const projectA=await store.createProject(admin.user,{name:'Portal Alpha',origins:['https://alpha.example.test']});
- const projectB=await store.createProject(admin.user,{name:'Portal Beta',origins:['https://beta.example.test']});
+ const projectA=await store.createProject(admin.user,{name:'Portal Alpha'});
+ const projectB=await store.createProject(admin.user,{name:'Portal Beta'});
  const projectAId=String(projectA._id),projectBId=String(projectB._id);
 
  const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5186','--strictPort'],{
@@ -115,6 +119,18 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.equal(fullKey.key.prefix,fullKey.token.slice(0,12));
   assert.ok(!('hash' in fullKey.key));
 
+  const unsupported=await fetch(origin+'/api/v1/issues',{method:'DELETE'});
+  assert.equal(unsupported.status,405);
+  assert.equal(unsupported.headers.get('access-control-allow-origin'),'*');
+  assert.equal((await unsupported.json()).code,'METHOD_NOT_ALLOWED');
+  for(const type of ['', 'application/json-extra']){
+   const headers=new Headers({'X-API-Key':fullKey.token});
+   if(type)headers.set('Content-Type',type);
+   const bad=await fetch(origin+'/api/v1/issues',{method:'POST',headers});
+   assert.equal(bad.status,415);
+   assert.equal((await bad.json()).code,'UNSUPPORTED_MEDIA_TYPE');
+  }
+
   // Verify raw secret is never stored in MongoDB.
   const storedKey=await store.db.collection('apiKeys').findOne({_id:oid(fullKey.key._id)});
   assert.ok(storedKey);
@@ -152,7 +168,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   const screenshot='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
   const createRes=await fetch(origin+'/api/v1/issues',{
    method:'POST',
-   headers:{'X-API-Key':writeOnly.token,'Content-Type':'application/json','Idempotency-Key':'ZD-1001'},
+   headers:{'X-API-Key':writeOnly.token,'Content-Type':'Application/JSON; charset=UTF-8','Idempotency-Key':'ZD-1001'},
    body:JSON.stringify({
     title:'Billing page throws 500',
     description:'Customer got an internal error clicking Export CSV.',
@@ -169,7 +185,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   const createdBody=await createRes.json();
   assert.equal(createdBody.created,true);
   assert.equal(createdBody.issue.projectId,projectAId);
-  assert.equal(createdBody.issue.page,'https://alpha.example.test/');
+  assert.equal(createdBody.issue.page,createdBody.issue.url);
   assert.equal(createdBody.issue.environment,'api');
   assert.equal(createdBody.issue.source,'zendesk');
   assert.equal(createdBody.issue.externalId,'ZD-1001');
@@ -210,6 +226,9 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.equal(projectBIssue.issue.page,'https://beta.example.test/pricing');
 
   // Read-only key scoped to project A sees only project A and its issues, plus screenshot bytes.
+  await store.db.collection('projects').insertMany(Array.from({length:201},(_,i)=>({...store.scope,name:'Additional '+i,createdAt:new Date()})));
+  const allProjects=await (await fetch(origin+'/api/v1/projects',{headers:{Authorization:'Bearer '+fullKey.token}})).json();
+  assert.ok(allProjects.projects.length>200&&allProjects.projects.some((p:any)=>p.id===projectAId));
   const alphaProjects=await (await fetch(origin+'/api/v1/projects',{headers:{Authorization:'Bearer '+readOnly.token}})).json();
   assert.deepEqual(alphaProjects.projects.map((p:any)=>p.id),[projectAId]);
   const alphaIssues=await (await fetch(origin+'/api/v1/issues',{headers:{Authorization:'Bearer '+readOnly.token}})).json();
@@ -267,6 +286,16 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.equal(detail.comments[0].id,receipt.id);
   assert.equal(detail.comments[0].body,'Customer confirmed this happens every time.');
 
+  const reply=await store.addComment(member.user,receipt.issueId,'Reply',{replyToId:receipt.id});
+  const nested=await store.addComment(member.user,receipt.issueId,'Nested',{replyToId:String(reply._id)});
+  await store.editComment(member.user,receipt.issueId,String(nested._id),'    @someone');
+  const thread=await (await fetch(origin+'/api/v1/issues/'+receipt.issueId,{headers:{Authorization:'Bearer '+readOnly.token}})).json();
+  const last=thread.comments.find((c:any)=>c.id===String(nested._id));
+  assert.equal(last.parentId,receipt.id);
+  assert.equal(last.replyToId,String(reply._id));
+  assert.equal(last.body,'    @someone');
+  assert.ok(last.editedAt);
+
   // Created issue and API access page render properly in the portal UI.
   const portalDetail=await fetch(origin+'/inbox/'+createdBody.issue.id,{headers:{Cookie:'feedback_session='+admin.token}});
   assert.equal(portalDetail.status,200);
@@ -286,11 +315,32 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.ok(apiPageHtml.includes('Workspace sync'));
   assert.ok(apiPageHtml.includes('POST /api/v1/issues'));
 
+  const limited=await store.createApiKey(admin.user,{name:'Limited'});
+  const useKey=()=>fetch(origin+'/api/v1/me',{headers:{'X-API-Key':limited.token}});
+  assert.equal((await useKey()).status,200);
+  const {hash}=await import('../src/lib/server/store.js');
+  const bucket=Math.floor(Date.now()/60000);
+  const id=hash('api-key:'+limited.key._id+':'+bucket);
+  await store.db.collection<{_id:string;count:number}>('rates').updateOne({_id:id},{$set:{count:120}});
+  assert.equal((await useKey()).status,429);
+  await store.db.collection('rates').deleteMany({});
+  await store.db.collection('apiKeys').updateOne({_id:limited.key._id},{$set:{expiresAt:new Date(0)}});
+  assert.equal((await useKey()).status,401);
+
   // Revoking an API key immediately invalidates it.
   const revokeRes=await fetch(origin+'/api/api-keys/'+writeOnly.key._id,{method:'DELETE',headers:adminHeaders,body:'{}'});
   assert.equal(revokeRes.status,200);
   assert.equal((await fetch(origin+'/api/v1/me',{headers:{Authorization:'Bearer '+writeOnly.token}})).status,401);
 
+  for(const collection of ['apiKeys','invitations']){
+   const records=store.db.collection(collection);
+   const fields={...store.scope,createdBy:admin.user._id,expiresAt:new Date(Date.now()+3600000),kind:'review',prefix:'fnk_test'};
+   const oldest=await records.insertOne({...fields,createdAt:new Date(0),hash:'oldest'});
+   await records.insertMany(Array.from({length:201},(_,i)=>({...fields,hash:'newer'+i,createdAt:new Date(),revokedAt:new Date()})));
+   const list=collection==='apiKeys'?await store.listApiKeys(admin.user,'api'):await store.listReviewGuides(admin.user);
+   assert.ok(list.some(item=>String(item._id)===String(oldest.insertedId)));
+   assert.ok(list.every(item=>!('hash' in item)));
+  }
   await store.organizations.change(store.organizationId,admin.user.email,member.user.email,'admin');
   await store.organizations.change(store.organizationId,member.user.email,admin.user.email,'member');
   assert.equal((await fetch(origin+'/api/v1/me',{headers:{'X-API-Key':fullKey.token}})).status,401);

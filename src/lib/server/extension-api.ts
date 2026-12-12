@@ -2,7 +2,8 @@ import {Problem} from './policy.js';
 import {hash,secret,type Store,type User} from './store.js';
 
 export function extensionEnabled(){
- return process.env.NODE_ENV==='development'&&process.env.PRIVATE_DEV_SETUP==='true'&&process.env.APP_ENV!=='production';
+ return process.env.NODE_ENV==='development'&&process.env.PRIVATE_DEV_SETUP==='true'&&
+  (process.env.APP_ENV?.trim()||'development')==='development';
 }
 
 // Device credentials must never reach session, organization or key management routes.

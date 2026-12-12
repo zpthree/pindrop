@@ -14,13 +14,14 @@ function isSafeSvg(bytes: Buffer): boolean {
  const text = bytes.toString('utf8').replace(/^\uFEFF/, '').trim();
  if (!/^(?:<\?xml[\s\S]*?\?>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(text)) return false;
  if (!/<\/svg>\s*$/i.test(text)) return false;
- if (/<!(?:doctype|entity)\b/i.test(text)) return false;
+ // Static logos only. Reject processing instructions, encoded characters,
+ // namespaced elements and CSS that could hide active or remote content.
+ const svg = text.replace(/^<\?xml\s+[^?]*\?>\s*/i, '').replace(/<!--[\s\S]*?-->/g, '');
+ if (/<\?|<!|&#|<[\w.-]+:|<style\b|@import|\\|<(?:animate\w*|set|discard)\b/i.test(svg)) return false;
+ if (/\b(?:href|src)\s*=\s*["'](?!#[\w.-]+["'])|url\s*\((?!\s*["']?#[\w.-]+["']?\s*\))/i.test(svg)) return false;
  if (/<\s*(?:script|foreignobject|iframe|object|embed|applet|meta|link)\b/i.test(text)) return false;
  if (/\bon[a-z]+\s*=/i.test(text)) return false;
  if (/(?:javascript|vbscript)\s*:|data\s*:\s*text\/html/i.test(text)) return false;
- if (/(?:xlink:)?href\s*=\s*["']\s*(?:https?:|\/\/)/i.test(text)) return false;
- if (/\bsrc\s*=\s*["']\s*(?:https?:|\/\/)/i.test(text)) return false;
- if (/url\(\s*["']?\s*(?:https?:|\/\/)/i.test(text)) return false;
  return true;
 }
 

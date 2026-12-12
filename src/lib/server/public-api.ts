@@ -1,3 +1,4 @@
+import { mediaType } from './media-type.js';
 import {DEFAULT_BRANDING} from '../branding.js';
 import {Problem,type ApiKeyScope} from './policy.js';
 import type {ApiKey,Store} from './store.js';
@@ -55,7 +56,7 @@ export async function readBoundedText(request:Request,maxBytes:number){
    const {done,value}=await reader.read();
    if(done)break;
    total+=value.length;
-   if(total>maxBytes){reader.releaseLock();throw new Problem(413,`Payload too large (${maxBytes} bytes max)`,'PAYLOAD_TOO_LARGE');}
+   if(total>maxBytes){await reader.cancel().catch(()=>{});throw new Problem(413,`Payload too large (${maxBytes} bytes max)`,'PAYLOAD_TOO_LARGE');}
    chunks.push(value);
   }
  }
@@ -63,7 +64,7 @@ export async function readBoundedText(request:Request,maxBytes:number){
 }
 
 export async function readJsonObject(request:Request,maxBytes=2900000):Promise<Record<string,any>>{
- if(!request.headers.get('content-type')?.startsWith('application/json'))throw new Problem(415,'Content-Type: application/json required','UNSUPPORTED_MEDIA_TYPE');
+ if(mediaType(request) !== 'application/json')throw new Problem(415,'Content-Type: application/json required','UNSUPPORTED_MEDIA_TYPE');
  const raw=await readBoundedText(request,maxBytes);
  let body:unknown;
  try{body=JSON.parse(raw||'{}');}
@@ -80,7 +81,6 @@ export function serializeProject(project:Record<string,any>){
  return {
   id:String(project._id),
   name:project.name as string,
-  origins:project.origins as string[],
   createdAt:project.createdAt
  };
 }
@@ -108,6 +108,7 @@ export function serializeIssue(report:Record<string,any>,portal:string){
   externalUrl:report.externalUrl??null,
   metadata:report.metadata??null,
   pin:report.pin??null,
+  pdfPin:report.pdfPin??null,
   screenshotPin:report.screenshotPin??null,
   viewport:report.viewport??null,
   hasScreenshot:Boolean(report.hasScreenshot),
@@ -126,6 +127,7 @@ export function serializeComment(comment:Record<string,any>){
   unverifiedAuthor:!!comment.unverifiedAuthor,
   body:comment.body as string,
   mentions:comment.mentions||[],
+  parentId:comment.parentId,replyToId:comment.replyToId,editedAt:comment.editedAt,
   createdAt:comment.createdAt
  };
 }
@@ -181,11 +183,10 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
     },
     Project:{
      type:'object',
-     required:['id','name','origins','createdAt'],
+     required:['id','name','createdAt'],
      properties:{
       id:{type:'string'},
       name:{type:'string'},
-      origins:{type:'array',items:{type:'string'}},
       createdAt:{type:'string',format:'date-time'}
      }
     },
@@ -196,7 +197,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       projectId:{type:'string',description:'24-character project ID. Optional when the API key is scoped to a single project.'},
       title:{type:'string',minLength:1,maxLength:200,description:'Short issue summary.'},
       description:{type:'string',maxLength:10000,description:'Detailed feedback description.'},
-      page:{type:'string',maxLength:2048,description:'Page or file URL (alias: url). Defaults to the project’s first configured location.'},
+      page:{type:'string',maxLength:2048,description:'Page or file URL (alias: url). Defaults to the issue URL.'},
       url:{type:'string',maxLength:2048,description:'Alias for page.'},
       environment:{type:'string',maxLength:80,default:'api',description:'Environment label (e.g. production, staging, ios, api).'},
       status:{type:'string',enum:['open','in_progress','resolved'],default:'open'},
@@ -220,8 +221,11 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       externalUrl:{type:'string',format:'uri',maxLength:2048,description:'Optional HTTP(S) link back to the original ticket or message.'},
       metadata:{type:'object',additionalProperties:{oneOf:[{type:'string',maxLength:500},{type:'number'},{type:'boolean'}]},description:'Up to 20 flat key/value attributes.'},
       screenshot:{type:'string',description:'Optional PNG data URL (data:image/png;base64,..., max 2 MiB decoded).'},
-      screenshotPin:{type:'object',required:['x','y'],properties:{x:{type:'number',minimum:0,maximum:1},y:{type:'number',minimum:0,maximum:1}}},
-      pin:{type:'object',required:['selector','x','y'],properties:{selector:{type:'string',maxLength:1000},x:{type:'number',minimum:0,maximum:1},y:{type:'number',minimum:0,maximum:1},signature:{type:'string',maxLength:150}}},
+      pdfPin:{allOf:[{$ref:'#/components/schemas/CreateIssueRequest/properties/screenshotPin'},
+       {type:'object',required:['pageNumber','documentId'],properties:{pageNumber:{type:'integer',minimum:1,maximum:100000},documentId:{type:'string',pattern:'^[a-f0-9]{64}$'}}}],
+       description:'Requires a local file URL and screenshot.'},
+      screenshotPin:{type:'object',dependentRequired:{width:['height'],height:['width']},required:['x','y'],properties:{x:{type:'number',minimum:0,maximum:1},y:{type:'number',minimum:0,maximum:1},width:{type:'number',exclusiveMinimum:0,maximum:1},height:{type:'number',exclusiveMinimum:0,maximum:1}}},
+      pin:{type:'object',dependentRequired:{width:['height'],height:['width']},required:['selector','x','y'],properties:{selector:{type:'string',maxLength:1000},x:{type:'number',minimum:0,maximum:1},y:{type:'number',minimum:0,maximum:1},width:{type:'number',exclusiveMinimum:0,maximum:1},height:{type:'number',exclusiveMinimum:0,maximum:1},signature:{type:'string',maxLength:150},scrollContent:{const:true,description:'Area coordinates relative to scrollable content.'}}},
       viewport:{type:'object',required:['width','height'],properties:{width:{type:'integer',minimum:1,maximum:20000},height:{type:'integer',minimum:1,maximum:20000}}}
      }
     },
@@ -245,6 +249,10 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       externalId:{type:'string',nullable:true},
       externalUrl:{type:'string',nullable:true},
       metadata:{type:'object',nullable:true},
+      pin:{anyOf:[{$ref:'#/components/schemas/CreateIssueRequest/properties/pin'},{type:'null'}]},
+      pdfPin:{anyOf:[{$ref:'#/components/schemas/CreateIssueRequest/properties/pdfPin'},{type:'null'}]},
+      screenshotPin:{anyOf:[{$ref:'#/components/schemas/CreateIssueRequest/properties/screenshotPin'},{type:'null'}]},
+      viewport:{anyOf:[{$ref:'#/components/schemas/CreateIssueRequest/properties/viewport'},{type:'null'}]},
       hasScreenshot:{type:'boolean'},
       screenshotUrl:{type:'string',nullable:true},
       createdAt:{type:'string',format:'date-time'},
@@ -259,6 +267,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       issueId:{type:'string'},
       authorId:{type:'string'},
       body:{type:'string'},
+      parentId:{type:'string'},replyToId:{type:'string'},editedAt:{type:'string',format:'date-time'},
       mentions:{type:'array',items:{type:'object'}},
       createdAt:{type:'string',format:'date-time'}
      }
@@ -291,7 +300,10 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
      parameters:[
       {name:'projectId',in:'query',schema:{type:'string'}},
       {name:'assigneeId',in:'query',schema:{type:'string'},description:'Filter to issues assigned to a workspace member user ID.'},
-      {name:'status',in:'query',schema:{type:'string',enum:['open','in_progress','resolved']}},
+      {name:'assigneeIds',in:'query',style:'form',explode:false,schema:{type:'array',maxItems:20,items:{type:'string'}}},
+      {name:'page',in:'query',schema:{type:'string',format:'uri'}},
+      {name:'origin',in:'query',schema:{type:'string',format:'uri'}},
+      {name:'status',in:'query',schema:{type:'string',enum:['open','in_progress','resolved','unresolved','all']}},
       {name:'environment',in:'query',schema:{type:'string'}},
       {name:'source',in:'query',schema:{type:'string'}},
       {name:'externalId',in:'query',schema:{type:'string'}},

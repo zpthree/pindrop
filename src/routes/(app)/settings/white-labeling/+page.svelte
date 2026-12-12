@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { useConfirmation } from '#lib/app/ConfirmationDialog.svelte';
  import { createFormAction } from '#lib/app/action.ts';
  import FormMessages from '#lib/app/FormMessages.svelte';
  import { invalidate } from '$app/navigation';
@@ -12,6 +13,8 @@
   normalizeHexColor
  } from '#lib/branding.ts';
  import { api, updateImage } from '#lib/app/api.ts';
+
+ const ask = useConfirmation();
 
  export let data;
  $: user = data.user;
@@ -57,6 +60,10 @@
  }
 
  async function resetBranding() {
+  if (!await ask({
+   title: 'Reset branding?', message: 'The app name, accent color, logo and favicon will return to their defaults.',
+   label: 'Reset branding'
+  })) return;
   await action.run(async () => {
    const reset = await api('branding', 'DELETE', {});
    syncBrandingForm(reset);
@@ -82,6 +89,10 @@
  }
 
  async function removeAsset(kind: 'logo' | 'favicon') {
+  if (!await ask({
+   title: `Remove custom ${kind}?`, message: `You’ll need to upload the ${kind} again to restore it.`,
+   label: `Remove ${kind}`
+  })) return;
   await action.run(async () => {
    await updateImage('branding/' + kind, kind, null);
    await invalidate('app:branding');

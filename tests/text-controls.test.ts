@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {parse} from 'svelte/compiler';
-test('portal and popup interactive labels are text-only; portal supports email code entry',()=>{
- for(const file of ['src/routes/login/+page.svelte','extension/src/Popup.svelte']){
+test('portal interactive labels are text-only; portal supports email code entry',()=>{
+ for(const file of ['src/routes/login/+page.svelte','extension/src/Settings.svelte']){
   const ast=parse(readFileSync(file,'utf8'));
   function visit(node:any,interactive=false){
    if(!node||typeof node!=='object')return;

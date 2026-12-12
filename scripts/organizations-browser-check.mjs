@@ -24,10 +24,12 @@ const app = spawn(process.execPath, ['node_modules/vite/bin/vite.js','dev','--mo
 });
 let browser;
 try {
+ let ready=false;
  for(let i=0;i<150;i++){
-  try { if((await fetch(origin+'/api/me')).status===401)break; } catch {}
+  try { if((await fetch(origin+'/api/me')).status===401){ready=true;break;} } catch {}
   await new Promise(resolve=>setTimeout(resolve,100));
  }
+ assert.ok(ready,'app readiness timeout');
  browser=await chromium.launch({headless:true});
  const context=await browser.newContext();
  const page=await context.newPage();
@@ -310,7 +312,6 @@ try {
  await click('New project');
  await page.getByRole('dialog',{name:'New project'}).waitFor();
  await page.getByLabel('Project name').fill('Sunday website');
- await page.getByLabel(/Allowed websites or files/).fill('https://church.test');
  await click('Create project');
  await page.getByText('Sunday website',{exact:true}).waitFor();
  await openSettings('Organization settings');
