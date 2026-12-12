@@ -18,6 +18,7 @@
   avatarUrl?: string | null;
  };
  export let active = false;
+ export let siteOwner = false;
 
  const menuId = 'nav-profile-menu';
  let trigger: HTMLButtonElement;
@@ -156,7 +157,7 @@
  <hr />
 
  <div class="profile-group">
-  {#each settingsGroups(user.role) as group}
+  {#each settingsGroups(user.role, siteOwner) as group}
    {@const current = group.pages.some(page => pathname === page.href)}
    <a
     href={group.pages[0].href}

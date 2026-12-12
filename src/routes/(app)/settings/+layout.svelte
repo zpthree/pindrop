@@ -24,7 +24,7 @@
   </div>
 
   <nav class="settings-nav" aria-label="Settings navigation">
-   {#each settingsGroups(user.role) as group}
+   {#each settingsGroups(user.role, data.siteOwner) as group}
     <div class="nav-group">
      <span class="nav-group-label">{group.title}</span>
      {#each group.pages as link}
@@ -53,6 +53,9 @@
          <path d="m11 12 9-9m-3 3 2.5 2.5M14.5 8.5 17 11" />
         {:else if link.href === '/settings/mcp-access'}
          <path d="M9 3v5m6-5v5M5 8h14M6 8v4a6 6 0 0 0 12 0V8m-6 10v3" />
+        {:else if link.href === '/settings/access-requests'}
+         <circle cx="8" cy="8" r="4" />
+         <path d="M1 21a7 7 0 0 1 14 0m-1-10 3 3 6-7" />
         {:else if link.href === '/settings/reviews'}
          <rect x="3" y="5" width="18" height="14" rx="2" />
          <path d="m3 7 9 6 9-6" />

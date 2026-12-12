@@ -6,7 +6,7 @@
  <p>When you send feedback through pindrop, it goes to the organization that manages the project. This policy explains what the team receives and what stays in your browser.</p>
 
  <h2>What you share</h2>
- <p>If you request access on the homepage, pindrop sends your email address to the site administrator to review your request.</p>
+ <p>If you request access on the homepage, pindrop stores your email address and request date for the site owner to review and sends a notification to the configured inbox. Approval lets you create one organization after you verify your email.</p>
  <p>When you sign in, pindrop uses your email address to verify your identity and match you with your organization. Your profile can include your name, username and photo. If you leave feedback as a visitor, the team receives your email address and any name you enter.</p>
  <p>Feedback can include your comments, the page address or file path, a pin location, text from the selected element, browser window dimensions and a screenshot. Page addresses can include search terms or other values in the URL. Check what’s visible before sharing a screenshot.</p>
 

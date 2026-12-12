@@ -1,6 +1,6 @@
 type SettingsPage = { href: string; title: string; label?: string };
 
-const groups: { title: string; pages: SettingsPage[]; adminOnly?: boolean }[] = [
+const groups: { title: string; pages: SettingsPage[]; adminOnly?: boolean; ownerOnly?: boolean }[] = [
  {
   title: 'Profile settings',
   pages: [
@@ -24,11 +24,17 @@ const groups: { title: string; pages: SettingsPage[]; adminOnly?: boolean }[] = 
    { href: '/settings/reviews', title: 'Review guides' },
    { href: '/settings/white-labeling', title: 'White-labeling' }
   ]
+ },
+ {
+  title: 'Site settings',
+  adminOnly: true,
+  ownerOnly: true,
+  pages: [{ href: '/settings/access-requests', title: 'Access requests' }]
  }
 ];
 
-export function settingsGroups(role?: string) {
- return groups.filter(group => !group.adminOnly || role === 'admin');
+export function settingsGroups(role?: string, siteOwner = false) {
+ return groups.filter(group => (!group.adminOnly || role === 'admin') && (!group.ownerOnly || siteOwner));
 }
 
 export function adminSetting(path: string) {
