@@ -25,11 +25,11 @@ test('profiles include reported, assigned, commented and tagged feedback plus pr
   await addTeammate(store,'sam@example.test');
   const person=(await store.consumeLogin(await store.issueLogin('sam@example.test'),'admin@example.test'))!.user;
   const id=String(person._id);
-  const p=await store.createProject(admin,{name:'Active',origins:['https://example.test']});
-  const invited=await store.createProject(admin,{name:'Invited',origins:['https://example.test']});
-  const memberOnly=await store.createProject(admin,{name:'Member only',origins:['https://example.test']});
+  const p=await store.createProject(admin,{name:'Active'});
+  const invited=await store.createProject(admin,{name:'Invited'});
+  const memberOnly=await store.createProject(admin,{name:'Member only'});
   await store.updateProject(admin,String(memberOnly._id),{memberEmails:[person.email]});
-  const unrelated=await store.createProject(admin,{name:'Unrelated',origins:['https://example.test']});
+  const unrelated=await store.createProject(admin,{name:'Unrelated'});
   await store.createInvitation(admin,{projectId:String(invited._id),rules:[person.email]});
   const make=(title:string,user=admin)=>store.createReport(user,{projectId:String(p._id),page:'https://example.test',environment:'production',title});
   const reported=await make('Reported',person),assigned=await make('Assigned'),commented=await make('Commented'),tagged=await make('Tagged');await make('Not involved');
@@ -69,7 +69,7 @@ test('usernames are unique, normalized, editable and keep stored mention identit
   await assert.rejects(()=>store.updateProfile(admin,{firstName:'A',lastName:'B',username:'SAM_LEE'}),/already taken/);
   for(const username of ['ab','bad name','sam@example.test','1sam','<script>'])await assert.rejects(()=>store.updateProfile(member,{firstName:'Sam',lastName:'Lee',username}));
   await assert.rejects(()=>store.updateProfile(member,{firstName:'',lastName:'Lee',username:'sam_lee'}));
-  const project=await store.createProject(admin,{name:'Names',origins:['https://example.test']});
+  const project=await store.createProject(admin,{name:'Names'});
   const report=await store.createReport(admin,{projectId:String(project._id),page:'https://example.test',title:'Names',environment:'production'});
   const comment=await store.addComment(admin,String(report._id),'Ask @SAM_LEE, not @sam_lee_extra or @unknown.');
   assert.equal(comment.mentions.length,1);assert.equal(comment.mentions[0]._id,String(member._id));

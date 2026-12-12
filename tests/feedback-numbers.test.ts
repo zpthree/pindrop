@@ -9,7 +9,7 @@ test('feedback numbers survive inserts, sorting, deletions and restarts; concurr
  try{
   const db=client.db('numbers'),store=new Store(db);await store.init();
   const user:User={_id:new ObjectId(),email:'admin@example.test',role:'admin'};
-  const project=await store.createProject(user,{name:'Review',origins:['https://example.test']});
+  const project=await store.createProject(user,{name:'Review'});
   const input={projectId:String(project._id),page:'https://example.test/a',environment:'production',title:'Feedback'};
   const first=await store.createReport(user,input),second=await store.createReport(user,input);
   assert.equal(first.feedbackNumber,1);assert.equal(second.feedbackNumber,2);

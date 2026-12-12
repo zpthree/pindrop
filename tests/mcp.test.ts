@@ -46,8 +46,8 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const { user, token } = (await store.consumeLogin(await store.issueLogin(email), email))!;
  await addTeammate(store, 'member@example.test');
  const member = (await store.consumeLogin(await store.issueLogin('member@example.test'), email))!;
- const projectId = String((await store.createProject(user, { name: 'Alpha', origins: ['https://alpha.test'] }))._id);
- const other = String((await store.createProject(user, { name: 'Beta', origins: ['https://beta.test'] }))._id);
+ const projectId = String((await store.createProject(user, { name: 'Alpha' }))._id);
+ const other = String((await store.createProject(user, { name: 'Beta' }))._id);
  const reader = await store.createApiKey(user, { name: 'Read', scopes: ['issues:read'], projectId });
  const writer = await store.createApiKey(user, { name: 'Post', scopes: ['issues:write'], projectId });
  const full = await store.createApiKey(user, { name: 'Workspace' });
@@ -124,6 +124,10 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   assert.equal(response.isError, true);
  };
  assert.deepEqual((await call(read, 'list_projects')).projects, [{ id: projectId, name: 'Alpha' }]);
+ const extraProjects=await store.db.collection('projects').insertMany(Array.from({length:201},(_,i)=>({...store.scope,name:'Additional '+i,createdAt:new Date()})));
+ const available=(await call(all,'list_projects')).projects;
+ assert.ok(available.length>200&&available.some((p:any)=>p.id===projectId));
+ await store.db.collection('projects').deleteMany({_id:{$in:Object.values(extraProjects.insertedIds)}});
  const summary = { title: 'Checkout fails', summary: 'Only mobile Safari. Can someone reproduce?', idempotencyKey: 'chat-1' };
  await denied(read, 'create_issue', summary);
  await denied(write, 'create_issue', { ...summary, projectId: other });

@@ -13,29 +13,17 @@ Each account can belong to one organization. Use separate organizations for team
 
 To rename your organization, open **Organization settings → General**. **White-labeling** changes the workspace name, color, logo, and favicon. The public homepage and sign-in page keep the pindrop brand.
 
-## Choose project locations
-
-In **Projects → New project**, enter up to 20 locations, one per line. Use **Edit locations** to change them later.
-
-| Location | What it covers |
-| --- | --- |
-| `https://example.com` | All pages on this exact origin, including `https://example.com/checkout` |
-| `https://staging.example.com` | A separate host that you must add explicitly |
-| `http://localhost:3000` | A development site on port 3000 |
-| `file:///Users/me/Designs/` | Local files under this folder. Keep the trailing slash to include its contents. |
-| `file:///Users/me/brief.pdf` | A single local file |
-
-For a website, enter only the scheme, host, and optional port. Save the full page URL on the report. pindrop ignores the fragment after `#` when matching pages, but keeps query strings and their order. Check URLs and screenshots for private information before submitting.
+Save the full page URL on the report. pindrop ignores the fragment after `#` when matching pages, but keeps query strings and their order. Check URLs and screenshots for private information before submitting.
 
 ## Install the website widget
 
 1. In **Projects**, open the setting in the **Visitor feedback** column. Turn on **Allow feedback from anyone**.
-2. Select **Copy embed code** and add the script to the HTML of an approved website.
+2. Select **Copy embed code** and add the script to the HTML of your website.
 3. Visit that site, open the feedback button, and send a test note. Check **All feedback** for the report.
 
 Visitors supply an email address and a summary. They can add their name, details, a pin, and an optional screenshot. The form remembers their email and name in browser storage when available. Visitor addresses are unverified. Visitors cannot browse the inbox or be assigned reports.
 
-If the button is missing, check the exact website origin, including the port. Visitors must be able to reach the widget script and feedback form through your proxy. The site's content security policy must allow scripts and frames from your pindrop origin. Disabling visitor feedback stops new website submissions, including those from existing review links.
+Visitors must be able to reach the widget script and feedback form through your proxy. The site's content security policy must allow scripts and frames from your pindrop origin. Disabling visitor feedback stops public widget submissions. Review guides remain active until revoked or expired.
 
 ## Request a review
 

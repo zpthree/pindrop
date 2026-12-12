@@ -34,7 +34,7 @@ test('notifications track mentions and assignments, skip self-actions and duplic
    username: 'alex_kim'
   });
 
-  const project = await store.createProject(admin, { name: 'Portal', origins: ['https://example.test'] });
+  const project = await store.createProject(admin, { name: 'Portal' });
   const report = await store.createReport(admin, {
    projectId: String(project._id),
    title: 'Header overlaps menu',
@@ -248,7 +248,7 @@ test('notifications page, header bell, and portal notification API work end to e
   lastName: 'Miles',
   username: 'jordan_m'
  });
- const project = await store.createProject(adminAuth.user, { name: 'Marketing site', origins: ['https://site.test'] });
+ const project = await store.createProject(adminAuth.user, { name: 'Marketing site' });
  const report = await store.createReport(adminAuth.user, {
   projectId: String(project._id),
   title: 'Pricing table misaligned',

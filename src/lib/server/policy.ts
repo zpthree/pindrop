@@ -1,4 +1,3 @@
-import {fileLocationAllowsPage} from '../file-locations.js';
 export function allowedEmail(email: string, domains: string) {
  let value:string;try{value=normalizeEmail(email);}catch{return false;}
  return domains.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean).includes(value.split('@')[1]);
@@ -12,21 +11,6 @@ export function canonicalPage(value:unknown):string {
  const raw=textInput(value,'page URL',2048); let url:URL; try{url=new URL(raw);}catch{throw new Problem(400,'Invalid page URL');}
  if(!['http:','https:','file:'].includes(url.protocol)||url.username||url.password||url.hostname.includes('*'))throw new Problem(400,'Only HTTP(S) or file URLs allowed');
  url.hash=''; return url.href;
-}
-export function projectPageAllowed(page:string,origins:string[]):boolean {
- const url=new URL(page);
- if(url.protocol!=='file:')return origins.includes(url.origin);
- const files=origins.filter(origin=>origin.startsWith('file:'));
- return files.some(location=>fileLocationAllowsPage(page,location));
-}
-export function projectLocation(value:unknown):string {
- const page=canonicalPage(value);
- if(page.startsWith('file:')){
-  const url=new URL(page);
-  if(url.search||new URL(String(value)).hash)throw new Problem(400,'File locations must not contain query or fragment');
-  return page;
- }
- return strictOrigin(value);
 }
 export function strictOrigin(value:unknown):string {
  const raw=textInput(value,'origin',2048); const url=new URL(canonicalPage(raw));

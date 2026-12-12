@@ -55,8 +55,8 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
  const admin=(await store.consumeLogin(await store.issueLogin('admin@example.test'),'admin@example.test'))!;
  await addTeammate(store,'member@example.test');
  const member=(await store.consumeLogin(await store.issueLogin('member@example.test'),'admin@example.test'))!;
- const projectA=await store.createProject(admin.user,{name:'Portal Alpha',origins:['https://alpha.example.test']});
- const projectB=await store.createProject(admin.user,{name:'Portal Beta',origins:['https://beta.example.test']});
+ const projectA=await store.createProject(admin.user,{name:'Portal Alpha'});
+ const projectB=await store.createProject(admin.user,{name:'Portal Beta'});
  const projectAId=String(projectA._id),projectBId=String(projectB._id);
 
  const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5186','--strictPort'],{
@@ -185,7 +185,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   const createdBody=await createRes.json();
   assert.equal(createdBody.created,true);
   assert.equal(createdBody.issue.projectId,projectAId);
-  assert.equal(createdBody.issue.page,'https://alpha.example.test/');
+  assert.equal(createdBody.issue.page,createdBody.issue.url);
   assert.equal(createdBody.issue.environment,'api');
   assert.equal(createdBody.issue.source,'zendesk');
   assert.equal(createdBody.issue.externalId,'ZD-1001');
@@ -226,6 +226,9 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.equal(projectBIssue.issue.page,'https://beta.example.test/pricing');
 
   // Read-only key scoped to project A sees only project A and its issues, plus screenshot bytes.
+  await store.db.collection('projects').insertMany(Array.from({length:201},(_,i)=>({...store.scope,name:'Additional '+i,createdAt:new Date()})));
+  const allProjects=await (await fetch(origin+'/api/v1/projects',{headers:{Authorization:'Bearer '+fullKey.token}})).json();
+  assert.ok(allProjects.projects.length>200&&allProjects.projects.some((p:any)=>p.id===projectAId));
   const alphaProjects=await (await fetch(origin+'/api/v1/projects',{headers:{Authorization:'Bearer '+readOnly.token}})).json();
   assert.deepEqual(alphaProjects.projects.map((p:any)=>p.id),[projectAId]);
   const alphaIssues=await (await fetch(origin+'/api/v1/issues',{headers:{Authorization:'Bearer '+readOnly.token}})).json();

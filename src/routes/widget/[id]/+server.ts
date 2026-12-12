@@ -15,7 +15,6 @@ export const GET:RequestHandler=async({params})=>{
   return new Response(visitorWidget({
    projectId:params.id,
    portal:new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin,
-   origins:(project.origins as string[]).filter(origin=>!origin.startsWith('file:')),
    accentColor:branding.accentColor,
    accentContrast:palette.light['--fn-accent-contrast'],
    borderColor

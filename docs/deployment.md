@@ -89,7 +89,13 @@ The [quick start](../README.md#run-locally) creates a minimal local configuratio
 
 ## Upgrade an existing installation
 
-Back up the database first. If the old version allowed several memberships per account, run this query in `mongosh` against the app database before upgrading.
+Existing visitor-mode review guides continue to follow the project’s visitor feedback switch. New website review guides are independent of that switch. Revoke their links under Settings → Review guides to end access.
+
+Back up the database first. This upgrade removes project location restrictions. Projects can receive feedback from any supported website or file location. Successful initialization deletes the legacy `origins` settings, and project API responses no longer include that field. Review your projects and update integrations that depend on the old restrictions before upgrading. A rollback requires restoring the backup.
+
+For private development installations, upgrade the Chrome extension and server together. Version 0.2.1 depends on the removed `origins` field and will fail on websites and local files. Set `APP_ORIGIN` to the portal origin, run `npm run build:extension`, and replace each unpacked installation with version 0.3.0 or later. Click Reload at `chrome://extensions`, refresh open website tabs, and reopen file viewers.
+
+If the old version allowed several memberships per account, run this query in `mongosh` against the app database before upgrading.
 
 ```js
 db.organizations.aggregate([

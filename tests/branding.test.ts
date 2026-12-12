@@ -95,7 +95,7 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
  const admin = (await store.consumeLogin(await store.issueLogin('admin@example.test'), 'admin@example.test'))!;
  await addTeammate(store,'member@example.test');
  const member = (await store.consumeLogin(await store.issueLogin('member@example.test'), 'admin@example.test'))!;
- const project = await store.createProject(admin.user, { name: 'Acme Web', origins: ['https://acme.example.test'] });
+ const project = await store.createProject(admin.user, { name: 'Acme Web' });
  await store.setVisitorFeedback(admin.user, String(project._id), true);
  const invite = await store.createReviewRequest(admin.user, { projectId: String(project._id), pages: ['https://acme.example.test/'], recipients: ['reviewer@example.test'] });
 

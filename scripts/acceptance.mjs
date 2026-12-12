@@ -35,7 +35,7 @@ try{
  const consumed=await request('auth/consume','POST',{token});assert.equal(consumed.status,200);cookie=consumed.headers.get('set-cookie').split(';')[0];assert.match(consumed.headers.get('set-cookie'),/HttpOnly/i);
  assert.equal((await request('auth/consume','POST',{token})).status,401);
  const me=await json('me');assert.equal(me.user.role,'admin');
- const project=await json('projects','POST',{name:'HTTP acceptance',origins:['https://example.test']});
+ const project=await json('projects','POST',{name:'HTTP acceptance'});
  const screenshot='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
  const report=await json('reports','POST',{projectId:project._id,title:'HTTP durable feedback',description:'Acceptance',page:'https://example.test/settings?mode=edit#save',environment:'test',pin:{selector:'#save',x:.2,y:.5},viewport:{width:800,height:600},screenshot});
  await json('reports/'+report._id+'/comments','POST',{body:'Reproduced over HTTP'});

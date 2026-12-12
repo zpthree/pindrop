@@ -6,7 +6,7 @@ import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
 import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAccess} from './extension-access.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
-import { normalizeEmail, Problem, textInput, projectLocation, projectPageAllowed, canonicalPage, pinInput, pdfPinInput, screenshotPinInput, requireAdmin, reportFilter, statuses, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
+import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, screenshotPinInput, requireAdmin, reportFilter, statuses, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
 import { type Db, ObjectId, Binary } from 'mongodb';
 // A competing insert may win the first upsert on a unique key. Only retry
@@ -113,6 +113,8 @@ export class Store {
    await this.db.collection('reports').updateOne({_id:report._id,assigneeIds:{$exists:false}},{$set:{assigneeIds,assigneeId:assigneeIds[0]??null}});
   }
   await this.db.collection('reports').createIndex({projectId:1,page:1,feedbackNumber:1},{unique:true,partialFilterExpression:{feedbackNumber:{$exists:true}}});
+  // A rejected upgrade must leave the previous version's location settings intact.
+  await this.db.collection('projects').updateMany({origins:{$exists:true}},{$unset:{origins:''}});
  }
  private async mergeVisitorUsers(){
   const users=this.db.collection<User>('users'),reports=this.db.collection('reports');
@@ -292,8 +294,7 @@ export class Store {
  async logout(token:string) {await this.db.collection('sessions').deleteOne({hash:hash(token)});}
  async createProject(user:User,input:any) {
   requireAdmin(user); const name=textInput(input.name,'project name',100);
-  if(!Array.isArray(input.origins)||input.origins.length<1||input.origins.length>20)throw new Problem(400,'Provide 1–20 website or file locations');
-  const project={...this.scope,_id:new ObjectId(),name,origins:[...new Set(input.origins.map(projectLocation))],createdBy:String(user._id),createdAt:new Date()};await this.db.collection('projects').insertOne(project);return project;
+  const project={...this.scope,_id:new ObjectId(),name,createdBy:String(user._id),createdAt:new Date()};await this.db.collection('projects').insertOne(project);return project;
  }
  async project(id:string) {const project=await this.db.collection('projects').findOne({...this.scope,_id:oid(id)});if(!project)throw new Problem(404,'Project not found');return project;}
  async createInvitation(user:User,input:any) {
@@ -381,10 +382,6 @@ export class Store {
  async updateProject(user:User,id:string,input:any){
   requireAdmin(user);await this.project(id);
   const changes:Record<string,unknown>={};
-  if(input.origins!==undefined){
-   if(!Array.isArray(input.origins)||input.origins.length<1||input.origins.length>20)throw new Problem(400,'Provide 1–20 website or file locations');
-   changes.origins=[...new Set(input.origins.map(projectLocation))];
-  }
   if(input.memberEmails!==undefined){
    if(!Array.isArray(input.memberEmails)||input.memberEmails.length>100)throw new Problem(400,'Provide up to 100 member email addresses');
    changes.memberEmails=[...new Set(input.memberEmails.map(normalizeEmail))];
@@ -424,7 +421,6 @@ export class Store {
  }
  async submitVisitorFeedback(id:string,input:any){
   const project=await this.visitorProject(id),page=canonicalPage(input.page);
-  if(!projectPageAllowed(page,project.origins))throw new Problem(403,'Page origin is not allowed for this project');
   const email=normalizeEmail(input.email);
   const title=textInput(input.title,'title',200),description=textInput(input.description??'','description',10000,0);
   const store=this.forOrganization(project.organizationId);
@@ -686,7 +682,7 @@ export class Store {
  }
  async externalProjects(apiKey:ApiKey){
   const filter=apiKey.projectId?{...this.scope,_id:oid(apiKey.projectId)}:this.scope;
-  return this.db.collection('projects').find(filter).sort({createdAt:-1}).limit(200).toArray();
+  return this.db.collection('projects').find(filter).sort({createdAt:-1,_id:-1}).toArray();
  }
  async externalIssue(apiKey:ApiKey,id:string){
   const report=await this.report(id);
@@ -703,7 +699,7 @@ export class Store {
    if(!requestedProject)throw new Problem(400,'projectId is required for workspace-wide API keys','PROJECT_REQUIRED');
    projectId=requestedProject;
   }
-  const project=await this.project(projectId);
+  await this.project(projectId);
   const rawExternalId=input.externalId!==undefined&&input.externalId!==null&&input.externalId!==''?input.externalId:idempotencyKey;
   const externalId=rawExternalId!==undefined&&rawExternalId!==null&&rawExternalId!==''?textInput(rawExternalId,'externalId',200):undefined;
   if(externalId){
@@ -711,9 +707,8 @@ export class Store {
    if(existing)return {report:presentReport(existing),created:false};
   }
   const rawPage=input.page!==undefined&&input.page!==null&&input.page!==''?input.page:(input.url!==undefined&&input.url!==null&&input.url!==''?input.url:undefined);
-  const defaultOrigin=(project.origins as string[]).find(o=>!o.startsWith('file:'))||(project.origins as string[])[0];
-  const page=canonicalPage(rawPage??defaultOrigin);
-  if(page.startsWith('file:')&&!projectPageAllowed(page,project.origins))throw new Problem(403,'File location is not allowed for this project');
+  const reportId=new ObjectId();
+  const page=canonicalPage(rawPage??new URL('/inbox/'+reportId,process.env.APP_ORIGIN||'http://localhost:5173').href);
   const environment=input.environment!==undefined&&input.environment!==null&&input.environment!==''?textInput(input.environment,'environment',80):'api';
   const source=input.source!==undefined&&input.source!==null&&input.source!==''?textInput(input.source,'source',60):undefined;
   const externalUrl=optionalExternalUrl(input.externalUrl);
@@ -734,7 +729,7 @@ export class Store {
    const email=normalizeEmail(input.reporterEmail);
    reporterResolver=()=>this.visitorUser(email,input.reporterName);
   }
-  const report:any={...this.scope,_id:new ObjectId(),projectId,page,environment,title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status,assigneeId,assigneeIds,createdAt:new Date(),updatedAt:new Date(),hasScreenshot:false,apiSubmitted:true,apiKeyId:String(apiKey._id)};
+  const report:any={...this.scope,_id:reportId,projectId,page,environment,title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status,assigneeId,assigneeIds,createdAt:new Date(),updatedAt:new Date(),hasScreenshot:false,apiSubmitted:true,apiKeyId:String(apiKey._id)};
   if(source)report.source=source;
   if(externalId)report.externalId=externalId;
   if(externalUrl)report.externalUrl=externalUrl;

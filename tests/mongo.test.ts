@@ -24,6 +24,22 @@ test('real Mongo: atomic magic links, expiry, hashed sessions and explicit admin
  assert.equal(auth.user.role,'admin');
  assert.equal((await store.session(auth.token))?.email,'admin@example.test');
  assert.equal(await db.collection('sessions').countDocuments({hash:auth.token}),0);
+ const indexKeys=(await db.collection('notifications').indexes()).map(index=>Object.keys(index.key).join(','));
+ assert.ok(indexKeys.includes('organizationId,reportId,commentId'));
+ await Promise.all(Array.from({length:10},()=>store.rate('race-bucket',10,86400_000)));
+ await assert.rejects(store.rate('race-bucket',10,86400_000),{status:429});
+ const project=await store.createProject(auth.user,{name:'Concurrent feedback'});
+ const id=String(project._id);
+ await store.setVisitorFeedback(auth.user,id,true);
+ const email='new-contact@example.test';
+ const reports=await Promise.all(Array.from({length:10},(_,i)=>store.submitVisitorFeedback(id,{
+  title:'Concurrent submission '+i,page:'https://example.test/',email
+ })));
+ assert.equal(new Set(reports.map(report=>String(report.reporterId))).size,1);
+ assert.equal(await db.collection('contacts').countDocuments({...store.scope,email}),1);
+ for(const offset of [Number.MAX_SAFE_INTEGER,1_000_000]){
+  await assert.rejects(store.reportActivity(String(reports[0]._id),offset),{status:400});
+ }
  const another = new Store(db); assert.equal((await another.session(auth.token))?.role,'admin');
  const expired = await store.issueLogin('other@example.test');
  await db.collection('links').updateMany({},{$set:{expiresAt:new Date(0)}});
