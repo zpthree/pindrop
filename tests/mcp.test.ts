@@ -35,8 +35,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   await Promise.all(clients.map(c => c.close()));
   if (app.exitCode === null && app.signalCode === null) {
    const done = once(app, 'exit');
-   // The Node adapter handles SIGTERM but the production Mongo pool stays open.
-   app.kill(built ? 'SIGKILL' : 'SIGTERM');
+   app.kill('SIGTERM');
    await done;
   }
   await db.close();
@@ -85,9 +84,22 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.equal((await post({ Authorization: 'Bearer invalid' })).status, 401);
  assert.equal((await post(session)).status, 401);
  assert.equal((await post({ ...auth, Origin: 'https://other.test' })).status, 403);
+ const mixed = await post({ ...auth, 'Content-Type': 'Application/JSON; charset=utf-8' }, JSON.stringify({jsonrpc:'2.0',id:1,method:'ping'}));
+ assert.equal(mixed.status, 200);
  assert.equal((await post(auth, '[]')).status, 400);
  assert.equal((await post(auth, 'x'.repeat(65537))).status, 413);
- for (const type of ['application/x-www-form-urlencoded', 'text/plain', 'multipart/form-data', 'application/x-sveltekit-formdata']) {
+ if (built) assert.equal((await fetch(origin + '/auth/extension-callback?state=' + 'a'.repeat(64))).status, 404);
+ assert.equal((await fetch(origin + '/files/' + projectId, { method: 'POST', headers: session })).status, 403);
+ const missingType = await fetch(origin + '/oauth/register', { method:'POST' });
+ assert.equal(missingType.status,415);
+ assert.equal((await missingType.json()).error,'UNSUPPORTED_MEDIA_TYPE');
+ assert.equal((await fetch(origin + '/oauth/register', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+ })).status, 400);
+ assert.equal((await fetch(origin + '/oauth/token', {
+  method: 'POST', headers: { 'Content-Type': 'Application/X-WWW-Form-Urlencoded ; charset=UTF-8' }, body: 'grant_type=unknown'
+ })).status, 400);
+ for (const type of ['text/ping', 'application/x-www-form-urlencoded', 'text/plain', 'multipart/form-data', 'application/x-sveltekit-formdata']) {
   for (const headers of [{ ...session }, { ...session, Origin: 'https://other.test' }]) {
    const form = await fetch(origin + '/files/' + projectId, { method: 'POST', headers: { ...headers, 'Content-Type': type }, body: 'title=test' });
    assert.equal(form.status, 403);

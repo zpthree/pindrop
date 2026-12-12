@@ -113,6 +113,7 @@ const handler:RequestHandler=async(event)=>{
   throw new Problem(404,'Endpoint not found','NOT_FOUND');
  }catch(error){
   const known=error instanceof Problem;
+  if(!known)console.error('Public API failure',request.method,error instanceof Error?error.name:'unknown');
   const status=known?error.status:503;
   return json({
    error:known?error.message:'Service unavailable; check private server configuration',
@@ -125,3 +126,6 @@ export const GET=handler;
 export const POST=handler;
 export const PATCH=handler;
 export const OPTIONS=handler;
+export const fallback:RequestHandler=()=>json({error:'Method not allowed',code:'METHOD_NOT_ALLOWED'},{
+ status:405,headers:{...publicApiHeaders,Allow:'GET, HEAD, POST, PATCH, OPTIONS'}
+});
