@@ -32,12 +32,9 @@ Production sends sign-in emails, access requests, team invitations and review gu
 
 ### Cloudflare Tunnel
 
-Set `COMPOSE_PROFILES=cloudflare` in the production `.env` and set `APP_ORIGIN` to your public HTTPS origin. Choose one way to authenticate the connector.
+Set `CLOUDFLARE_TUNNEL_TOKEN` in the production `.env` to your [Cloudflare tunnel token](https://developers.cloudflare.com/tunnel/reference/tunnel-tokens/). In the Cloudflare dashboard, route the hostname from `APP_ORIGIN` to `http://portal:3000`. This internal address stays the same even if you change `APP_PORT`.
 
-- **[Locally managed tunnel](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/create-local-tunnel/)** — Set `CLOUDFLARE_TUNNEL_ID` to the tunnel UUID. Set `CLOUDFLARE_TUNNEL_CREDENTIALS` to the contents of its matching `<UUID>.json` file on one line, enclosed in single quotes. Leave `CLOUDFLARE_TUNNEL_TOKEN` blank. Route the public hostname to the tunnel with `cloudflared tunnel route dns <UUID> <hostname>` on the machine you used to create it.
-- **[Dashboard-managed tunnel](https://developers.cloudflare.com/tunnel/reference/run-parameters/#token)** — Set `CLOUDFLARE_TUNNEL_TOKEN` to the tunnel token and leave the ID and JSON fields blank. In Cloudflare, route the public hostname to `http://portal:3000`.
-
-Run `docker compose up -d --build` and check `docker compose logs --tail=50 cloudflared` for registered connections. Verify `/login` on your public hostname. The connector reaches the portal on the Docker network, so changing `APP_PORT` does not change the tunnel destination. Only the connector receives the tunnel credentials.
+Run `docker compose up -d --build` and check `docker compose logs --tail=50 cloudflared` for registered connections. Leaving the token blank disables the connector.
 
 ### Approve a new organization
 
