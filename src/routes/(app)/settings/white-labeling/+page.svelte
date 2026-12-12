@@ -148,7 +148,7 @@
        bind:value={accentColor}
        maxlength="7"
        pattern={'#[0-9a-fA-F]{6}'}
-       placeholder="#fa383f"
+       placeholder={DEFAULT_BRANDING.accentColor}
        required
       />
      </div>

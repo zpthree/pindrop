@@ -26,9 +26,10 @@ Use a host with Docker Compose and an HTTPS reverse proxy. The supplied [Compose
 | `MONGO_ROOT_PASSWORD`, `MONGO_APP_PASSWORD` | Generate separate values with `openssl rand -hex 32`. Use hex for the app password because it goes into the connection URI. Only MongoDB receives the admin password. |
 | `MONGODB_DATABASE` | Defaults to `internal_feedback`. Choose it before initialization. The portal user has read/write access only to this database. |
 | `MONGODB_URI` | Leave blank for the bundled database. An explicit URI overrides the portal connection. Compose still starts the bundled database and requires its credentials. |
-| `MAIL_FROM` | Required in production. Optional with staging Mailpit. Sender accepted by the mail provider, such as `pindrop <feedback@example.com>`. |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` | Use the provider's host and port. Port 587 with `false` requires STARTTLS. For implicit TLS, typically use port 465 with `true`. |
-| `SMTP_USER`, `SMTP_PASSWORD` | Supply both if the mail provider requires authentication. |
+| `POSTMARK_SERVER_TOKEN` | Copy the [server token](https://postmarkapp.com/developer/api/overview) from the API Tokens tab of your Postmark server. Keep it private. |
+| `MAIL_FROM` | Use a [confirmed Postmark sender](https://postmarkapp.com/developer/user-guide/send-email-with-api/send-a-single-email), such as `pindrop <feedback@example.com>`. Optional with staging Mailpit. |
+
+Production sends sign-in emails, access requests, team invitations and review guides through the [Postmark API](https://postmarkapp.com/developer/api/email-api). Allow outbound HTTPS to `api.postmarkapp.com`. Each recipient receives a separate message on the default transactional stream. The app disables click and open tracking to keep sign-in and review links intact.
 
 A homepage request emails the visitor's unverified address to the configured inbox. It grants no access. If the destination is missing or invalid, delivery fails. Test the form with a non-sensitive address after deployment.
 
@@ -76,7 +77,7 @@ MAILPIT_API_URL=http://mailpit:8025
 DEV_FILE_MAIL=false
 ```
 
-Provide a reachable Mailpit service separately. The example assumes a host named `mailpit`. Staging uses the Mailpit HTTP API for all messages, even when `NODE_ENV=production`. If Mailpit is missing or unreachable, delivery fails without trying SMTP. Production rejects a configured Mailpit endpoint. Keep the Mailpit inbox private because it contains active sign-in links.
+Provide a reachable Mailpit service separately. The example assumes a host named `mailpit`. Staging uses the Mailpit HTTP API for all messages, even when `NODE_ENV=production`. If Mailpit is missing or unreachable, delivery fails without trying Postmark. Production rejects a configured Mailpit endpoint. Keep the Mailpit inbox private because it contains active sign-in links.
 
 ## Local development
 
@@ -88,6 +89,8 @@ The [quick start](../README.md#run-locally) creates a minimal local configuratio
 - If mail is missing, check that `APP_ENV=development`, `PRIVATE_DEV_SETUP=true`, and `DEV_FILE_MAIL=true`. The preview sets `NODE_ENV=development`. Open the newest file in `.private-mail/` privately.
 
 ## Upgrade an existing installation
+
+Before upgrading a production installation, replace the `SMTP_*` settings with `POSTMARK_SERVER_TOKEN` and verify that `MAIL_FROM` is authorized in Postmark. Both settings are required for sign-in emails. Restart the app and confirm you can receive a sign-in code.
 
 Existing visitor-mode review guides continue to follow the project’s visitor feedback switch. New website review guides are independent of that switch. Revoke their links under Settings → Review guides to end access.
 

@@ -49,7 +49,7 @@ The worker regressions run the real TypeScript worker source with mocked Chrome 
 
 ## Authorized domain and staging Mailpit capture
 
-`APP_ENV=staging` selects the Mailpit HTTP Send API at `http://mailpit:8025`, tagged `field-notes-staging`. Staging always captures (including `NODE_ENV=production` builds), rejects missing Mailpit, and never falls back to file mail/real SMTP. Production remains TLS SMTP and rejects accidental Mailpit configuration.
+`APP_ENV=staging` selects the Mailpit HTTP Send API at `http://mailpit:8025`, tagged `field-notes-staging`. Staging always captures (including `NODE_ENV=production` builds), rejects missing Mailpit, and never falls back to file mail or real delivery. Production rejects accidental Mailpit configuration. See the [deployment guide](deployment.md) for current production email settings.
 
 RED: five new staging transport/security tests failed against old source. GREEN: final suite 16 passed, 0 failed/skipped; check 0 errors/warnings; portal/extension build PASS; isolated real-Mongo HTTP acceptance PASS. Existing acceptance/browser fixtures explicitly select isolated development file mail so they cannot inherit live staging capture.
 
