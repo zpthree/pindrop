@@ -1,6 +1,5 @@
 import {DEFAULT_BRANDING} from '../branding.js';
 import {normalizeEmail} from './policy.js';
-import nodemailer from 'nodemailer';
 import {reviewEmailText,type ReviewEmail} from '../review-email.js';
 import {accessRequestHtml,emailImages,loginHtml,organizationInviteHtml,reviewEmailHtml} from '../email-html.js';
 import {existsSync} from 'node:fs';
@@ -75,8 +74,24 @@ async function deliver(email:string,message:Message) {
   }
   await writeFile(resolve(dir,`${Date.now()}-${randomUUID()}.json`),JSON.stringify({to:email,subject,text,html:preview,...metadata}),{mode:0o600});return {transport:'file' as const};
  }
- if(!process.env.SMTP_HOST||!process.env.MAIL_FROM)throw new Error('Mail is not configured');
- const transport=nodemailer.createTransport({connectionTimeout:10000,greetingTimeout:10000,socketTimeout:30000,host:process.env.SMTP_HOST,port:Number(process.env.SMTP_PORT||587),secure:process.env.SMTP_SECURE==='true',requireTLS:process.env.SMTP_SECURE!=='true',auth:process.env.SMTP_USER?{user:process.env.SMTP_USER,pass:process.env.SMTP_PASSWORD}:undefined});
- const result=await transport.sendMail({from:process.env.MAIL_FROM,to:email,subject,text,html,attachments:await inlineImages(appName)});
- return {transport:'smtp' as const,id:result?.messageId};
+ if(mode==='test')throw new Error('Real email is disabled in test mode');
+ const token=process.env.POSTMARK_SERVER_TOKEN?.trim();
+ const from=process.env.MAIL_FROM?.trim();
+ if(!token||!from)throw new Error('Email delivery requires POSTMARK_SERVER_TOKEN and MAIL_FROM');
+ const attachments=(await inlineImages(appName)).map(image=>({
+  Name:image.filename,ContentID:'cid:'+image.cid,ContentType:image.contentType,Content:image.content.toString('base64')
+ }));
+ const response=await fetch('https://api.postmarkapp.com/email',{
+  method:'POST',redirect:'error',signal:AbortSignal.timeout(15_000),
+  headers:{Accept:'application/json','Content-Type':'application/json','X-Postmark-Server-Token':token},
+  body:JSON.stringify({
+   From:from,To:email,Subject:subject,TextBody:text,HtmlBody:html,Attachments:attachments,
+   TrackLinks:'None',TrackOpens:false
+  })
+ });
+ if(!response.ok)throw new Error('Postmark rejected email (HTTP '+response.status+')');
+ const result=await response.json().catch(()=>null);
+ if(result?.ErrorCode!==0||typeof result.MessageID!=='string'||!result.MessageID.trim())
+  throw new Error('Postmark did not confirm delivery');
+ return {transport:'postmark' as const,id:result.MessageID};
 }

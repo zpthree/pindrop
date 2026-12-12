@@ -1,19 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import nodemailer from 'nodemailer';
 import {sendAccessRequest,sendLogin,sendOrganizationInvite,sendReviewRequest} from '../src/lib/server/mail.js';
 
+const production={
+ APP_ENV:'production',NODE_ENV:'production',POSTMARK_SERVER_TOKEN:'synthetic-server-token',
+ MAIL_FROM:'pindrop <sender@example.test>'
+};
+
 async function isolated(env:Record<string,string>,run:()=>Promise<void>){
- const keys=['ACCESS_REQUEST_EMAIL','BOOTSTRAP_ADMIN_EMAIL','APP_ENV','NODE_ENV','MAILPIT_API_URL','DEV_FILE_MAIL','PRIVATE_DEV_SETUP','MAIL_FROM','SMTP_HOST','SMTP_PORT','SMTP_SECURE','SMTP_USER','SMTP_PASSWORD'];
- const before=Object.fromEntries(keys.map(k=>[k,process.env[k]]));const request=globalThis.fetch;const transport=nodemailer.createTransport;
+ const keys=['ACCESS_REQUEST_EMAIL','BOOTSTRAP_ADMIN_EMAIL','APP_ENV','NODE_ENV','MAILPIT_API_URL','DEV_FILE_MAIL','PRIVATE_DEV_SETUP','MAIL_FROM','POSTMARK_SERVER_TOKEN'];
+ const before=Object.fromEntries(keys.map(k=>[k,process.env[k]]));const request=globalThis.fetch;
  for(const key of keys)delete process.env[key];Object.assign(process.env,env);
- (nodemailer as any).createTransport=()=>{throw new Error('Real SMTP must not be attempted');};
- try{await run();}finally{globalThis.fetch=request;(nodemailer as any).createTransport=transport;for(const key of keys){if(before[key]===undefined)delete process.env[key];else process.env[key]=before[key];}}
+ globalThis.fetch=async()=>assert.fail('Unexpected email request');
+ try{await run();}finally{globalThis.fetch=request;for(const key of keys){if(before[key]===undefined)delete process.env[key];else process.env[key]=before[key];}}
 }
 
 test('staging always captures sign-in mail in Mailpit, even in a production Node build',async()=>{
- await isolated({APP_ENV:'staging',NODE_ENV:'production',MAILPIT_API_URL:'http://mailpit:8025',DEV_FILE_MAIL:'true'},async()=>{
-  let payload:any;let target='';globalThis.fetch=async(input:any,init:any)=>{target=String(input);payload=JSON.parse(init.body);assert.equal(init.redirect,'error');return Response.json({ID:'capture-id'});};
+ await isolated({...production,APP_ENV:'staging',MAILPIT_API_URL:'http://mailpit:8025',DEV_FILE_MAIL:'true'},async()=>{
+  let payload:any;let target='';globalThis.fetch=async(input:any,init:any)=>{target=String(input);payload=JSON.parse(init.body);assert.equal(init.redirect,'error');assert.ok(!new Headers(init.headers).has('X-Postmark-Server-Token'));return Response.json({ID:'capture-id'});};
   await sendLogin('member@example.test','nonfunctional-test-token','https://staging.example.test','012345',undefined,'/inbox?projectId=abc');
   assert.ok(payload.HTML.includes('href="https://staging.example.test/?login=nonfunctional-test-token&amp;next=%2Finbox%3FprojectId%3Dabc"'));
   assert.match(payload.HTML,/>Sign in to pindrop<\/a>/);
@@ -64,11 +68,11 @@ test('access requests fail before delivery with a missing or invalid destination
   await assert.rejects(sendAccessRequest('visitor@example.test'),/Invalid email/);
  });
 });
-test('staging missing Mailpit configuration fails closed without SMTP',async()=>{
- await isolated({APP_ENV:'staging',NODE_ENV:'production',SMTP_HOST:'real.invalid',MAIL_FROM:'sender@example.test'},async()=>{await assert.rejects(sendLogin('member@example.test','inert','https://staging.example.test'),/Mailpit/);});
+test('staging missing Mailpit configuration fails closed without sending real mail',async()=>{
+ await isolated({...production,APP_ENV:'staging'},async()=>{await assert.rejects(sendLogin('member@example.test','inert','https://staging.example.test'),/Mailpit/);});
 });
-test('Mailpit rejection or missing capture ID never falls back to SMTP',async()=>{
- await isolated({APP_ENV:'staging',NODE_ENV:'production',MAILPIT_API_URL:'http://mailpit:8025'},async()=>{
+test('Mailpit rejection or missing capture ID never falls back to the production API',async()=>{
+ await isolated({...production,APP_ENV:'staging',MAILPIT_API_URL:'http://mailpit:8025'},async()=>{
   globalThis.fetch=async()=>new Response('unavailable',{status:503});await assert.rejects(sendLogin('member@example.test','inert','https://staging.example.test'),/Mailpit/);
   globalThis.fetch=async()=>Response.json({});await assert.rejects(sendLogin('member@example.test','inert','https://staging.example.test'),/Mailpit/);
  });
@@ -76,18 +80,81 @@ test('Mailpit rejection or missing capture ID never falls back to SMTP',async()=
 test('production cannot accidentally enable staging capture',async()=>{
  await isolated({APP_ENV:'production',NODE_ENV:'production',MAILPIT_API_URL:'http://mailpit:8025'},async()=>{await assert.rejects(sendLogin('member@example.test','inert','https://prod.example.test'),/Mailpit.*production|production.*Mailpit/);});
 });
-test('production retains TLS SMTP delivery when Mailpit is unset',async()=>{
- await isolated({APP_ENV:'production',NODE_ENV:'production',SMTP_HOST:'smtp.example.test',SMTP_PORT:'587',MAIL_FROM:'pindrop <sender@example.test>'},async()=>{
-  let options:any,sent:any;globalThis.fetch=async()=>{throw new Error('Production must not call Mailpit');};
-  (nodemailer as any).createTransport=(value:any)=>{options=value;return {sendMail:async(message:any)=>{sent=message;}};};
-  await sendLogin('member@example.test','inert','https://prod.example.test');assert.equal(options.host,'smtp.example.test');assert.equal(options.requireTLS,true);assert.equal(sent.to,'member@example.test');
-  assert.ok(sent.text.includes('https://prod.example.test/?login=inert'));
-  assert.ok(sent.html.includes('href="https://prod.example.test/?login=inert"'));
-  assert.doesNotMatch(sent.html,/enter this|your link and code/i);
-  assert.equal(sent.attachments.length,2);
-  for(const image of sent.attachments)assert.ok(sent.html.includes('cid:'+image.cid));
+test('Postmark sends each transactional email with a text fallback and inline images',async()=>{
+ await isolated({...production,ACCESS_REQUEST_EMAIL:'admin@example.test'},async()=>{
+  const messages:any[]=[];
+  globalThis.fetch=async(input,init)=>{
+   assert.equal(String(input),'https://api.postmarkapp.com/email');
+   assert.equal(init?.method,'POST');
+   assert.equal(init.redirect,'error');
+   assert.ok(init.signal instanceof AbortSignal);
+   const headers=new Headers(init.headers);
+   assert.equal(headers.get('X-Postmark-Server-Token'),production.POSTMARK_SERVER_TOKEN);
+   assert.equal(headers.get('Content-Type'),'application/json');
+   assert.equal(headers.get('Accept'),'application/json');
+   assert.ok(!String(init.body).includes(production.POSTMARK_SERVER_TOKEN));
+   messages.push(JSON.parse(String(init.body)));
+   return Response.json({ErrorCode:0,MessageID:'accepted-'+messages.length});
+  };
+  const email='member@example.test',origin='https://prod.example.test';
+  assert.deepEqual(await sendLogin(email,'inert',origin,'012345'),{transport:'postmark',id:'accepted-1'});
+  await sendAccessRequest('visitor@example.test');
+  await sendOrganizationInvite(email,'Design',origin);
+  await sendReviewRequest(email,{
+   projectName:'Design',appName:'Studio',pages:[origin],notes:'',reviewUrl:origin+'/join/demo',expiresAt:null
+  });
+  assert.deepEqual(messages.map(m=>m.To),[email,'admin@example.test',email,email]);
+  for(const message of messages){
+   assert.equal(message.From,production.MAIL_FROM);
+   assert.ok(message.Subject && message.TextBody && message.HtmlBody);
+   assert.equal(message.TrackLinks,'None');
+   assert.equal(message.TrackOpens,false);
+   for(const image of message.Attachments){
+    assert.equal(image.ContentID,'cid:'+image.Name+'@pindrop');
+    assert.ok(message.HtmlBody.includes('src="'+image.ContentID+'"'));
+    assert.equal(image.ContentType,'image/png');
+    assert.ok(image.Content.startsWith('iVBOR'));
+   }
+  }
+  const [login,access,invite,review]=messages;
+  assert.equal(login.Attachments.length,2);
+  assert.equal(review.Attachments.length,1);
+  assert.ok(login.TextBody.includes(origin+'/?login=inert'));
+  assert.ok(login.HtmlBody.includes('href="'+origin+'/?login=inert"'));
+  assert.match(login.HtmlBody,/>012345</);
+  assert.match(access.TextBody,/visitor@example.test/);
+  assert.ok(invite.HtmlBody.includes(origin+'/login?next=/organizations'));
+  assert.ok(review.HtmlBody.includes(origin+'/join/demo'));
  });
 });
+
+test('Postmark requires credentials and a sender and stays disabled in test mode',async()=>{
+ const send=()=>sendLogin('member@example.test','inert','https://prod.example.test');
+ for(const env of [{...production,POSTMARK_SERVER_TOKEN:' '},{...production,MAIL_FROM:''}]){
+  await isolated(env,async()=>{await assert.rejects(send(),/POSTMARK_SERVER_TOKEN and MAIL_FROM/);});
+ }
+ await isolated({...production,APP_ENV:'test'},async()=>{await assert.rejects(send(),/disabled in test mode/);});
+});
+
+test('Postmark failures and incomplete responses never count as sent',async()=>{
+ await isolated(production,async()=>{
+  for(const response of [
+   Response.json({ErrorCode:10,Message:'private provider details'},{status:401}),
+   Response.json({ErrorCode:300,MessageID:'rejected'}),
+   Response.json({ErrorCode:0,MessageID:' '}),
+   Response.json({MessageID:'missing-status'}),
+   new Response('invalid response')
+  ]){
+   let calls=0;
+   globalThis.fetch=async()=>{calls++;return response;};
+   await assert.rejects(sendLogin('member@example.test','inert','https://prod.example.test'),{
+    message:/^Postmark (rejected email \(HTTP 401\)|did not confirm delivery)$/
+   });
+   assert.equal(calls,1);
+  }
+ });
+});
+
 test('Mailpit rejects credential-bearing or malformed destinations before sending',async()=>{
  for(const url of ['http://user:password@mailpit:8025','http://mailpit:8025?redirect=other','file:///tmp/mail']){
   await isolated({APP_ENV:'staging',NODE_ENV:'production',MAILPIT_API_URL:url},async()=>{globalThis.fetch=async()=>{throw new Error('Invalid destination reached fetch');};await assert.rejects(sendLogin('member@example.test','inert','https://staging.example.test'),/Mailpit URL/);});
