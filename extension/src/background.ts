@@ -2,24 +2,110 @@ import {fileLocationAllowsPage,matchingFileProjects} from '../../src/lib/file-lo
 // Credentials stay in trusted extension contexts; never sent to content scripts.
 chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
 chrome.storage.session.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
-type Settings={reportProjectId?:string;pairedProjectId?:string;portal?:string;token?:string;projectId?:string;environment?:string};
+type Settings={reportProjectId?:string;pairedProjectId?:string|null;portal?:string;token?:string;projectId?:string;environment?:string};
 type Activation=Settings&{page:string;visible?:boolean;panelOpen?:boolean;temporary?:boolean;pendingReport?:string};
 const canonical=(raw:string)=>{const u=new URL(raw);u.hash='';return u.href;};
 const contextKey=(id:number)=>'activation:'+id;
 async function settings():Promise<Settings>{return chrome.storage.local.get(['portal','token','projectId','environment']);}
-// Proxy session cookies let private hosting authenticate the browser. The API
-// still requires the extension's pairing code or scoped device bearer token.
-async function portalFetch(url:string,options:RequestInit) {
- let response:Response;
- try {response=await fetch(url,{...options,credentials:'include',redirect:'error'});}
- catch {throw new Error(`Cannot reach ${new URL(url).origin}. Open the portal in this Chrome profile and sign in to its hosting service, then retry. Check the Portal URL and allowed extension ID if it still fails.`);}
- if(response.headers.get('content-type')?.includes('text/html'))throw new Error('The portal returned a sign-in page instead of the API. Open the portal in this Chrome profile, sign in to its hosting service, then retry.');
- return response;
+const portal=new URL(import.meta.env.VITE_PORTAL_ORIGIN).origin;
+const callbackPath='/auth/extension-callback';
+type PendingSignIn={tabId:number;state:string;expires:number};
+async function pendingSignIn():Promise<PendingSignIn|undefined>{
+ const {pendingSignIn}=await chrome.storage.session.get('pendingSignIn') as {pendingSignIn?:PendingSignIn};
+ return pendingSignIn;
+}
+
+// Storage reads and writes are asynchronous. Serialize competing tab events so
+// a second onUpdated cannot consume a nonce that the first event already used.
+let authQueue=Promise.resolve();
+function authTransition<T>(work:()=>Promise<T>){
+ const result=authQueue.then(work);
+ authQueue=result.then(()=>{},()=>{});
+ return result;
+}
+async function startSignIn(){
+ if((await settings()).token)throw new Error('Sign out before signing in again.');
+ const previous=await pendingSignIn();
+ if(previous&&previous.expires>Date.now()){
+  const tab=await chrome.tabs.get(previous.tabId).catch(()=>undefined);
+  if(tab?.url&&new URL(tab.url).origin===portal&&['/login','/organizations',callbackPath].includes(new URL(tab.url).pathname)){
+   await chrome.tabs.update(previous.tabId,{active:true});
+   return {ok:true};
+  }
+ }
+ const state=Array.from(crypto.getRandomValues(new Uint8Array(32)),byte=>byte.toString(16).padStart(2,'0')).join('');
+ const {id:tabId}=await chrome.tabs.create({url:'about:blank'});
+ if(tabId===undefined)throw new Error('Could not open the sign-in tab.');
+ try{
+  await chrome.storage.session.set({pendingSignIn:{tabId,state,expires:Date.now()+15*60_000}});
+  await chrome.tabs.update(tabId,{url:portal+callbackPath+'?state='+state});
+ }catch(error){
+  await chrome.storage.session.remove('pendingSignIn');
+  await chrome.tabs.remove(tabId).catch(()=>{});
+  throw error;
+ }
+ return {ok:true};
+}
+async function finishSignIn(tabId:number,url:URL){
+ const pending=await pendingSignIn();
+ if(!pending||pending.tabId!==tabId)return;
+ if(pending.expires<=Date.now()){
+  await chrome.storage.session.remove('pendingSignIn');
+  await chrome.storage.session.set({sidebarError:'Sign-in expired. Please start again.'});
+  return;
+ }
+ if(url.search!=='?state='+pending.state)return;
+ const fragment=new URLSearchParams(url.hash.slice(1));
+ const token=fragment.get('token'),userId=fragment.get('user');
+ if(fragment.size!==2||!token||!userId||!/^[A-Za-z0-9_-]{43}$/.test(token)||!/^[a-f0-9]{24}$/.test(userId))return;
+ await chrome.storage.session.remove('pendingSignIn');
+ await chrome.storage.session.remove('sidebarError');
+ await chrome.storage.local.set({portal,token,userId});
+ await chrome.action.setPopup({popup:''});
+ await chrome.tabs.remove(tabId).catch(()=>{});
+}
+async function clearAuth(token:string|undefined,signingOut=false){
+ if((await settings()).token!==token)return;
+ const contexts=await chrome.storage.session.get(null);
+ if(signingOut)await chrome.storage.local.clear();
+ else await chrome.storage.local.remove(['token','userId','portal','projectId','autoActivation']);
+ await chrome.storage.session.clear();
+ await chrome.action.setPopup({popup:'popup.html'});
+ for(const key of Object.keys(contexts)){
+  if(key.startsWith('activation:'))void chrome.tabs.sendMessage(Number(key.slice(11)),{type:'dismiss'}).catch(()=>{});
+ }
+}
+async function signOut(){
+ const s=await settings();
+ try{
+  if(s.token)await api('auth/logout','POST',{},s);
+ }catch{
+  throw new Error('Signed out locally. Could not revoke the server token.');
+ }finally{await clearAuth(s.token,true);}
+ return {ok:true};
 }
 async function api(path:string,method='GET',body?:unknown,bound?:Settings){
- const s=bound||await settings();if(!s.portal||!s.token)throw new Error('Sign in to pindrop with the email code from your invitation link.');
- const response=await portalFetch(s.portal+'/api/'+path,{method,headers:{'X-Fieldnote-Extension':chrome.runtime.getURL('').replace(/\/$/,''),Authorization:'Bearer '+s.token,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
- if(!response.ok){if(response.status===401&&(await settings()).token===s.token){await chrome.storage.local.remove(['token','projectId']);await chrome.storage.session.clear();await chrome.action.setPopup({popup:'popup.html'});throw new Error('Your pindrop sign-in is no longer valid. Click the extension icon and sign in with a new email code from your invitation link.');}const error=await response.json();throw new Error(error.error||'Request failed');}return response.json();
+ const s=bound||await settings();
+ if(!s.token||s.portal!==portal)throw new Error('Sign in to pindrop to continue.');
+ if(!await chrome.permissions.contains({origins:[hostPattern(portal)]}))throw new Error('Allow access to '+new URL(portal).hostname+' in Chrome’s site access settings, then try again.');
+ let response:Response;
+ try{
+  response=await fetch(portal+'/api/'+path,{
+   method,credentials:'omit',redirect:'error',
+   headers:{'X-Fieldnote-Extension':chrome.runtime.getURL('').replace(/\/$/,''),Authorization:'Bearer '+s.token,...(body?{'Content-Type':'application/json'}:{})},
+   body:body?JSON.stringify(body):undefined
+  });
+ }catch{throw new Error('Cannot reach '+portal+'. Check your connection and try again.');}
+ if(response.status===401){
+  // Sign-out already owns the queue and clears storage in its finally block.
+  if(path==='auth/logout')return {ok:true};
+  await authTransition(()=>clearAuth(s.token));
+  throw new Error('Your pindrop session expired. Open the extension and sign in again.');
+ }
+ if(response.headers.get('content-type')?.includes('text/html'))throw new Error('The server returned a web page instead of the pindrop API.');
+ const data=await response.json();
+ if(!response.ok)throw new Error(data.error||'Request failed');
+ return data;
 }
 async function fileContext(expectedPage?:string,requestedProject?:string){
  const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
@@ -32,13 +118,19 @@ async function fileContext(expectedPage?:string,requestedProject?:string){
  if(!matches.length)throw new Error('This file does not match the allowed locations of any project you can access.');
  const project=requestedProject?matches.find(match=>match.project._id===requestedProject)?.project:matches.length===1||matches[0].score>matches[1].score?matches[0].project:undefined;
  if(requestedProject&&!project)throw new Error('This file is not allowed for the selected project.');
- const s={...paired,pairedProjectId:paired.projectId,projectId:project?._id};
+ const s={...paired,pairedProjectId:paired.projectId??null,projectId:project?._id};
  await verifyPairing(s);
  return {tab,s,page,project,projects:matches.map(match=>({_id:match.project._id,name:match.project.name}))};
 }
 async function activeTab(){const [tab]=await chrome.tabs.query({active:true,currentWindow:true});if(!tab?.id||!tab.url||!/^https?:/.test(tab.url))throw new Error('Open a website (HTTP or HTTPS)');return tab;}
 async function fromPage(sender:chrome.runtime.MessageSender){if(!sender.tab?.id||sender.frameId!==0)throw new Error('Top-level tab required');const tab=await chrome.tabs.get(sender.tab.id);if(!tab.url||!/^https?:/.test(tab.url))throw new Error('Unsupported page');return tab;}
-async function verifyPairing(s:Settings){const current=await settings();if(!s.token||current.token!==s.token||current.portal!==s.portal||current.projectId!==(s.pairedProjectId||s.projectId))throw new Error('Pairing changed; activate again');}
+async function verifyPairing(s:Settings){
+ const current=await settings();
+ // Chrome drops undefined values from storage. A null home project keeps a
+ // file-specific project distinct from a workspace sign-in after serialization.
+ const home=s.pairedProjectId===undefined?s.projectId:s.pairedProjectId??undefined;
+ if(!s.token||current.token!==s.token||current.portal!==s.portal||current.projectId!==home)throw new Error('Pairing changed; activate again');
+}
 async function activation(tab:chrome.tabs.Tab):Promise<Activation>{
  const key=contextKey(tab.id!);const s=(await chrome.storage.session.get(key))[key] as Activation|undefined;
  if(!s||s.page!==canonical(tab.url!))throw new Error('Page changed or not activated; activate again');
@@ -78,7 +170,7 @@ async function capture(tab:chrome.tabs.Tab){
   return screenshot;
  }finally{chrome.tabs.onActivated.removeListener(onActivated);chrome.windows.onFocusChanged.removeListener(onFocusChanged);}
 }
-type AutoActivation={enabled:boolean;portal:string;projectId:string;origins:string[];allSites?:boolean};
+type AutoActivation={enabled:boolean;portal:string;projectId?:string;origins:string[];allSites?:boolean};
 async function automaticallyActive(s:Settings,origin:string){
  const {autoActivation,hideBubble}=await chrome.storage.local.get(['autoActivation','hideBubble']) as {autoActivation?:AutoActivation;hideBubble?:boolean};
  if(hideBubble)return false;
@@ -108,6 +200,7 @@ async function openSidebar(tab:chrome.tabs.Tab,environment?:string,restore=false
 }
 async function performOpenSidebar(tab:chrome.tabs.Tab,environment?:string,restore=false,toggle=false) {
  if(!tab.id||!tab.url||!/^https?:/.test(tab.url))throw new Error('Open a website (HTTP or HTTPS)');
+ if(tab.url.startsWith(portal+callbackPath))return;
  const current=await settings();const key=contextKey(tab.id);
  const stored=(await chrome.storage.session.get(key))[key] as Activation|undefined;
  const samePair=stored?.token===current.token&&stored?.portal===current.portal&&stored?.projectId===current.projectId;
@@ -157,12 +250,26 @@ chrome.commands.onCommand.addListener(async(command)=>{
  catch(error){await chrome.storage.session.set({sidebarError:(error as Error).message});await chrome.action.setPopup({popup:'popup.html'});await chrome.action.openPopup().catch(()=>{});}
 });
 chrome.tabs.onUpdated.addListener(async(id,change,tab)=>{
+ if(change.url){
+  const url=new URL(change.url);
+  if(url.origin===portal&&url.pathname===callbackPath){
+   if(url.hash)await authTransition(()=>finishSignIn(id,url));
+   return;
+  }
+ }
+ if(tab.url?.startsWith(portal+callbackPath))return;
  if(change.status!=='complete'&&!(change.url&&tab.status!=='loading'))return;
  if(!tab.url||!/^https?:/.test(tab.url))return;
  if(change.status!=='complete'){const stored=(await chrome.storage.session.get(contextKey(id)))[contextKey(id)] as Activation|undefined;if(stored?.page===canonical(tab.url))return;}
  try{await openSidebar({...tab,id},undefined,true);}catch(error){await chrome.storage.session.set({sidebarError:(error as Error).message});}
 });
-chrome.tabs.onRemoved.addListener(id=>{opening.delete(id);void chrome.storage.session.remove([contextKey(id),'pdf:'+id]);});
+chrome.tabs.onRemoved.addListener(id=>{
+ opening.delete(id);
+ void chrome.storage.session.remove([contextKey(id),'pdf:'+id]);
+ void authTransition(async()=>{
+  if((await pendingSignIn())?.tabId===id)await chrome.storage.session.remove('pendingSignIn');
+ });
+});
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
  (async()=>{
   if(message.type?.startsWith('pdf-')&&message.type!=='pdf-open'){
@@ -189,7 +296,9 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
    }
    throw new Error('Unknown PDF request');
   }
-  const trusted=sender.id===chrome.runtime.id&&(!sender.tab||sender.url===chrome.runtime.getURL('settings.html'));
+  const trusted=sender.id===chrome.runtime.id&&(!sender.tab||sender.url===chrome.runtime.getURL('settings.html')||sender.url===chrome.runtime.getURL('popup.html'));
+  if(trusted&&message.type==='sign-in')return authTransition(startSignIn);
+  if(trusted&&message.type==='sign-out')return authTransition(signOut);
   if(trusted&&message.type==='profile')return api('me');
   if(trusted&&message.type==='save-profile')return api('me','PATCH',{firstName:message.firstName,lastName:message.lastName,username:message.username});
   if(trusted&&message.type==='save-theme'){
@@ -203,7 +312,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   if(trusted&&message.type==='preferences'){
    const s=await settings();
    const projects=s.token?await api('projects','GET',undefined,s):[];
-   const project=projects.find((p:any)=>p._id===s.projectId);
+   const project=s.projectId?projects.find((p:any)=>p._id===s.projectId):projects[0];
    const {autoActivation,hideBubble}=await chrome.storage.local.get(['autoActivation','hideBubble']) as {autoActivation?:AutoActivation;hideBubble?:boolean};
    const origins:string[]=project?websitePatterns:[];
    const activeByDefault=!!autoActivation?.enabled&&autoActivation.portal===s.portal&&autoActivation.projectId===s.projectId;
@@ -216,7 +325,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
    }
    if(message.activeByDefault!==true){await chrome.storage.local.set({hideBubble:false});await updateBubblePreference();await chrome.storage.local.remove('autoActivation');return {ok:true};}
    const s=await settings();const projects=await api('projects','GET',undefined,s);
-   const project=projects.find((p:any)=>p._id===s.projectId);
+   const project=s.projectId?projects.find((p:any)=>p._id===s.projectId):projects[0];
    if(!project)throw new Error('Your paired project is no longer accessible. Sign in again.');
    if(!await chrome.permissions.contains({origins:websitePatterns}))throw new Error('Allow access to all websites to enable automatic activation.');
    await verifyPairing(s);
@@ -250,29 +359,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     try{const tab=await activeTab();const stored=(await chrome.storage.session.get(contextKey(tab.id!)))[contextKey(tab.id!)] as Activation|undefined;
      if(stored&&new URL(stored.page).origin===new URL(tab.url!).origin){await verifyPairing(stored);current=stored;}
     }catch{}
-    return {filePage,portal:s.portal,environment:current?.environment||s.environment,paired:!!s.token,activated:!!current,visible:!!current?.visible,error:(await chrome.storage.session.get('sidebarError')).sidebarError||''};
-   }
-   if(message.type==='pair'){
-    const url=new URL(message.portal);if(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1'].includes(url.hostname)))throw new Error('Invalid portal URL');
-    // Request synchronously while the popup click's user gesture is still active.
-    // The worker owns the rest of sign-in even if Chrome closes the popup.
-    const permission=chrome.permissions.request({origins:[url.origin+'/*']});
-    const target=chrome.tabs.query({active:true,currentWindow:true}).then(tabs=>tabs[0]);
-    if(!await permission)throw new Error('Portal permission was declined');
-    const response=await portalFetch(url.origin+'/api/pair/exchange',{method:'POST',headers:{'Content-Type':'application/json','X-Fieldnote-Extension':chrome.runtime.getURL('').replace(/\/$/,'')},body:JSON.stringify({email:message.email,code:message.code})});const data=await response.json();if(!response.ok)throw new Error(data.error);
-    await chrome.storage.local.set({portal:url.origin,token:data.token,projectId:data.projectId,environment:message.environment||'production'});
-    await chrome.storage.local.remove('autoActivation');
-    await chrome.storage.session.clear();
-    try{
-     const tab=await target;if(!tab)throw new Error('Signed in. Open a website (HTTP or HTTPS) to use the sidebar.');
-     if(tab.url?.startsWith('file:'))return {ok:true,filePage:canonical(tab.url)};
-     await openSidebar(tab,message.environment||'production');return {ok:true};
-    }catch(error){
-     const activationError=(error as Error).message;
-     await chrome.storage.session.set({sidebarError:activationError});
-     await chrome.action.setPopup({popup:'popup.html'});
-     return {ok:true,activationError};
-    }
+    return {filePage,environment:current?.environment||s.environment,paired:!!s.token,activated:!!current,visible:!!current?.visible,error:(await chrome.storage.session.get('sidebarError')).sidebarError||''};
    }
    if(message.type==='toggle'){
     const tab=await activeTab();const key=contextKey(tab.id!);const stored=(await chrome.storage.session.get(key))[key] as Activation|undefined;
@@ -338,7 +425,7 @@ chrome.runtime.onMessageExternal.addListener((message,sender,respond)=>{
   const projects=await api('projects','GET',undefined,paired);
   const project=projects.find((item:any)=>item._id===report.projectId);
   if(!project?.origins.some((location:string)=>fileLocationAllowsPage(report.page,location)))throw new Error('This PDF is not in an accessible project’s allowed locations.');
-  const s={...paired,pairedProjectId:paired.projectId,projectId:project._id,page:report.page,pendingReport:report._id};
+  const s={...paired,pairedProjectId:paired.projectId??null,projectId:project._id,page:report.page,pendingReport:report._id};
   await verifyPairing(s);
   const viewer=await chrome.tabs.create({url:'about:blank'});
   if(!viewer.id)throw new Error('Could not open PDF viewer.');

@@ -7,6 +7,16 @@
  import FormMessages from '../../src/lib/app/FormMessages.svelte';
  import {onMount} from 'svelte';
  let ready=false,busy=false,paired=false,activeByDefault=false,hideBubble=false,permissionGranted=false,error='',notice='',projectName='',shortcut='Not assigned';
+ let signingOut=false;
+ async function signOut(){
+  signingOut=true;error='';notice='';
+  try{
+   const result=await chrome.runtime.sendMessage({type:'sign-out'});
+   if(result.error)throw new Error(result.error);
+   notice='Signed out of this browser extension.';
+  }catch(cause){error=(cause as Error).message;}
+  finally{paired=!!(await chrome.storage.local.get('token')).token;signingOut=false;}
+ }
  let savingTheme=false,themeError='';
  let firstName='',lastName='',username='',profileError='',profileNotice='',profileBusy=false;
  async function saveProfile(){profileBusy=true;profileError='';profileNotice='';try{const result=await chrome.runtime.sendMessage({type:'save-profile',firstName,lastName,username});if(result.error)throw new Error(result.error);username=result.user.username;profileNotice='Profile saved.';}catch(error){profileError=(error as Error).message;}finally{profileBusy=false;}}
@@ -18,8 +28,16 @@
    const result=await chrome.runtime.sendMessage({type:'preferences'});if(result.error)throw new Error(result.error);
    ({paired,activeByDefault,hideBubble=false,permissionGranted,origins,patterns}=result);projectName=result.projectName||'';
    if(paired){const profile=await chrome.runtime.sendMessage({type:'profile'});if(profile.error)throw new Error(profile.error);firstName=profile.user.firstName||'';lastName=profile.user.lastName||'';username=profile.user.username||'';}
-  }catch(cause){error=(cause as Error).message;}finally{ready=true;}})();
-  void loadShortcut();window.addEventListener('focus',loadShortcut);return ()=>window.removeEventListener('focus',loadShortcut);
+  }catch(cause){error=(cause as Error).message;paired=!!(await chrome.storage.local.get('token')).token;}finally{ready=true;}})();
+  const authChanged=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{
+   if(area==='local'&&changes.token){
+    if(changes.token.newValue)location.reload();
+    else paired=false;
+   }
+  };
+  chrome.storage.onChanged.addListener(authChanged);
+  void loadShortcut();window.addEventListener('focus',loadShortcut);
+  return ()=>{window.removeEventListener('focus',loadShortcut);chrome.storage.onChanged.removeListener(authChanged);};
  });
  async function save(){
   busy=true;error='';notice='';
@@ -51,6 +69,8 @@
     <button disabled={profileBusy}>Save profile</button>
     <FormMessages error={profileError} notice={profileNotice} />
    </form>
+   <button class="secondary sign-out" disabled={signingOut} onclick={signOut}>{signingOut?'Signing out…':'Sign out'}</button>
+   <small class="field-hint">You’ll stay signed in to the web app.</small>
   </section>
  {/if}
  <section class="settings-section" aria-labelledby="appearance-heading">
@@ -86,6 +106,7 @@
  main {max-width:664px;margin:0 auto;padding:36px 32px 72px}
  .settings-section + .settings-section {margin-top:32px;padding-top:28px;border-top:1px solid var(--fn-border)}
  .settings-section p {margin:4px 0 16px}
+ .sign-out {margin:20px 0 6px}
  .names {display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
  kbd {display:inline-block;background:var(--fn-canvas);color:var(--fn-ink);border:1px solid var(--fn-border);border-radius:var(--fn-radius);padding:4px 8px}
  @media(max-width:520px) {
