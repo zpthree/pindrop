@@ -1,0 +1,58 @@
+.pindrop-toolbar {
+ position:fixed;
+ top:16px;
+ right:16px;
+ z-index:1;
+ display:grid;
+ width:min(202px,calc(100vw - 32px));
+ gap:5px;
+ padding:6px;
+ border:1px solid #ffffff20;
+ border-radius:9px;
+ background:rgb(43 43 46 / 94%);
+ box-shadow:0 2px 8px #0002;
+ color:white;
+ font:500 13px/1.25 system-ui,sans-serif;
+ pointer-events:auto;
+}
+.pindrop-toolbar > div:first-child {display:flex;align-items:center;gap:2px}
+.pindrop-toolbar > div:nth-child(2) {display:grid;grid-template-columns:1fr 1fr;gap:4px}
+.pindrop-toolbar span {
+ display:flex;
+ align-items:center;
+ gap:5px;
+ margin:0 auto 0 5px;
+ font:750 16px/1.25 'Pindrop Rubik','Rubik Variable',system-ui,sans-serif;
+ letter-spacing:-.03em;
+}
+.pindrop-toolbar svg {width:20px;height:20px}
+.pindrop-toolbar button {
+ border:0;
+ border-radius:5px;
+ padding:7px 4px;
+ color:inherit;
+ background:transparent;
+ font:inherit;
+ cursor:pointer;
+}
+.pindrop-toolbar button[aria-label] {display:grid;place-items:center;width:29px;height:29px;padding:5px;color:#eee}
+.pindrop-toolbar button svg {width:18px;height:18px}
+.pindrop-toolbar button:hover {background:#ffffff20}
+.pindrop-toolbar button:focus-visible {outline:2px solid white}
+.pindrop-toolbar .drop-pin {background:#ffffff1c;font-weight:650}
+.pindrop-toolbar .drop-pin:hover {background:#ffffff30}
+.pindrop-toolbar button:disabled {cursor:default;opacity:.65}
+.toolbar-hint {
+ min-width:0;
+ padding:9px 12px;
+ border-radius:7px;
+ background:#2b2b2e;
+ box-shadow:0 2px 8px #0002;
+ line-height:1.45;
+ overflow-wrap:anywhere;
+ pointer-events:none;
+}
+.toolbar-hint:empty {display:none}
+
+.pindrop-toolbar select {width:100%;min-width:0;padding:4px;color:white;background:#38383c;border:1px solid #ffffff30;border-radius:4px;font:inherit}
+.pindrop-toolbar select[hidden] {display:none}

@@ -1,4 +1,5 @@
-import {findPinAnchor,pinForPoint,selectorForPin,type PagePin} from '../pin-anchor';
+import {pinBounds,scrollToPin,selectArea,positionMarker,viewportPin,type PinPosition} from '../pin-selection';
+import {findPinAnchor,pinForPosition,selectorForPin,type PagePin} from '../pin-anchor';
 import {feedbackPng} from '../feedback-image';
 import {readIssueLocation} from '../issue-location';
 
@@ -6,7 +7,7 @@ type WidgetConfig={projectId:string;portal:string;origins:string[];accentColor?:
 type CaptureDevices=MediaDevices&{setCaptureHandleConfig(config:{handle?:string;permittedOrigins?:string[]}):void};
 type CaptureTrack=MediaStreamTrack&{getCaptureHandle():{handle:string}|null};
 
-async function captureViewport(anchor:Element,pin:PagePin,host:HTMLElement,isCurrentPage:()=>boolean,encode:typeof feedbackPng){
+async function captureViewport(anchor:Element,pin:PagePin,host:HTMLElement,isCurrentPage:()=>boolean,encode:typeof feedbackPng,project:typeof viewportPin,scroll:typeof scrollToPin,measure:typeof pinBounds){
  const devices=navigator.mediaDevices as CaptureDevices|undefined;
  if(window!==window.top||!devices?.getDisplayMedia||!devices.setCaptureHandleConfig)throw new Error('Tab capture is unavailable here. You can send feedback without a screenshot.');
  const handle=crypto.randomUUID();
@@ -16,7 +17,7 @@ async function captureViewport(anchor:Element,pin:PagePin,host:HTMLElement,isCur
  devices.setCaptureHandleConfig({handle,permittedOrigins:[location.origin]});
  try{
   if(!isCurrentPage()||!anchor.isConnected)throw new Error('The pinned page changed. Place the pin again.');
-  anchor.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+  if(!pin.width||pin.scrollContent||measure(anchor,pin).clipped)scroll(anchor,pin);
   host.style.visibility='hidden';
   const options={video:{displaySurface:'browser'},audio:false,preferCurrentTab:true,monitorTypeSurfaces:'exclude',surfaceSwitching:'exclude'};
   stream=await devices.getDisplayMedia(options);
@@ -29,9 +30,9 @@ async function captureViewport(anchor:Element,pin:PagePin,host:HTMLElement,isCur
    new Promise<never>((_,reject)=>{timer=window.setTimeout(()=>reject(new Error('Could not read the tab screenshot. Try again.')),5000);})
   ]);
   if(!isCurrentPage()||!anchor.isConnected||track.getCaptureHandle()?.handle!==handle)throw new Error('The pinned page changed. Place the pin again.');
-  const rect=anchor.getBoundingClientRect();
+  const rect=measure(anchor,pin);
   const viewport={width:innerWidth,height:innerHeight};
-  const screenshotPin={x:(rect.left+rect.width*pin.x)/viewport.width,y:(rect.top+rect.height*pin.y)/viewport.height};
+  const screenshotPin=project(rect,pin,viewport);
   if(screenshotPin.x<0||screenshotPin.x>1||screenshotPin.y<0||screenshotPin.y>1)throw new Error('Scroll the pin into view and try again.');
   const screenshot=encode(video,video.videoWidth,video.videoHeight);
   return {screenshot,screenshotPin,viewport};
@@ -44,7 +45,7 @@ async function captureViewport(anchor:Element,pin:PagePin,host:HTMLElement,isCur
  }
 }
 
-function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorForPin,makePin:typeof pinForPoint,findAnchor:typeof findPinAnchor,capture:typeof captureViewport,encode:typeof feedbackPng,readLocation:typeof readIssueLocation){
+function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorForPin,makePin:typeof pinForPosition,findAnchor:typeof findPinAnchor,capture:typeof captureViewport,encode:typeof feedbackPng,readLocation:typeof readIssueLocation,select:typeof selectArea,position:typeof positionMarker,project:typeof viewportPin,scroll:typeof scrollToPin,measure:typeof pinBounds){
  if(!config.origins.includes(location.origin)||document.getElementById('fieldnotes-visitor-'+config.projectId))return;
  const host=document.createElement('div');host.id='fieldnotes-visitor-'+config.projectId;
  const shadow=host.attachShadow({mode:'open'});
@@ -66,7 +67,7 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
  .issue-pin{font:12px system-ui;transform:translate(-50%,-50%);outline:3px solid ${accent};outline-offset:3px}
  .picker-panel{position:fixed;pointer-events:auto;bottom:20px;right:48px;width:min(380px,calc(100vw - 64px));padding:20px;border:1px solid ${border};border-radius:16px;background:white;color:#2a2324;box-shadow:0 12px 48px #2b121433;font:14px/1.5 system-ui}
  .picker-panel h2{font-size:19px;margin:0}
- [hidden]{display:none!important}`;
+ :host([hidden]),[hidden]{display:none!important}`;
  const button=document.createElement('button');button.type='button';button.className='launcher';button.setAttribute('aria-expanded','false');button.setAttribute('aria-label','Leave feedback');
  button.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 0 1 .865-.501 48.172 48.172 0 0 0 3.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0 0 12 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018Z"/></svg><span>Feedback</span>';
  const drawer=document.createElement('div');drawer.className='drawer';
@@ -77,22 +78,22 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
  const issuePin=document.createElement('div');issuePin.className='pin issue-pin';issuePin.hidden=true;issuePin.setAttribute('role','img');issuePin.setAttribute('aria-label','Reported issue location');
  const pickerPanel=document.createElement('section');pickerPanel.className='picker-panel';pickerPanel.hidden=true;
  const heading=document.createElement('h2');heading.textContent='Place a pin';
- const prompt='Click or tap an element to leave feedback. Press Esc to cancel.';
+ const prompt='Click to drop a pin or drag to select an area. Press Esc to cancel.';
  const instructions=document.createElement('p');instructions.textContent=prompt;
  instructions.setAttribute('role','status');
  const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancel';
  pickerPanel.append(heading,instructions,cancel);
  let loadedPage='';
+ const currentPage=()=>location.href.split('#')[0];
  let draft:PagePin|undefined,positionFrame=0;
  let activeCapture:{id:number;cancelled:boolean}|undefined;
  let issue=readLocation(location.hash),issueTarget:Element|null=null,locateTimer=0;
  function positionIssue(){
   issuePin.hidden=!issue||!issueTarget?.isConnected;
   if(issuePin.hidden||!issue||!issueTarget)return;
-  const rect=issueTarget.getBoundingClientRect();
+  const rect=measure(issueTarget,issue);
   issuePin.hidden=rect.width<=0||rect.height<=0;
-  issuePin.style.left=(rect.left+rect.width*issue.x)+'px';
-  issuePin.style.top=(rect.top+rect.height*issue.y)+'px';
+  position(issuePin,rect,issue,accent);
  }
  const findIssue=new MutationObserver(locateIssue);
  function locateIssue(){
@@ -100,10 +101,11 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
   issueTarget=findAnchor(document,issue,host);
   if(!issueTarget)return;
   findIssue.disconnect();window.clearTimeout(locateTimer);
-  issueTarget.scrollIntoView({block:'center',inline:'center',behavior:'instant'});
+  scroll(issueTarget,issue);
   positionIssue();
  }
  function readIssue(){
+  if(host.hidden)return;
   findIssue.disconnect();window.clearTimeout(locateTimer);
   issue=readLocation(location.hash);issueTarget=null;issuePin.hidden=true;
   if(!issue)return;
@@ -118,12 +120,11 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
   if(!draft||frame.inert||positionFrame)return;
   positionFrame=requestAnimationFrame(()=>{
    positionFrame=0;
-   const target=draft&&!frame.inert&&location.href===loadedPage?findAnchor(document,draft,host):null;
+   const target=draft&&!frame.inert&&currentPage()===loadedPage?findAnchor(document,draft,host):null;
    draftPin.hidden=!target;
    if(!target||!draft)return;
-   const rect=target.getBoundingClientRect();
-   draftPin.style.left=(rect.left+rect.width*draft.x)+'px';
-   draftPin.style.top=(rect.top+rect.height*draft.y)+'px';
+   const rect=measure(target,draft);
+   position(draftPin,rect,draft,accent);
   });
  }
  const pageChanges=new MutationObserver(positionDraft);
@@ -137,20 +138,22 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
  button.onclick=()=>{
   if(activeCapture&&!activeCapture.cancelled)return;
   if(!frame.inert){close();return;}
-  if(loadedPage!==location.href){
+  if(loadedPage!==currentPage()){
    draft=undefined;
    const url=new URL('/feedback/'+config.projectId,config.portal);
-   url.searchParams.set('page',location.href);url.searchParams.set('embed','1');
+   url.searchParams.set('page',currentPage());url.searchParams.set('embed','1');
    const devices=navigator.mediaDevices as CaptureDevices|undefined;
    if(window===window.top&&typeof devices?.getDisplayMedia==='function'&&typeof devices.setCaptureHandleConfig==='function')url.searchParams.set('capture','1');
-   frame.src=url.href;loadedPage=location.href;
+   frame.src=url.href;loadedPage=currentPage();
   }
   openForm();
  };
+ const selection=select(document,shadow,()=>!pickerPanel.hidden,place,accent);
  function finishPicking(pin?:PagePin){
+  selection.cancel();
   pickerPanel.hidden=cursorPin.hidden=true;
   button.hidden=false;
-  if(location.href!==loadedPage){loadedPage='';close();return;}
+  if(currentPage()!==loadedPage){loadedPage='';close();return;}
   if(pin)draft=pin;
   openForm();
   frame.contentWindow?.postMessage({type:'fieldnotes-pin-result',pin},config.portal);
@@ -172,17 +175,22 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
  document.addEventListener('click',event=>{
   if(pickerPanel.hidden||event.composedPath().includes(host))return;
   event.preventDefault();event.stopImmediatePropagation();
-  const target=event.target;
-  if(!(target instanceof Element))return;
+  if(event.target instanceof Element)place(event.target,event);
+ },{capture:true});
+ function place(target:Element,input:PinPosition|MouseEvent){
   const rect=target.getBoundingClientRect();
   if(rect.width<=0||rect.height<=0)return;
   const selector=selectElement(target);
   if(selector.length>1000||document.querySelectorAll(selector).length!==1){instructions.textContent='That element could not be pinned. Try a nearby spot.';return;}
-  finishPicking(makePin(target,selector,rect,event.clientX,event.clientY));
- },{capture:true});
+  finishPicking(makePin(target,selector,rect,input));
+ }
  cancel.onclick=()=>finishPicking();
  window.addEventListener('message',async event=>{
   if(event.origin!==config.portal||event.source!==frame.contentWindow||frame.inert)return;
+  if(event.data?.type==='fieldnotes-check-page'){
+   frame.contentWindow?.postMessage({type:'fieldnotes-page-result',id:event.data.id,current:currentPage()===loadedPage},config.portal);
+   return;
+  }
   if(event.data?.type==='fieldnotes-cancel-capture'){
    if(activeCapture&&event.data.id===activeCapture.id)activeCapture.cancelled=true;
    return;
@@ -198,13 +206,13 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
    const request={id,cancelled:false};
    activeCapture=request;
    const page=loadedPage;
-   const isCurrentPage=()=>!request.cancelled&&location.href===page;
+   const isCurrentPage=()=>!request.cancelled&&currentPage()===page;
    try{
     const target=draft&&isCurrentPage()?findAnchor(document,draft,host):null;
     if(!target||!draft)throw new Error('The pinned element is no longer available. Place a new pin.');
     if(navigator.userActivation?.isActive===false)throw new Error('Chrome could not open tab sharing. Click Capture & submit again, or send feedback without a screenshot.');
     reply({type:'fieldnotes-capture-started'});
-    const image=await capture(target,draft,host,isCurrentPage,encode);
+    const image=await capture(target,draft,host,isCurrentPage,encode,project,scroll,measure);
     if(isCurrentPage())reply({type:'fieldnotes-capture-result',image});
    }catch(error){
     const message=(error as Error).name==='NotAllowedError'?'Tab sharing was declined or blocked. Try again or send feedback without a screenshot.':(error as Error).message;
@@ -216,7 +224,7 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
   if(event.data?.type==='fieldnotes-close')close();
   if(event.data?.type==='fieldnotes-clear-pin'){draft=undefined;draftPin.hidden=true;pageChanges.disconnect();}
   if(event.data?.type==='fieldnotes-start-pin'){
-   if(location.href!==loadedPage){loadedPage='';close();return;}
+   if(currentPage()!==loadedPage){loadedPage='';close();return;}
    instructions.textContent=prompt;
    hideForm();button.hidden=true;
    pickerPanel.hidden=false;
@@ -228,11 +236,21 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
  },{capture:true});
  shadow.addEventListener('keydown',event=>{if((event as KeyboardEvent).key==='Escape'&&!frame.inert&&(!activeCapture||activeCapture.cancelled))close();});
  shadow.append(style,drawer,cursorPin,draftPin,issuePin,pickerPanel);document.documentElement.append(host);
- readIssue();
+ function suppress(){
+  host.hidden=true;
+  selection.cancel();pickerPanel.hidden=cursorPin.hidden=true;
+  button.hidden=false;button.setAttribute('aria-expanded','false');
+  if(activeCapture)activeCapture.cancelled=true;
+  hideForm();findIssue.disconnect();window.clearTimeout(locateTimer);
+ }
+ document.addEventListener('fieldnotes-extension-ready',suppress);
+ document.addEventListener('fieldnotes-extension-dismissed',()=>{host.hidden=false;readIssue();});
+ if(document.querySelector('#fieldnote-extension[data-pins-active]'))suppress();
+ else readIssue();
 }
 
 export function visitorWidget(config:WidgetConfig){
  // Some TypeScript transforms add a function-name helper outside serialized functions.
- const widgetArguments=[JSON.stringify(config),selectorForPin.toString(),pinForPoint.toString(),findPinAnchor.toString(),captureViewport.toString(),feedbackPng.toString(),readIssueLocation.toString()];
+ const widgetArguments=[JSON.stringify(config),selectorForPin.toString(),pinForPosition.toString(),findPinAnchor.toString(),captureViewport.toString(),feedbackPng.toString(),readIssueLocation.toString(),selectArea.toString(),positionMarker.toString(),viewportPin.toString(),scrollToPin.toString(),pinBounds.toString()];
  return '(()=>{const __name=value=>value;('+mountVisitorWidget.toString()+')('+widgetArguments.join(',')+');})();';
 }

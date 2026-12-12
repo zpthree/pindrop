@@ -2,8 +2,9 @@
 // extension inside the active dialog, using the top layer for viewport layout.
 export function mountModalAwareHost(host:HTMLElement,shadow:ShadowRoot) {
  host.setAttribute('popover','manual');
- let queued=false;
+ let queued=false,disposed=false;
  const sync=()=>{
+  if(disposed)return;
   queued=false;
   const dialogs=Array.from(document.querySelectorAll<HTMLElement>(':modal,[role="dialog"][aria-modal="true"],[role="alertdialog"][aria-modal="true"]'))
    .filter(element=>!element.closest('[inert]')&&element.getAttribute('aria-hidden')!=='true'&&element.getClientRects().length>0&&getComputedStyle(element).visibility!=='hidden');
@@ -28,9 +29,9 @@ export function mountModalAwareHost(host:HTMLElement,shadow:ShadowRoot) {
  document.addEventListener('close',schedule,true);
  // Keep typing and clicks in extension controls out of page-level modal and
  // shortcut handlers. Native input editing and extension handlers still run.
- for(const event of ['focusin','focusout','keydown','keyup','keypress','beforeinput','input','paste','pointerdown','mousedown','click']){
-  shadow.addEventListener(event,e=>e.stopPropagation());
- }
+ const events=['focusin','focusout','keydown','keyup','keypress','beforeinput','input','paste','pointerdown','mousedown','click'];
+ const stop=(event:Event)=>event.stopPropagation();
+ for(const event of events)shadow.addEventListener(event,stop);
  sync();
- return ()=>{observer.disconnect();document.removeEventListener('toggle',schedule,true);document.removeEventListener('close',schedule,true);};
+ return ()=>{disposed=true;for(const event of events)shadow.removeEventListener(event,stop);observer.disconnect();document.removeEventListener('toggle',schedule,true);document.removeEventListener('close',schedule,true);};
 }

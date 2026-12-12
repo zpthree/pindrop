@@ -2,9 +2,10 @@ import type {PinPosition} from './pin-selection';
 type Pin = {selector:string;signature?:string};
 export type PagePin = PinPosition & {selector:string;signature:string};
 
-export function pinForPoint(target:Element,selector:string,rect:DOMRect,clientX:number,clientY:number):PagePin {
+export function pinForPosition(target:Element,selector:string,rect:DOMRect,input:MouseEvent|PinPosition):PagePin {
  const clamp=(value:number)=>Math.max(0,Math.min(1,value));
- return {selector,x:clamp((clientX-rect.left)/rect.width),y:clamp((clientY-rect.top)/rect.height),signature:target.tagName+':'+(target.textContent||'').trim().slice(0,120)};
+ const position='clientX' in input?{x:clamp((input.clientX-rect.left)/rect.width),y:clamp((input.clientY-rect.top)/rect.height)}:input;
+ return {selector,...position,signature:target.tagName+':'+(target.textContent||'').trim().slice(0,120)};
 }
 
 export function findPinAnchor(root:Document,pin:Pin,excluded:Element):Element|null {
