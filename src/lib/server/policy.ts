@@ -111,7 +111,8 @@ export function reportFilter(params:URLSearchParams) {
  }
  if(params.get('page'))result.page=canonicalPage(params.get('page'));
  if(params.get('origin')){const origin=strictOrigin(params.get('origin'));result.$and=[{page:{$regex:'^'+origin.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'/'}}];}
- if(params.get('q'))result.title={$regex:textInput(params.get('q'),'search',100).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),$options:'i'};
+ const query=params.get('q')?.trim();
+ if(query)result.title={$regex:textInput(query,'search',200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),$options:'i'};
  return result;
 }
 

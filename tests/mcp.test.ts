@@ -169,6 +169,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  await denied(write, 'add_comment', { issue: beta.id, body: 'Wrong project' });
  await denied(read, 'get_issue', { issue: 'https://other.test/inbox/' + created.id });
  await denied(read, 'search_issues', { projectId: other });
+ assert.deepEqual((await call(read,'search_issues',{query:'x'.repeat(200)})).issues,[]);
  const results = await call(read, 'search_issues', { query: 'check', status: 'open' });
  assert.equal(results.total, 1);
  assert.equal(results.issues[0].url, issue);

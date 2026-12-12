@@ -68,6 +68,9 @@ export class Store {
    this.db.collection('projects').createIndex({organizationId:1}),
    this.db.collection('reports').createIndex({organizationId:1,createdAt:-1,_id:-1}),
    this.db.collection('contacts').createIndex({organizationId:1,email:1},{unique:true}),
+   this.db.collection('comments').createIndex({organizationId:1,authorId:1,reportId:1}),
+   this.db.collection('comments').createIndex({organizationId:1,'mentions._id':1,reportId:1}),
+   ...['reporterId','assigneeId','assigneeIds'].map(field=>this.db.collection('reports').createIndex({organizationId:1,[field]:1})),
    this.db.collection('comments').createIndex({reportId:1,createdAt:-1,_id:-1}),
    this.db.collection('notifications').createIndex({recipientId:1,createdAt:-1,_id:-1}),
    this.db.collection('notifications').createIndex({recipientId:1,readAt:1}),
@@ -819,21 +822,37 @@ export class Store {
   }
   return (await this.directory([id]))[0];
  }
- async users(){
-  return (await this.directory()).map(user=>({...presentUser(user),email:user.guest?undefined:user.email,contactEmail:undefined}));
+ async users(ids?:ObjectId[]){
+  return (await this.directory(ids)).map(user=>({...presentUser(user),email:user.guest?undefined:user.email,contactEmail:undefined}));
  }
  async userProfile(id:string,page=1){
   const person=await this.directoryUser(oid(id));
   if(!person)throw new Problem(404,'User not found');
   id=String(person._id);
-  if(!Number.isSafeInteger(page)||page<1)throw new Problem(400,'Invalid profile page');
+  const offset=(page-1)*50;
+  if(!Number.isSafeInteger(page)||page<1||!Number.isSafeInteger(offset))throw new Problem(400,'Invalid profile page');
+  const comments=this.db.collection('comments');
+  const [commented,mentioned]=await Promise.all([
+   comments.distinct('reportId',{...this.scope,authorId:id}),
+   comments.distinct('reportId',{...this.scope,'mentions._id':id})
+  ]);
+  const involved=[...new Set([...commented,...mentioned])]
+   .filter(id=>typeof id==='string'&&/^[a-f0-9]{24}$/.test(id)).map(oid);
   const [result]=await this.db.collection('reports').aggregate([
-   {$match:this.scope},
-   {$project:{screenshot:0}},
-   {$lookup:{from:'comments',let:{reportId:{$toString:'$_id'}},pipeline:[{$match:{...this.scope,$expr:{$eq:['$reportId','$$reportId']},$or:[{authorId:id},{'mentions._id':id}]}},{$project:{authorId:1,mentions:1}}],as:'participation'}},
-   {$set:{involvement:{reported:{$eq:['$reporterId',id]},assigned:{$or:[{$eq:['$assigneeId',id]},{$in:[id,{$ifNull:['$assigneeIds',[]]}]}]},commented:{$in:[id,'$participation.authorId']},mentioned:{$anyElementTrue:{$map:{input:'$participation',as:'comment',in:{$in:[id,{$ifNull:['$$comment.mentions._id',[]]}]}}}}}}},
-   {$match:{$or:[{'involvement.reported':true},{'involvement.assigned':true},{'involvement.commented':true},{'involvement.mentioned':true}]}},
-   {$facet:{feedback:[{$sort:{updatedAt:-1,_id:-1}},{$skip:(page-1)*50},{$limit:50},{$project:{title:1,page:1,projectId:1,status:1,updatedAt:1,involvement:1,visitorSubmitted:1}}],projects:[{$group:{_id:'$projectId',feedbackCount:{$sum:1}}}],total:[{$count:'count'}]}}
+   {$match:{...this.scope,$or:[{reporterId:id},{assigneeId:id},{assigneeIds:id},{_id:{$in:involved}}]}},
+   {$facet:{
+    feedback:[
+     {$sort:{updatedAt:-1,_id:-1}},{$skip:offset},{$limit:50},
+     {$project:{title:1,page:1,projectId:1,status:1,updatedAt:1,visitorSubmitted:1,involvement:{
+      reported:{$eq:['$reporterId',id]},
+      assigned:{$or:[{$eq:['$assigneeId',id]},{$in:[id,{$ifNull:['$assigneeIds',[]]}]}]},
+      commented:{$in:[{$toString:'$_id'},commented]},
+      mentioned:{$in:[{$toString:'$_id'},mentioned]}
+     }}}
+    ],
+    projects:[{$group:{_id:'$projectId',feedbackCount:{$sum:1}}}],
+    total:[{$count:'count'}]
+   }}
   ]).toArray();
   const invites=person.guest?[]:await this.activeExtensionInvitations(person.email);
   const ids=new Set<string>(result.projects.map((project:any)=>project._id));

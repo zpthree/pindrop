@@ -16,11 +16,11 @@
  const pageUrl = toStore(() => page.url);
  export let data;
  let projectId='',status='',assigneeId='',query='',environment='',showNew=false;
- $: projectId=data.filters.projectId;
- $: status=data.filters.status;
- $: assigneeId=data.filters.assigneeId;
- $: environment=data.filters.environment;
- $: query=data.filters.q;
+ let appliedFilters = '';
+ $: if (JSON.stringify(data.filters) !== appliedFilters) {
+  appliedFilters = JSON.stringify(data.filters);
+  ({projectId,status,assigneeId,environment,q:query}=data.filters);
+ }
  $: ({projects,users,reports}=data);
  $: resolvedSearch=(()=>{const params=new URLSearchParams($pageUrl.search);params.delete('page');params.set('status','resolved');return params.toString();})();
  const userById=(id:string|null|undefined)=>id?users.find((u:Record<string,any>)=>u._id===id)||null:null;
@@ -30,7 +30,7 @@
  const pagePath=(value:string)=>{try{return new URL(value).pathname;}catch{return '';}};
  async function applyFilters(){
   const params=new URLSearchParams();
-  for(const [key,value] of Object.entries({projectId,status,assigneeId,q:query,environment}))if(value)params.set(key,value);
+  for(const [key,value] of Object.entries({projectId,status,assigneeId,q:query.trim(),environment:environment.trim()}))if(value)params.set(key,value);
   await goto(inboxUrl('',params.toString()),{reset:false});
  }
  function openReport(event:MouseEvent,id:string){
@@ -40,7 +40,7 @@
  }
 </script>
 <form class="filters" onsubmit={(e) => { e.preventDefault(); applyFilters(); }}>
- <input aria-label="Search titles" placeholder="Search feedback" bind:value={query} />
+ <input aria-label="Search titles" placeholder="Search feedback" maxlength="200" bind:value={query} />
  <ProjectSelect {projects} label="Project filter" hideLabel bind:value={projectId} placeholder="All projects" />
  <select use:searchSelect={status} aria-label="Status filter" bind:value={status}>
   <option value="">Unresolved</option>
@@ -53,7 +53,7 @@
    <option value={user._id}>{user.email}</option>
   {/each}
  </select>
- <input aria-label="Environment filter" placeholder="Environment" bind:value={environment} />
+ <input aria-label="Environment filter" maxlength="100" placeholder="Environment" bind:value={environment} />
  <button class="secondary">Filter</button>
 </form>
 {#if reports.length}

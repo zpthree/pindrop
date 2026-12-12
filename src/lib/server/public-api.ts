@@ -300,7 +300,10 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
      parameters:[
       {name:'projectId',in:'query',schema:{type:'string'}},
       {name:'assigneeId',in:'query',schema:{type:'string'},description:'Filter to issues assigned to a workspace member user ID.'},
-      {name:'status',in:'query',schema:{type:'string',enum:['open','in_progress','resolved']}},
+      {name:'assigneeIds',in:'query',style:'form',explode:false,schema:{type:'array',maxItems:20,items:{type:'string'}}},
+      {name:'page',in:'query',schema:{type:'string',format:'uri'}},
+      {name:'origin',in:'query',schema:{type:'string',format:'uri'}},
+      {name:'status',in:'query',schema:{type:'string',enum:['open','in_progress','resolved','unresolved','all']}},
       {name:'environment',in:'query',schema:{type:'string'}},
       {name:'source',in:'query',schema:{type:'string'}},
       {name:'externalId',in:'query',schema:{type:'string'}},
