@@ -23,14 +23,14 @@
  }
 </script>
 
-<FeedbackDialog title="New feedback" {onClose}>
+<FeedbackDialog title="New feedback" {onClose} lockClose={$action.busy}>
  <form onsubmit={event => { event.preventDefault(); action.run(saveReport); }}>
   <ProjectSelect {projects} label="Project" bind:value={projectId} required />
   <label>Title<input bind:value={title} required maxlength="200" placeholder="What needs attention?" /></label>
-  <label>Page or file URL<input type="url" bind:value={page} required placeholder="https://example.com/page" /></label>
+  <label>Page or file URL<input type="url" bind:value={page} required placeholder="https://example.com/page" aria-describedby="feedback-url-hint" /></label>
+  <small id="feedback-url-hint">Local files can use file:/// URLs.</small>
   <label>Environment<input bind:value={environment} required maxlength="80" /></label>
   <label>Description<textarea bind:value={description} maxlength="10000" placeholder="What happened? What did you expect?"></textarea></label>
-  <small>Local files can use file:/// URLs.</small>
   <FormMessages error={$action.error} />
   <button disabled={$action.busy || !projects.length}>Create feedback</button>
  </form>

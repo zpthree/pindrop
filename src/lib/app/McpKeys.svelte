@@ -21,6 +21,7 @@
  let read = true, write = false;
  let created: { key: { _id: string; name: string }; token: string } | null = null;
  let loadedKeys = keys;
+ let observed = false;
  let heading: HTMLElement;
  let preview = false;
  let showCode = false;
@@ -31,11 +32,13 @@
  $: locked = $creation.busy || !!created;
  $: if (keys !== loadedKeys) {
   loadedKeys = keys;
-  if (created && !keys.some(key => key._id === created?.key._id)) done();
+  if (created && keys.some(key => key._id === created?.key._id)) observed = true;
+  else if (created && observed) done();
  }
 
  function done() {
   created = null;
+  observed = false;
   preview = false;
   showCode = false;
   write = false;

@@ -1,25 +1,13 @@
-<script module lang="ts">
- export type Access = {
-  _id: string;
-  name: string;
-  prefix: string;
-  projectId: string | null;
-  scopes: string[];
-  createdAt: string;
-  lastUsedAt: string | null;
-  expiresAt: string | null;
-  revokedAt?: string;
-  personal?: boolean;
-  inactive?: boolean;
- };
-</script>
-
 <script lang="ts">
+ import type { Access } from './access';
+ import { useConfirmation } from '#lib/app/ConfirmationDialog.svelte';
  import { invalidate } from '$app/navigation';
  import { api } from './api';
  import { createFormAction } from './action';
  import { formatDate, projectName, type Project } from './feedback';
  import FormMessages from './FormMessages.svelte';
+
+ const ask = useConfirmation();
 
  export let keys: Access[];
  export let projects: Project[];
@@ -32,11 +20,13 @@
   return scopes.includes('issues:read') ? 'Read only' : 'Post only';
  }
 
- function revoke(key: Access) {
+ async function revoke(key: Access) {
   const disconnect = mcp && !key.personal;
-  if (mcp && !confirm(disconnect
-   ? `Disconnect “${key.name}”? The app will lose access to this project immediately.`
-   : `Revoke “${key.name}”? Apps using this key will lose access immediately.`)) return;
+  if (!await ask({
+   title: disconnect ? `Disconnect “${key.name}”?` : `Revoke “${key.name}”?`,
+   message: disconnect ? 'The app will lose access to this project immediately.' : 'Apps using this key will lose access immediately.',
+   label: disconnect ? 'Disconnect' : 'Revoke key'
+  })) return;
   return action.run(async () => {
    await api((key.personal ? 'mcp-keys/' : 'api-keys/') + key._id, 'DELETE', {});
    await invalidate(mcp ? 'app:mcp-keys' : 'app:api-keys');

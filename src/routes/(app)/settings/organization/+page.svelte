@@ -7,12 +7,19 @@
 
  export let data: PageData;
  const action = createFormAction();
- $: name = data.organization.name as string;
+ let saved = data.organization;
+ let name = saved.name as string;
+ $: if (saved !== data.organization) {
+  if (saved.id !== data.organization.id || name === saved.name) name = data.organization.name;
+  saved = data.organization;
+ }
 
  function save() {
   return action.run(async () => {
+   const submitted = name;
    await api('organizations/' + data.organization.id + '/rename', 'PATCH', { name });
    await invalidate('app:workspace');
+   if (name === submitted) name = data.organization.name;
    return 'Organization name saved.';
   });
  }
