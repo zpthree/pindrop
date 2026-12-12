@@ -26,6 +26,16 @@ services:
         condition: service_healthy
     networks: [database, egress]
     restart: unless-stopped
+  cloudflared:
+    image: cloudflare/cloudflared:2026.12.0
+    profiles: [cloudflare]
+    command: ["tunnel", "--no-autoupdate", "run", "--url", "http://portal:3000", "${CLOUDFLARE_TUNNEL_ID:-}"]
+    environment:
+      TUNNEL_CRED_CONTENTS: ${CLOUDFLARE_TUNNEL_CREDENTIALS:-}
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on: [portal]
+    networks: [egress]
+    restart: unless-stopped
   mongo:
     image: mongo:7
     environment:

@@ -4,13 +4,13 @@
 
 ## Docker Compose
 
-Use a host with Docker Compose and an HTTPS reverse proxy. The supplied [Compose file](../compose.yaml) runs the Node app and MongoDB 7. MongoDB stores its files in `./mongo_data/` beside `compose.yaml` and stays on a private network. Only the web app publishes a port.
+Use a host with Docker Compose and either [Cloudflare Tunnel](#cloudflare-tunnel) or an HTTPS reverse proxy. The supplied [Compose file](../compose.yaml) runs the Node app and MongoDB 7. MongoDB stores its files in `./mongo_data/` beside `compose.yaml` and stays on a private network. Only the web app publishes a port.
 
 **Existing installation?** [Create database users](#enable-mongodb-authentication-on-existing-data) before starting the new stack. If upgrading from the named volume, [move your existing data](#move-an-existing-mongodb-volume) before starting the new configuration. An empty directory starts a fresh database.
 
 1. Copy [.env.example](../.env.example) to `.env` on the host and restrict access with `chmod 600 .env`. Keep production secrets out of Git, images, and build logs.
 2. Set the values below. Keep `PRIVATE_DEV_SETUP=false`, `DEV_FILE_MAIL=false`, and `MAILPIT_API_URL` empty.
-3. Forward the public HTTPS origin to `http://127.0.0.1:3000`, replacing `3000` with your chosen `APP_PORT`. Preserve the host, allow uploads of at least 11,000,000 bytes, and set the outgoing `X-Forwarded-For` header to the connecting client address. For a single Nginx proxy, use `proxy_set_header X-Forwarded-For $remote_addr;`. Keep the Node port private so requests cannot skip the proxy.
+3. [Configure Cloudflare Tunnel](#cloudflare-tunnel) or forward the public HTTPS origin through a host proxy to `http://127.0.0.1:3000`, replacing `3000` with your chosen `APP_PORT`. For a host proxy, preserve the host, allow uploads of at least 11,000,000 bytes, and set the outgoing `X-Forwarded-For` header to the connecting client address. For a single Nginx proxy, use `proxy_set_header X-Forwarded-For $remote_addr;`. Keep the Node port private so requests cannot skip the proxy.
 4. Run `docker compose up -d --build` and check `docker compose ps`. Open `/login` on the public origin and sign in with the bootstrap address. Verify delivery and the admin role before inviting teammates.
 
 | Setting | How to choose it |
@@ -29,6 +29,15 @@ Use a host with Docker Compose and an HTTPS reverse proxy. The supplied [Compose
 | `MAIL_FROM` | Use a [confirmed Postmark sender](https://postmarkapp.com/developer/user-guide/send-email-with-api/send-a-single-email), such as `pindrop <feedback@example.com>`. Optional with staging Mailpit. |
 
 Production sends sign-in emails, access requests, team invitations and review guides through the [Postmark API](https://postmarkapp.com/developer/api/email-api). Allow outbound HTTPS to `api.postmarkapp.com`. Each recipient receives a separate message on the default transactional stream. The app disables click and open tracking to keep sign-in and review links intact.
+
+### Cloudflare Tunnel
+
+Set `COMPOSE_PROFILES=cloudflare` in the production `.env` and set `APP_ORIGIN` to your public HTTPS origin. Choose one way to authenticate the connector.
+
+- **[Locally managed tunnel](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/create-local-tunnel/)** — Set `CLOUDFLARE_TUNNEL_ID` to the tunnel UUID. Set `CLOUDFLARE_TUNNEL_CREDENTIALS` to the contents of its matching `<UUID>.json` file on one line, enclosed in single quotes. Leave `CLOUDFLARE_TUNNEL_TOKEN` blank. Route the public hostname to the tunnel with `cloudflared tunnel route dns <UUID> <hostname>` on the machine you used to create it.
+- **[Dashboard-managed tunnel](https://developers.cloudflare.com/tunnel/reference/run-parameters/#token)** — Set `CLOUDFLARE_TUNNEL_TOKEN` to the tunnel token and leave the ID and JSON fields blank. In Cloudflare, route the public hostname to `http://portal:3000`.
+
+Run `docker compose up -d --build` and check `docker compose logs --tail=50 cloudflared` for registered connections. Verify `/login` on your public hostname. The connector reaches the portal on the Docker network, so changing `APP_PORT` does not change the tunnel destination. Only the connector receives the tunnel credentials.
 
 ### Approve a new organization
 
