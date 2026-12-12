@@ -115,6 +115,18 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.equal(fullKey.key.prefix,fullKey.token.slice(0,12));
   assert.ok(!('hash' in fullKey.key));
 
+  const unsupported=await fetch(origin+'/api/v1/issues',{method:'DELETE'});
+  assert.equal(unsupported.status,405);
+  assert.equal(unsupported.headers.get('access-control-allow-origin'),'*');
+  assert.equal((await unsupported.json()).code,'METHOD_NOT_ALLOWED');
+  for(const type of ['', 'application/json-extra']){
+   const headers=new Headers({'X-API-Key':fullKey.token});
+   if(type)headers.set('Content-Type',type);
+   const bad=await fetch(origin+'/api/v1/issues',{method:'POST',headers});
+   assert.equal(bad.status,415);
+   assert.equal((await bad.json()).code,'UNSUPPORTED_MEDIA_TYPE');
+  }
+
   // Verify raw secret is never stored in MongoDB.
   const storedKey=await store.db.collection('apiKeys').findOne({_id:oid(fullKey.key._id)});
   assert.ok(storedKey);
@@ -152,7 +164,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   const screenshot='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
   const createRes=await fetch(origin+'/api/v1/issues',{
    method:'POST',
-   headers:{'X-API-Key':writeOnly.token,'Content-Type':'application/json','Idempotency-Key':'ZD-1001'},
+   headers:{'X-API-Key':writeOnly.token,'Content-Type':'Application/JSON; charset=UTF-8','Idempotency-Key':'ZD-1001'},
    body:JSON.stringify({
     title:'Billing page throws 500',
     description:'Customer got an internal error clicking Export CSV.',

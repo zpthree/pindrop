@@ -1,3 +1,4 @@
+import { mediaType } from './media-type.js';
 import {DEFAULT_BRANDING} from '../branding.js';
 import {Problem,type ApiKeyScope} from './policy.js';
 import type {ApiKey,Store} from './store.js';
@@ -55,7 +56,7 @@ export async function readBoundedText(request:Request,maxBytes:number){
    const {done,value}=await reader.read();
    if(done)break;
    total+=value.length;
-   if(total>maxBytes){reader.releaseLock();throw new Problem(413,`Payload too large (${maxBytes} bytes max)`,'PAYLOAD_TOO_LARGE');}
+   if(total>maxBytes){await reader.cancel().catch(()=>{});throw new Problem(413,`Payload too large (${maxBytes} bytes max)`,'PAYLOAD_TOO_LARGE');}
    chunks.push(value);
   }
  }
@@ -63,7 +64,7 @@ export async function readBoundedText(request:Request,maxBytes:number){
 }
 
 export async function readJsonObject(request:Request,maxBytes=2900000):Promise<Record<string,any>>{
- if(!request.headers.get('content-type')?.startsWith('application/json'))throw new Problem(415,'Content-Type: application/json required','UNSUPPORTED_MEDIA_TYPE');
+ if(mediaType(request) !== 'application/json')throw new Problem(415,'Content-Type: application/json required','UNSUPPORTED_MEDIA_TYPE');
  const raw=await readBoundedText(request,maxBytes);
  let body:unknown;
  try{body=JSON.parse(raw||'{}');}

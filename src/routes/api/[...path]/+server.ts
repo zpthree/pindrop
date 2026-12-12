@@ -1,3 +1,4 @@
+import { mediaType } from '#lib/server/media-type.ts';
 import type {RequestHandler} from './$types';
 import {json} from '@sveltejs/kit';
 import {getStore} from '#lib/server/db.ts';
@@ -25,9 +26,9 @@ const handler:RequestHandler=async(event)=>{
   const root=await getStore();let store=root;const path=params.path||'';const method=request.method;
   let body:any={};
   if(['POST','PATCH','DELETE'].includes(method)){
-   if(!request.headers.get('content-type')?.startsWith('application/json'))throw new Problem(415,'JSON required');
+   if(mediaType(request) !== 'application/json')throw new Problem(415,'JSON required');
    const reader=request.body?.getReader();let total=0;const chunks:Uint8Array[]=[];
-   if(reader){while(true){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>2900000){await reader.cancel();throw new Problem(413,'Payload too large');}chunks.push(value);}}
+   if(reader){while(true){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>2900000){await reader.cancel().catch(()=>{});throw new Problem(413,'Payload too large');}chunks.push(value);}}
    try{body=JSON.parse(Buffer.concat(chunks).toString()||'{}');}catch{throw new Problem(400,'Invalid JSON');}
    if(!body||typeof body!=='object'||Array.isArray(body))throw new Problem(400,'JSON object required');
   }
@@ -209,6 +210,9 @@ const handler:RequestHandler=async(event)=>{
    if(method==='POST'&&sub==='comments')return reply(await store.addComment(user,id,body.body),201);
   }
   throw new Problem(404,'Endpoint not found');
- }catch(error){const known=error instanceof Problem;return json({error:known?error.message:'Service unavailable; check private server configuration'},{status:known?error.status:503,headers});}
+ }catch(error){
+  const known=error instanceof Problem;
+  if(!known)console.error('Portal API failure',request.method,params.path?.split('/')[0],error instanceof Error?error.name:'unknown');
+  return json({error:known?error.message:'Service unavailable; check private server configuration'},{status:known?error.status:503,headers});}
 };
 export const GET=handler;export const POST=handler;export const PATCH=handler;export const DELETE=handler;export const OPTIONS=handler;
