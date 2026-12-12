@@ -24,12 +24,17 @@
  export let data;
  let showReview = false, reviewProject = '', showNew = false;
  let showNewProject = false;
- let unreadNotifications = 0;
+ let loadedCount = data.notificationsMeta;
+ let unreadNotifications = loadedCount.unreadCount;
 
  $: branding = data.branding ?? DEFAULT_BRANDING;
  $: user = data.user;
  $: projects = data.projects;
- $: unreadNotifications = data.unreadNotifications ?? 0;
+ // A child navigation can replace data without reloading the layout.
+ $: if (loadedCount !== data.notificationsMeta) {
+  loadedCount = data.notificationsMeta;
+  unreadNotifications = loadedCount.unreadCount;
+ }
  $: projectId = $pageUrl.searchParams.get('projectId') || '';
  $: pathname = $pageUrl.pathname;
  $: view = pathname.startsWith('/inbox') ? 'feedback' : pathname.split('/')[1];
@@ -50,12 +55,15 @@
    const now = Date.now();
    if (now - lastCheck < 10_000) return;
    lastCheck = now;
+   const startedWith = loadedCount;
    try {
     const response = await fetch('/api/notifications/unread-count');
     if (!response.ok) return;
     const payload = await response.json();
+    if (startedWith !== loadedCount) return;
     if (typeof payload.unreadCount === 'number' && payload.unreadCount !== unreadNotifications) {
-     unreadNotifications = payload.unreadCount;
+     if (view === 'notifications') await invalidate('app:notifications');
+     else unreadNotifications = payload.unreadCount;
     }
    } catch {}
   };

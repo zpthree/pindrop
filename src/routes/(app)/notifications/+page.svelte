@@ -3,8 +3,8 @@
  import EmptyState from '#lib/app/EmptyState.svelte';
  import StatusBadge from '#lib/app/StatusBadge.svelte';
  import { formatDate, projectName } from '#lib/app/feedback.ts';
- import { goto, invalidate } from '$app/navigation';
- import MentionText from '#lib/MentionText.svelte';
+ import { beforeNavigate, goto, invalidate } from '$app/navigation';
+ import CommentMarkdown from '#lib/CommentMarkdown.svelte';
  import UserAvatar from '#lib/UserAvatar.svelte';
  import { api, inboxUrl } from '#lib/app/api.ts';
 
@@ -12,7 +12,19 @@
 
  type Item = Record<string, any>;
 
- let busyId = '';
+ let pending = new Set<string>();
+ let navigation = 0;
+ beforeNavigate(() => { navigation++; });
+
+ function begin(id: string) {
+  if (pending.has(id) || markingAll) return false;
+  pending = new Set(pending).add(id);
+  return true;
+ }
+ function finish(id: string) {
+  pending.delete(id);
+  pending = new Set(pending);
+ }
  let markingAll = false;
  let error = '';
 
@@ -31,6 +43,10 @@
   { id: 'mention', label: 'Mentions' },
   { id: 'assignment', label: 'Assignments' }
  ] as const;
+
+ function notificationUrl(item:Item) {
+  return inboxUrl(item.reportId)+(item.commentId?'?comment='+item.commentId+'#comment-'+item.commentId:'');
+ }
 
  function filterHref(id: string) {
   return id === 'all' ? '/notifications' : '/notifications?filter=' + id;
@@ -61,20 +77,20 @@
  }
 
  async function toggleRead(item: Item) {
+  if (!begin(item._id)) return;
   error = '';
-  busyId = item._id;
   try {
    await api('notifications/' + item._id, 'PATCH', { read: !item.readAt });
    await invalidate('app:notifications');
   } catch (e) {
    error = (e as Error).message || 'Could not update notification.';
   } finally {
-   busyId = '';
+   finish(item._id);
   }
  }
 
  async function markAllRead() {
-  if (!unreadCount || markingAll) return;
+  if (!unreadCount || markingAll || pending.size > 0) return;
   error = '';
   markingAll = true;
   try {
@@ -91,17 +107,17 @@
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return;
   if (item.readAt) return;
   event.preventDefault();
+  if (!begin(item._id)) return;
+  const current = ++navigation;
   error = '';
-  busyId = item._id;
   try {
    await api('notifications/' + item._id, 'PATCH', { read: true });
-   await invalidate('app:notifications');
   } catch {
    // Still navigate even if marking read failed transiently.
   } finally {
-   busyId = '';
+   finish(item._id);
   }
-  await goto(inboxUrl(item.reportId));
+  if (current === navigation) await goto(notificationUrl(item), { invalidate: ['app:notifications'] });
  }
 </script>
 
@@ -125,7 +141,7 @@
  <button
   type="button"
   class="secondary mark-all-btn"
-  disabled={!unreadCount || markingAll}
+  disabled={!unreadCount || markingAll || pending.size > 0}
   onclick={markAllRead}
  >
   {markingAll ? 'Marking read…' : 'Mark all as read'}
@@ -168,14 +184,14 @@
         <strong>{actorName(item)}</strong>
        {/if}
        {item.kind === 'mention' ? ' mentioned you on ' : ' assigned '}
-       <a class="report-link" href={inboxUrl(item.reportId)} onclick={(e) => openNotification(e, item)}>{item.reportTitle}</a>
+       <a class="report-link" href={notificationUrl(item)} onclick={(e) => openNotification(e, item)}>{item.reportTitle}</a>
        {#if item.kind !== 'mention'}{' '}to you{/if}
       </p>
      </div>
 
      {#if item.kind === 'mention' && item.commentBody}
       <blockquote class="comment-excerpt">
-       <MentionText body={item.commentBody} mentions={item.mentions || []} />
+       <CommentMarkdown linkImages docId={item._id} body={item.commentBody} mentions={item.mentions || []} />
       </blockquote>
      {/if}
 
@@ -192,7 +208,7 @@
      <button
       type="button"
       class="secondary read-toggle"
-      disabled={busyId === item._id || markingAll}
+      disabled={pending.has(item._id) || markingAll}
       onclick={() => toggleRead(item)}
      >
       {item.readAt ? 'Mark unread' : 'Mark read'}
