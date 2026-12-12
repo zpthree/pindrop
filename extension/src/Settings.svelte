@@ -7,8 +7,16 @@
  import FormMessages from '../../src/lib/app/FormMessages.svelte';
  import {onMount} from 'svelte';
  const privacyUrl=new URL('/chrome-extension-privacy',import.meta.env.VITE_PORTAL_ORIGIN).href;
- let ready=false,busy=false,paired=false,activeByDefault=false,hideBubble=false,permissionGranted=false,error='',notice='',projectName='',shortcut='Not assigned';
+ let ready=false,busy=false,paired=false,activeByDefault=false,permissionGranted=false,error='',notice='',projectName='',shortcut='Not assigned';
  let signingOut=false;
+ async function signIn(){
+  busy=true;error='';notice='';
+  try{
+   const result=await chrome.runtime.sendMessage({type:'sign-in'});
+   if(result.error)throw new Error(result.error);
+  }catch(cause){error=(cause as Error).message;}
+  finally{busy=false;}
+ }
  async function signOut(){
   signingOut=true;error='';notice='';
   try{
@@ -26,11 +34,17 @@
  async function loadShortcut(){try{shortcut=(await chrome.commands.getAll()).find(command=>command.name==='set-pin')?.shortcut||'Not assigned';}catch{shortcut='Not assigned';}}
  onMount(()=>{
   void (async()=>{try{
+   const {extensionError}=await chrome.storage.session.get('extensionError');
+   if(typeof extensionError==='string'){error=extensionError;await chrome.storage.session.remove('extensionError');}
    const result=await chrome.runtime.sendMessage({type:'preferences'});if(result.error)throw new Error(result.error);
-   ({paired,activeByDefault,hideBubble=false,permissionGranted,origins,patterns}=result);projectName=result.projectName||'';
+   ({paired,activeByDefault,permissionGranted,origins,patterns}=result);projectName=result.projectName||'';
    if(paired){const profile=await chrome.runtime.sendMessage({type:'profile'});if(profile.error)throw new Error(profile.error);firstName=profile.user.firstName||'';lastName=profile.user.lastName||'';username=profile.user.username||'';}
   }catch(cause){error=(cause as Error).message;paired=!!(await chrome.storage.local.get('token')).token;}finally{ready=true;}})();
   const authChanged=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{
+   if(area==='session'&&typeof changes.extensionError?.newValue==='string'){
+    error=changes.extensionError.newValue;notice='';
+    void chrome.storage.session.remove('extensionError');
+   }
    if(area==='local'&&changes.token){
     if(changes.token.newValue)location.reload();
     else paired=false;
@@ -44,20 +58,31 @@
   busy=true;error='';notice='';
   try{
    // Keep the permission request in the button's user gesture.
-   if(activeByDefault&&!hideBubble&&!await chrome.permissions.request({origins:patterns}))throw new Error('Site access was declined. Your saved setting has not changed.');
-   const result=await chrome.runtime.sendMessage({type:'save-preferences',activeByDefault,hideBubble});if(result.error)throw new Error(result.error);
-   permissionGranted=activeByDefault;notice='Settings saved.';
+   if(activeByDefault&&!await chrome.permissions.request({origins:patterns}))throw new Error('Site access was declined. Your saved setting has not changed.');
+   const result=await chrome.runtime.sendMessage({type:'save-preferences',activeByDefault});if(result.error)throw new Error(result.error);
+   permissionGranted=patterns.length>0&&await chrome.permissions.contains({origins:patterns});notice='Settings saved.';
   }catch(cause){error=(cause as Error).message;}finally{busy=false;}
  }
 </script>
 
 <header class="extension-header">
  <div class="extension-brand"><BrandMark size="sm" /></div>
+ {#if paired}
+  <button class="secondary" title="You’ll stay signed in to the web app." disabled={signingOut} onclick={signOut}>
+   {signingOut?'Signing out…':'Sign out'}
+  </button>
+ {/if}
 </header>
 <main class="settings-main">
  <h1>Settings</h1>
  <p class="section-lead">Manage the pindrop extension in this browser.</p>
- {#if paired}
+ {#if ready&&!paired}
+  <section class="settings-section" aria-label="Account">
+   <p>Sign in to place pins and configure automatic activation.</p>
+   <button disabled={busy} onclick={signIn}>Sign in</button>
+   <FormMessages {error} {notice} />
+  </section>
+ {:else if paired}
   <section class="settings-section" aria-labelledby="profile-heading">
    <h2 id="profile-heading">Your profile</h2>
    <form class="settings-form" onsubmit={event=>{event.preventDefault();void saveProfile();}}>
@@ -70,31 +95,25 @@
     <button disabled={profileBusy}>Save profile</button>
     <FormMessages error={profileError} notice={profileNotice} />
    </form>
-   <button class="secondary sign-out" disabled={signingOut} onclick={signOut}>{signingOut?'Signing out…':'Sign out'}</button>
-   <small class="field-hint">You’ll stay signed in to the web app.</small>
   </section>
  {/if}
  <section class="settings-section" aria-labelledby="appearance-heading">
   <h2 id="appearance-heading">Appearance</h2>
-  <p class="sub-lead">Auto follows your system theme. Changes apply immediately to the extension and feedback sidebar.</p>
+  <p class="sub-lead">Auto follows your system theme. Changes apply immediately to the extension and pins.</p>
   <ThemeCards value={$appearance} disabled={savingTheme} onChange={saveTheme} />
   <FormMessages error={themeError} />
  </section>
+ {#if paired}
  <section class="settings-section" aria-labelledby="activation-heading">
   <h2 id="activation-heading">Automatic activation</h2>
-  {#if !ready}<p>Loading settings…</p>
-  {:else if !paired}<p>Sign in from the extension icon to configure automatic activation.</p>
-  {:else}
-   <label class="toggle"><input type="checkbox" bind:checked={hideBubble} disabled={busy}/> Hide feedback tab</label>
-   <p>Use the extension button to toggle a temporary sidebar on the right. It closes when you reload or leave the page. Automatic activation is paused while the tab is hidden.</p>
-   <label class="toggle"><input type="checkbox" bind:checked={activeByDefault} disabled={busy||hideBubble||!origins.length}/> Active by default</label>
-   <p>Show the feedback tab on any website, including after restarting your browser. The sidebar stays collapsed until you open it. When off, click the extension icon to activate a newly opened site.</p>
+   <label class="toggle"><input type="checkbox" bind:checked={activeByDefault} disabled={busy||!origins.length}/> Active by default</label>
+   <p>Show saved pins on websites automatically. When off, use the pinning shortcut to start on a new site.</p>
    {#if projectName}<p>Capture notes on any website and save them to <strong>{projectName}</strong>.</p>{/if}
-   {#if activeByDefault&&!hideBubble&&!permissionGranted}<p class="info">Chrome will ask you to allow access to all websites when you save.</p>{/if}
+   {#if activeByDefault&&!permissionGranted}<p class="info">Chrome will ask you to allow access to all websites when you save.</p>{/if}
    <button onclick={save} disabled={busy}>{busy?'Saving…':'Save settings'}</button>
-  {/if}
   <FormMessages {error} {notice} />
  </section>
+ {/if}
  <section class="settings-section" aria-labelledby="shortcut-heading">
   <h2 id="shortcut-heading">Pinning shortcut</h2>
   <p>Place a feedback pin with <kbd>{shortcut}</kbd></p>
@@ -109,7 +128,6 @@
  footer {margin-top:32px;font-size:14px}
  .settings-section + .settings-section {margin-top:32px;padding-top:28px;border-top:1px solid var(--fn-border)}
  .settings-section p {margin:4px 0 16px}
- .sign-out {margin:20px 0 6px}
  .names {display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:16px}
  kbd {display:inline-block;background:var(--fn-canvas);color:var(--fn-ink);border:1px solid var(--fn-border);border-radius:var(--fn-radius);padding:4px 8px}
  @media(max-width:520px) {

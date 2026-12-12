@@ -62,10 +62,12 @@ In desktop Chrome, **Capture & submit** asks you to share the current tab. Captu
 
 ## Chrome extension
 
-The extension is optional. Sign-in requires a development server with `PRIVATE_DEV_SETUP=true` and a non-production `APP_ENV`. The [local preview](../README.md#run-locally) supplies these settings. The production server disables extension sign-in.
+The optional extension supports sign-in only on a development server with `PRIVATE_DEV_SETUP=true` and `APP_ENV=development` (the default when unset). The [local preview](../README.md#run-locally) supplies these settings. Staging, test, and production environments disable extension sign-in.
 
 1. Start the local preview. In another terminal, run `npm run build:extension` from the repository root.
 2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select `extension/dist/`.
-3. Open the extension and select **Sign in**. Finish signing in through the browser tab, then open the extension on a project website. For local files, grant the extension file URL access in Chrome.
+3. Open **Settings** in the extension toolbar and select **Sign in**. In the browser tab, check the email address and select **Connect extension**. If it shows the wrong account, close the tab and switch accounts before trying again.
+4. On a website, open the toolbar and select **Show pins**. If you have multiple projects, choose which project to view. Select **Drop pin** to mark a point or drag across an area.
+5. For local files, grant the extension file URL access in Chrome. Open the toolbar on the file to review existing feedback or add a note.
 
 The build reads `APP_ORIGIN` and also produces `extension/pindrop-extension.zip`. If the origin changes, rebuild and reload the extension.

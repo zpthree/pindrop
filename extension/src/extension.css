@@ -18,17 +18,6 @@
  background:repeating-linear-gradient(to right,var(--fn-border) 0 10px,transparent 10px 16px);
 }
 .extension-brand {display:inline-flex;align-items:center;font-size:18px;line-height:1.15}
-.dashboard .icon-control {
- display:inline-grid;
- place-items:center;
- width:36px;
- height:36px;
- padding:7px;
- background:transparent;
- color:var(--fn-body);
-}
-.icon-control svg {display:block;width:20px;height:20px;pointer-events:none}
-.dashboard .icon-control:hover {background:var(--fn-soft);color:var(--fn-accent-ink);filter:none}
 .dashboard .toggle {
  display:flex;
  align-items:center;
@@ -37,7 +26,6 @@
  cursor:pointer;
 }
 .dashboard .toggle input {flex:none;width:16px;height:16px;margin:0;accent-color:var(--fn-accent)}
-.dashboard .resolved-toggle {font-weight:500;color:var(--fn-body)}
 .dashboard :is(input,textarea):not([type=checkbox]) {font-weight:400}
 .dashboard [aria-label="Mention suggestions"] button {
  padding:6px 10px;
