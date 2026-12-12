@@ -10,4 +10,4 @@ node_modules
 build
 .svelte-kit
 extension/dist
-static/field-notes-extension.zip
+extension/pindrop-extension.zip
