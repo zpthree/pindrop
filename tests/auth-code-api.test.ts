@@ -28,17 +28,68 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   // A valid portal session cannot create device codes or issue old sign-in links.
   const sessionCookie=cookie.split(';')[0];
   const before=new Set(await readdir('.private-mail'));
-  for(const path of ['extension/sign-in','invitations','invitations/'+'a'.repeat(43)+'/request','pair/exchange']){
+  for(const path of ['extension/sign-in','invitations','invitations/'+'a'.repeat(43)+'/request','pair/request','pair/exchange']){
    const response=await fetch(origin+'/api/'+path,{method:'POST',headers:{Origin:portalOrigin,Cookie:sessionCookie,'Content-Type':'application/json'},body:'{}'});
    assert.equal(response.status,404,path);
   }
   assert.equal((await readdir('.private-mail')).length,before.size);
   const {bundledExtensionOrigin}=await import('../src/lib/server/bundled-extension.js');
+  // Private previews allow the packaged worker, without ever accepting its portal cookies.
+  const other='chrome-extension://'+'a'.repeat(32);
+  for(const path of ['me','projects']){
+   const preflight=(Origin:string)=>fetch(origin+'/api/'+path,{method:'OPTIONS',headers:{Origin,
+    'Access-Control-Request-Method':'GET','Access-Control-Request-Headers':'authorization,x-fieldnote-extension'}});
+   const allowed=await preflight(bundledExtensionOrigin);
+   assert.equal(allowed.status,204);
+   assert.equal(allowed.headers.get('access-control-allow-origin'),bundledExtensionOrigin);
+   assert.equal(allowed.headers.get('access-control-allow-credentials'),null);
+   assert.match(allowed.headers.get('access-control-allow-headers')!,/Authorization.*X-Fieldnote-Extension/i);
+   const blocked=await preflight(other);
+   assert.equal(blocked.status,403);assert.equal(blocked.headers.get('access-control-allow-origin'),null);
+   assert.equal((await fetch(origin+'/api/'+path,{headers:{Origin:bundledExtensionOrigin,Cookie:sessionCookie}})).status,401);
+  }
   assert.equal((await post('pair/exchange',{},bundledExtensionOrigin)).status,403);
   for(const header of ['Origin','X-Fieldnote-Extension']){
    const request=await fetch(origin+'/api/me',{headers:{Cookie:sessionCookie,Authorization:'Bearer '+'a'.repeat(43),[header]:bundledExtensionOrigin}});
-   assert.equal(request.status,403);
+   assert.equal(request.status,401);
+   assert.equal(request.headers.get('access-control-allow-origin'),bundledExtensionOrigin);
   }
+  const project=await fetch(origin+'/api/projects',{method:'POST',headers:{Origin:portalOrigin,Cookie:sessionCookie,'Content-Type':'application/json'},body:JSON.stringify({name:'Preview',origins:['https://sample.test']})});
+  assert.equal(project.status,201);
+  const callback='/auth/extension-callback?state='+'a'.repeat(64);
+  const login=await fetch(origin+callback,{redirect:'manual'});
+  assert.equal(login.status,303);
+  assert.equal(login.headers.get('location'),'/login?next='+encodeURIComponent(callback));
+  const web={Cookie:sessionCookie,Origin:portalOrigin,'Content-Type':'application/json'};
+  const mint=(headers:Record<string,string>=web)=>fetch(origin+callback,{method:'POST',headers,body:'{}'});
+  assert.equal((await fetch(origin+callback+'&extra=1',{headers:web})).status,400);
+  assert.equal((await mint({...web,Origin:'https://evil.test'})).status,403);
+  assert.equal((await mint({...web,Cookie:''})).status,401);
+  const page=await fetch(origin+callback,{headers:web});
+  assert.equal(page.status,200);
+  assert.equal(page.headers.get('referrer-policy'),'no-referrer');
+  assert.match(page.headers.get('cache-control')!,/no-store/);
+  assert.equal(await db.collection('devices').countDocuments(),0);
+  const issued=await mint();assert.equal(issued.status,200);
+  const device=await issued.json();assert.equal(device.user,payload.user._id);
+  assert.match(device.token,/^[A-Za-z0-9_-]{43}$/);
+  assert.ok(!sessionCookie.includes(device.token));
+  const otherDevice=await (await mint()).json();
+  assert.notEqual(otherDevice.token,device.token);
+  const deviceGet=(path:string,header='Origin',token=device.token)=>fetch(origin+'/api/'+path,{headers:{[header]:bundledExtensionOrigin,Authorization:'Bearer '+token}});
+  assert.equal((await (await deviceGet('me')).json()).user.email,'admin@example.test');
+  const projects=await (await deviceGet('projects','X-Fieldnote-Extension')).json();
+  assert.equal(projects.length,1);assert.equal(projects[0]._id,(await project.json())._id);
+  assert.equal((await deviceGet('api-keys')).status,403);
+  assert.equal((await deviceGet('organizations')).status,403);
+  const logout=await fetch(origin+'/api/auth/logout',{method:'POST',headers:{...web,Origin:bundledExtensionOrigin,Authorization:'Bearer '+device.token},body:'{}'});
+  assert.equal(logout.status,200);
+  assert.equal(logout.headers.get('set-cookie'),null);
+  assert.equal((await deviceGet('projects')).status,401);
+  assert.equal((await deviceGet('me','Origin',otherDevice.token)).status,200);
+  assert.equal((await fetch(origin+'/api/me',{headers:web})).status,200);
+  await db.collection('devices').updateMany({},{$set:{expiresAt:new Date(0)}});
+  assert.equal((await deviceGet('me','Origin',otherDevice.token)).status,401);
   await db.collection('rates').deleteMany({});
   for(let i=0;i<10;i++)assert.equal((await post('auth/code',{email:'missing@example.test',code:'000000'})).status,401);
   assert.equal((await post('auth/code',{email:' MISSING@example.test ',code:'000000'})).status,429);

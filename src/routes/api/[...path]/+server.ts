@@ -4,6 +4,8 @@ import {getStore} from '$lib/server/db';
 import {DEFAULT_BRANDING} from '$lib/branding';
 import {loginDestination} from '$lib/app/api';
 import {normalizeEmail,Problem,requireAdmin} from '$lib/server/policy';
+import {bundledExtensionOrigin} from '$lib/server/bundled-extension';
+import {allowDeviceRoute,deviceIdentity,extensionEnabled,revokeDevice} from '$lib/server/extension-api';
 import {requestGate} from '$lib/server/security';
 import {sendAccessRequest,sendOrganizationInvite,sendLogin,sendReviewRequest} from '$lib/server/mail';
 import {presentUser} from '$lib/server/store';
@@ -12,7 +14,13 @@ const handler:RequestHandler=async(event)=>{
  const headers:Record<string,string>={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
  try {
   const portal=new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin;
-  requestGate(request,portal,[]);
+  const deviceOrigin=requestGate(request,portal,extensionEnabled()?[bundledExtensionOrigin]:[]);
+  if(deviceOrigin){
+   headers['Access-Control-Allow-Origin']=deviceOrigin;
+   headers['Access-Control-Allow-Headers']='Authorization, Content-Type, X-Fieldnote-Extension';
+   headers['Access-Control-Allow-Methods']='GET, POST, PATCH, OPTIONS';
+   headers.Vary='Origin';
+  }
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers});
   const root=await getStore();let store=root;const path=params.path||'';const method=request.method;
   let body:any={};
@@ -24,7 +32,14 @@ const handler:RequestHandler=async(event)=>{
    if(!body||typeof body!=='object'||Array.isArray(body))throw new Problem(400,'JSON object required');
   }
   const reply=(value:unknown,status=200)=>json(value,{status,headers});
-  const session=cookies.get('feedback_session')||'';
+  if(deviceOrigin){
+   if(method==='POST'&&path==='auth/logout'){
+    await revokeDevice(root,request);
+    return reply({ok:true});
+   }
+   allowDeviceRoute(method,path);
+  }
+  const session=deviceOrigin?'':cookies.get('feedback_session')||'';
   if(path==='branding'&&method==='GET'){
    const identity=await root.identity(session);
    return reply(identity?.active?await root.forOrganization(identity.active.id).getBranding():DEFAULT_BRANDING);
@@ -73,7 +88,7 @@ const handler:RequestHandler=async(event)=>{
    await store.rate(`visitor-project:${visitorFeedback[1]}`,100,15*60e3);
    await store.submitVisitorFeedback(visitorFeedback[1],body);return reply({ok:true},201);
   }
-  const identity=await root.identity(session);
+  const identity=deviceOrigin?await deviceIdentity(root,request):await root.identity(session);
   if(!identity)throw new Problem(401,'Authentication required');
   const user=identity.user;
   const organization=identity.active;
@@ -135,7 +150,7 @@ const handler:RequestHandler=async(event)=>{
   const profile=/^users\/([a-f0-9]{24})$/.exec(path);
   if(profile&&method==='GET'){return reply(await store.userProfile(profile[1],Number(url.searchParams.get('page')||1)));}
   if(path==='projects'){
-   if(method==='GET'){const projects=await store.projects();return reply(user.role==='admin'?projects:projects.map(({memberEmails,...project})=>project));}
+   if(method==='GET'){const projects=await store.projects();return reply(!deviceOrigin&&user.role==='admin'?projects:projects.map(({memberEmails,...project})=>project));}
    if(method==='POST'){requireAdmin(user);await store.rate(`create-project:${user._id}`,20,60*60e3);return reply(await store.createProject(user,body),201);}
   }
   const projectSettings=/^projects\/([a-f0-9]{24})$/.exec(path);

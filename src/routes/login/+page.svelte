@@ -8,7 +8,7 @@
  import {onMount,tick} from 'svelte';
  import {goto,replaceState} from '$app/navigation';
  import {page} from '$app/stores';
- import {api,sessionDestination} from '$lib/app/api';
+ import {api,isBrowserCallback,sessionChanges,sessionDestination} from '$lib/app/api';
  export let data;
  $: branding=data.branding??DEFAULT_BRANDING;
  let busy=false,error='',notice='',email='',loginCode='',codeSent=false;
@@ -21,7 +21,9 @@
   finally{busy=false;}
  }
  async function requestLogin(){
-  await api('auth/request','POST',{email,next:$page.url.searchParams.get('next')});
+  // An email link may open in another tab. Keep the callback bound to this tab.
+  const next=$page.url.searchParams.get('next');
+  await api('auth/request','POST',{email,next:isBrowserCallback(next)?undefined:next});
   if(codeSent) notice='We sent a new code. Use the latest email.';
   email=email.trim().toLowerCase();
   loginCode='';
@@ -29,10 +31,18 @@
  }
  async function finishLogin({needsOrganization}:{needsOrganization:boolean}){
   const next=sessionDestination($page.url.searchParams.get('next'),needsOrganization);
+  if(isBrowserCallback(next)){location.replace(next);return;}
   await goto(next,{replaceState:true,invalidateAll:true});
  }
  async function redeemCode(){await finishLogin(await api('auth/code','POST',{email,code:loginCode}));}
  function clearLogin(){email='';loginCode='';codeSent=false;notice='';error='';}
+ onMount(()=>{
+  const next=$page.url.searchParams.get('next');
+  if(!isBrowserCallback(next))return;
+  const resume=()=>location.replace(next);
+  sessionChanges?.addEventListener('message',resume);
+  return ()=>sessionChanges?.removeEventListener('message',resume);
+ });
  onMount(()=>{const token=$page.url.searchParams.get('login');if(token)void act(async()=>{
   const clean=new URL($page.url);clean.searchParams.delete('login');
   // Let the router initialize, then strip the token without reloading the sign-in route.

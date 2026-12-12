@@ -4,7 +4,7 @@
  import FormMessages from '$lib/app/FormMessages.svelte';
  import '$lib/app/dashboard.css';
  import AppHeader from '$lib/app/AppHeader.svelte';
- import { api } from '$lib/app/api';
+ import { api, isBrowserCallback } from '$lib/app/api';
  import type { PageData } from './$types';
 
  export let data: PageData;
@@ -20,7 +20,7 @@
  function create() {
   return action.run(async () => {
    await api('organizations', 'POST', { name });
-   location.replace('/projects');
+   location.replace(isBrowserCallback(data.next)?data.next:'/projects');
   });
  }
 </script>
