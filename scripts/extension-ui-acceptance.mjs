@@ -24,7 +24,7 @@ try {
    window.fixtureReport={_id:'r1',page:location.href,title:'Pinned issue',description:'Original feedback',status:'open',pin:{selector:'#target',x:0.5,y:0.5}};
    window.chrome={runtime:{onMessage:{addListener:fn=>window.messageHandlers.push(fn)},sendMessage:async(message)=>{
     window.sent.push(message);
-    if(message.type==='detail')return {report:window.fixtureReport,comments:[],mentionable:[{_id:'u1',email:'alex@example.test'}]};
+    if(message.type==='detail')return {report:window.fixtureReport,comments:[],mentionable:[{_id:'u1',username:'alex',email:'alex@example.test'}]};
     if(message.type==='refresh')return {page:location.href,reports:[window.fixtureReport],projectName:'Fixture',environment:'test'};
     return {ok:true};
    }}};
@@ -32,9 +32,42 @@ try {
   await page.addScriptTag({content:script});
   if(mode==='native-later')await page.evaluate(()=>{const modal=document.querySelector('#modal');modal.close();modal.showModal();});
   await page.evaluate(()=>window.messageHandlers.forEach(fn=>fn({type:'show',page:location.href,reports:[window.fixtureReport],projectName:'Fixture',environment:'test',pinsVisible:true})));
+  // The drawer slides offscreen and becomes inert when closed.
+  const sidebarState = () => page.evaluate(() => {
+   const root = window.feedbackShadow;
+   return {
+    inert: root.querySelector('.feedback-panel').inert,
+    open: root.querySelector('.drawer').classList.contains('open'),
+    pins: root.querySelectorAll('.pin:not(.draft-pin):not(.cursor-pin)').length
+   };
+  });
+  if(mode==='plain'){
+   const branding=await page.evaluate(async()=>{
+    const root=window.feedbackShadow;
+    await document.fonts.ready;
+    return {
+     wordmark:root.querySelector('.extension-brand').textContent.trim(),
+     heading:getComputedStyle(root.querySelector('h2')).fontFamily,
+     radius:getComputedStyle(root.querySelector('.capture')).borderRadius,
+     status:root.querySelector('.status-tag').textContent
+    };
+   });
+   assert.equal(branding.wordmark,'pindrop');
+   assert.match(branding.heading,/Rubik/);
+   assert.equal(branding.radius,'8px');
+   assert.equal(branding.status,'Open');
+   for (const [theme, surface] of [['dark','rgb(34, 35, 38)'], ['light','rgb(255, 255, 255)']]) {
+    const background = await page.evaluate(theme => {
+     window.messageHandlers.forEach(fn => fn({type:'theme', theme}));
+     return getComputedStyle(window.feedbackShadow.querySelector('.feedback-panel')).backgroundColor;
+    }, theme);
+    assert.equal(background, surface, theme + ' sidebar surface');
+   }
+  }
   // Closing and reopening the chat panel must never change pin visibility.
   await page.evaluate(()=>window.feedbackShadow.querySelector('.launcher').click());
-  assert.deepEqual(await page.evaluate(()=>({hidden:window.feedbackShadow.querySelector('section').hidden,pins:window.feedbackShadow.querySelectorAll('.pin:not(.draft-pin):not(.cursor-pin)').length})),{hidden:true,pins:1});
+  assert.deepEqual(await sidebarState(), {inert:true, open:false, pins:1});
+  assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('.launcher path').getAttribute('d')),await page.evaluate(()=>window.feedbackShadow.querySelector('.extension-brand path').getAttribute('d')));
   await page.evaluate(()=>window.feedbackShadow.querySelector('.launcher').click());
   await page.evaluate(()=>window.feedbackShadow.querySelector('.pins-toggle').click());
   await page.evaluate(()=>{window.feedbackShadow.querySelector('.launcher').click();window.feedbackShadow.querySelector('.launcher').click();});
@@ -44,7 +77,7 @@ try {
   await page.evaluate(()=>Array.from(window.feedbackShadow.querySelectorAll('button')).find(button=>button.textContent==='Pin feedback').click());
   await page.locator('#target').click();
   await page.keyboard.type('Feedback title');
-  assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('input').value),'Feedback title',mode+' title focus');
+  assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('input[placeholder="What needs attention?"]').value),'Feedback title',mode+' title focus');
   await page.evaluate(()=>window.feedbackShadow.querySelector('textarea').focus());
   await page.keyboard.type('Description while website modal is open');
   assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('textarea').value),'Description while website modal is open',mode+' description focus');
@@ -62,7 +95,7 @@ try {
   await page.keyboard.type(' @al');
   await page.waitForFunction(()=>window.feedbackShadow.querySelector('[aria-label="Mention suggestions"] button'));
   await page.evaluate(()=>window.feedbackShadow.querySelector('[aria-label="Mention suggestions"] button').click());
-  assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('.popover textarea').value),'Reply inside the modal @alex@example.test ',mode+' mention insertion');
+  assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('.popover textarea').value),'Reply inside the modal @alex ',mode+' mention insertion');
   if(mode==='native'||mode==='native-later'){
    await page.evaluate(()=>document.querySelector('#modal').close());
    await page.waitForFunction(()=>document.querySelector('#fieldnote-extension').parentElement===document.documentElement);
@@ -82,11 +115,9 @@ try {
     window.messageHandlers.forEach(fn=>fn({type:'show',page:location.href,reports:[window.fixtureReport,window.otherReport],projectName:'Fixture',environment:'test',pinsVisible:false,panelOpen:true}));
    });
    assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('details[open]').dataset.page),'http://fixture.test/other');
-   assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('section').hidden),false);
-   assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelectorAll('.pin:not(.draft-pin):not(.cursor-pin)').length),0);
+   assert.deepEqual(await sidebarState(), {inert:false, open:true, pins:0});
    await page.evaluate(()=>window.messageHandlers.forEach(fn=>fn({type:'show',page:location.href,reports:[window.fixtureReport,window.otherReport],projectName:'Fixture',environment:'test',pinsVisible:true,panelOpen:false})));
-   assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('section').hidden),true);
-   assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelectorAll('.pin:not(.draft-pin):not(.cursor-pin)').length),1);
+   assert.deepEqual(await sidebarState(), {inert:true, open:false, pins:1});
    await page.evaluate(()=>{
     window.resolvedReport={...window.otherReport,_id:'r3',title:'Resolved issue',status:'resolved'};
     window.messageHandlers.forEach(fn=>fn({type:'show',page:location.href,reports:[window.fixtureReport,window.otherReport,window.resolvedReport],projectName:'Fixture',environment:'test',pinsVisible:true,panelOpen:true}));

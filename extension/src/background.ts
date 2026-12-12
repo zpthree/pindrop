@@ -17,9 +17,9 @@ async function portalFetch(url:string,options:RequestInit) {
  return response;
 }
 async function api(path:string,method='GET',body?:unknown,bound?:Settings){
- const s=bound||await settings();if(!s.portal||!s.token)throw new Error('Sign in to Field Notes with the email code from your invitation link.');
+ const s=bound||await settings();if(!s.portal||!s.token)throw new Error('Sign in to pindrop with the email code from your invitation link.');
  const response=await portalFetch(s.portal+'/api/'+path,{method,headers:{'X-Fieldnote-Extension':chrome.runtime.getURL('').replace(/\/$/,''),Authorization:'Bearer '+s.token,...(body?{'Content-Type':'application/json'}:{})},body:body?JSON.stringify(body):undefined});
- if(!response.ok){if(response.status===401&&(await settings()).token===s.token){await chrome.storage.local.remove(['token','projectId']);await chrome.storage.session.clear();await chrome.action.setPopup({popup:'popup.html'});throw new Error('Your Field Notes sign-in is no longer valid. Click the extension icon and sign in with a new email code from your invitation link.');}const error=await response.json();throw new Error(error.error||'Request failed');}return response.json();
+ if(!response.ok){if(response.status===401&&(await settings()).token===s.token){await chrome.storage.local.remove(['token','projectId']);await chrome.storage.session.clear();await chrome.action.setPopup({popup:'popup.html'});throw new Error('Your pindrop sign-in is no longer valid. Click the extension icon and sign in with a new email code from your invitation link.');}const error=await response.json();throw new Error(error.error||'Request failed');}return response.json();
 }
 async function fileContext(expectedPage?:string,requestedProject?:string){
  const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
@@ -72,7 +72,7 @@ async function capture(tab:chrome.tabs.Tab){
   const active=await activeTab();if(changed||active.id!==tab.id||active.windowId!==tab.windowId)throw new Error('Keep the reporting tab active during capture');
   let screenshot:string;
   try{screenshot=await chrome.tabs.captureVisibleTab(tab.windowId,{format:'png'});}
-  catch(error){if(/activeTab|permission|all_urls/i.test((error as Error).message))throw new Error('To capture a screenshot on an automatically activated site, click the Field Notes extension icon or use your pinning keyboard shortcut, then try again.');throw error;}
+  catch(error){if(/activeTab|permission|all_urls/i.test((error as Error).message))throw new Error('To capture a screenshot on an automatically activated site, click the pindrop extension icon or use your pinning keyboard shortcut, then try again.');throw error;}
   const current=await chrome.tabs.get(tab.id!);const after=await activeTab();
   if(changed||after.id!==tab.id||after.windowId!==tab.windowId||current.url!==tab.url)throw new Error('Tab or page changed during capture; try again');
   return screenshot;
@@ -204,7 +204,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
    const s=await settings();
    const projects=s.token?await api('projects','GET',undefined,s):[];
    const project=projects.find((p:any)=>p._id===s.projectId);
-   const {autoActivation,hideBubble}=await chrome.storage.local.get(['autoActivation','hideBubble']);
+   const {autoActivation,hideBubble}=await chrome.storage.local.get(['autoActivation','hideBubble']) as {autoActivation?:AutoActivation;hideBubble?:boolean};
    const origins:string[]=project?websitePatterns:[];
    const activeByDefault=!!autoActivation?.enabled&&autoActivation.portal===s.portal&&autoActivation.projectId===s.projectId;
    const patterns=origins;
@@ -282,7 +282,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     if(s.visible){
      const data=await pageData(tab,s);await verifyPairing(s);
      await chrome.scripting.executeScript({target:{tabId:tab.id!},files:['content.js']});
-     await chrome.tabs.sendMessage(tab.id!,{type:'show',...data,pinsVisible:s.visible!==false});
+     await chrome.tabs.sendMessage(tab.id!,{type:'show',...data,pinsVisible:true});
     }else{await chrome.tabs.sendMessage(tab.id!,{type:'hide'}).catch(()=>{});}
     await chrome.storage.session.set({[key]:s});return {ok:true,visible:s.visible};
    }
@@ -330,7 +330,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
 chrome.runtime.onMessageExternal.addListener((message,sender,respond)=>{
  (async()=>{
   const paired=await settings();
-  if(!paired.portal||!sender.url||sender.frameId!==0||new URL(sender.url).origin!==new URL(paired.portal).origin)throw new Error('Open feedback from your paired Field Notes portal.');
+  if(!paired.portal||!sender.url||sender.frameId!==0||new URL(sender.url).origin!==new URL(paired.portal).origin)throw new Error('Open feedback from your paired pindrop portal.');
   if(message.type!=='open-pdf-feedback'||typeof message.id!=='string'||!/^[a-f0-9]{24}$/i.test(message.id))throw new Error('Invalid PDF feedback request.');
   await verifyPairing(paired);
   const {report}=await api('reports/'+message.id,'GET',undefined,paired);

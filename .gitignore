@@ -2,7 +2,7 @@ node_modules/
 .svelte-kit/
 build/
 extension/dist/
-static/field-notes-extension.zip
+extension/pindrop-extension.zip
 .data/
 .private-mail/
 .aws/

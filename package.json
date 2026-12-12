@@ -7,7 +7,7 @@
     "dev": "vite dev --host 0.0.0.0",
     "preview:setup": "node scripts/preview.mjs",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-    "build": "npm run build:extension && vite build",
+    "build": "vite build",
     "build:extension": "vite build --config extension/vite.config.ts && vite build --config extension/vite.content.config.ts && node scripts/package-extension.mjs",
     "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
     "test:http": "node scripts/acceptance.mjs"

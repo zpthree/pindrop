@@ -23,4 +23,4 @@ await writeFile(root+'/manifest.json',JSON.stringify(manifest,null,2));
 for(const directory of ['cmaps','standard_fonts','wasm'])await cp('node_modules/pdfjs-dist/'+directory,root+'/pdf-assets/'+directory,{recursive:true});
 new Script(await readFile(root+'/content.js','utf8'));
 await add();const directory=Buffer.concat(central),end=Buffer.alloc(22);end.writeUInt32LE(0x06054b50);end.writeUInt16LE(central.length/2,8);end.writeUInt16LE(central.length/2,10);end.writeUInt32LE(directory.length,12);end.writeUInt32LE(offset,16);
-await mkdir('static',{recursive:true});await writeFile('static/field-notes-extension.zip',Buffer.concat([...local,directory,end]));console.log('Packaged static/field-notes-extension.zip');
+await writeFile('extension/pindrop-extension.zip',Buffer.concat([...local,directory,end]));console.log('Packaged extension/pindrop-extension.zip');

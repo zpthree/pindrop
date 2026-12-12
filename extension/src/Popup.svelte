@@ -1,14 +1,54 @@
 <script lang="ts">
+ import BrandMark from '../../src/lib/BrandMark.svelte';
  import {onMount} from 'svelte';
  import FileFeedback from './FileFeedback.svelte';
+ import {icons} from './icons';
  let filePage='';
- // Keep popup assets separate from the classic injected content script.
- const settingsIcon="<svg xmlns=\"http://www.w3.org/2000/svg\" fill=\"none\" viewBox=\"0 0 24 24\" stroke-width=\"1.5\" stroke=\"currentColor\" aria-hidden=\"true\" data-slot=\"icon\">  <path stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28Z\"/>  <path stroke-linecap=\"round\" stroke-linejoin=\"round\" d=\"M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z\"/></svg>";
  let portal=import.meta.env.VITE_PORTAL_ORIGIN||'http://localhost:5173',code='',email='',environment='production',message='',paired=false,busy=false,ready=false,changePairing=false;
  onMount(async()=>{try{const settings=await chrome.runtime.sendMessage({type:'settings'});portal=settings.portal||portal;environment=settings.environment||environment;paired=settings.paired;filePage=settings.filePage||'';message=filePage?'':settings.error||'';if(paired&&!filePage)await openSidebar();}catch(e){message=(e as Error).message;}finally{ready=true;}});
- async function applicationSignIn(){message='';try{const url=new URL(portal);if(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1'].includes(url.hostname)))throw new Error('Use HTTPS or local development HTTP');await chrome.tabs.create({url:url.origin+'/settings/devices'});}catch(e){message=(e as Error).message;}}
  async function pair(){busy=true;message='';try{const url=new URL(portal);if(url.protocol!=='https:'&&!(url.protocol==='http:'&&['localhost','127.0.0.1'].includes(url.hostname)))throw new Error('Use HTTPS or local development HTTP');const result=await chrome.runtime.sendMessage({type:'pair',portal:url.origin,email,code,environment});if(result.error)throw new Error(result.error);paired=true;changePairing=false;code='';if(result.filePage){filePage=result.filePage;message='';}else if(result.activationError)message=result.activationError;else window.close();}catch(e){message=(e as Error).message;}finally{busy=false;}}
  async function openSidebar(){busy=true;message='';try{const response=await chrome.runtime.sendMessage({type:'activate',environment});if(response.error)throw new Error(response.error);window.close();}catch(e){message=(e as Error).message;try{const settings=await chrome.runtime.sendMessage({type:'settings'});paired=!!settings.paired;}catch{}}finally{busy=false;}}
 </script>
-<main><h1>◈ Field Notes</h1>{#if !ready}<p role="status">Opening feedback…</p>{:else}{#if !paired||changePairing}<p>Get a sign-in code from Browser devices in the application, or request an email code from your invitation link.</p><button class="secondary" onclick={applicationSignIn}>Sign in using application</button><label>Portal URL<input bind:value={portal} placeholder="https://feedback.example.com"/></label><label>Email<input type="email" bind:value={email} autocomplete="email"/></label><label>Sign-in code<input bind:value={code} inputmode="numeric" autocomplete="one-time-code" maxlength="8"/></label><label>Environment<input bind:value={environment} maxlength="80"/></label><button disabled={busy} onclick={pair}>Sign in</button>{:else if filePage}<FileFeedback page={filePage}/><button class="secondary" onclick={()=>changePairing=true}>Change sign-in</button>{:else}<p>Open a website to use the feedback sidebar.</p><button disabled={busy} onclick={openSidebar}>Open sidebar</button><button class="secondary" onclick={()=>changePairing=true}>Change sign-in</button>{/if}{#if message}<p role="status">{message}</p>{/if}{/if}<button class="secondary settings-button" aria-label="Settings" title="Settings" onclick={()=>chrome.runtime.openOptionsPage()}>{@html settingsIcon}</button></main>
-<style>:global(body){margin:0;width:340px;background:var(--fn-canvas);color:var(--fn-ink);font:13px system-ui}main{padding:24px}h1{font-size:23px}p{color:var(--fn-muted)}label{display:block;margin:14px 0;font-size:12px;font-weight:600}input{display:block;box-sizing:border-box;width:100%;padding:10px;border:1px solid var(--fn-border);border-radius:6px;margin-top:5px}button{width:100%;padding:11px;border:0;border-radius:7px;background:var(--fn-accent);color:white;font-weight:600;cursor:pointer}button:disabled{opacity:.4}.secondary{margin-top:12px;background:transparent;color:var(--fn-accent-ink);border:1px solid var(--fn-border)}.settings-button{display:grid;place-items:center;width:36px;height:36px;padding:7px}.settings-button :global(svg){display:block;width:20px;height:20px}</style>
+
+<header class="extension-header">
+ <div class="extension-brand"><BrandMark size="sm" /></div>
+ <button class="icon-control" aria-label="Settings" title="Settings" onclick={()=>chrome.runtime.openOptionsPage()}>{@html icons.settings}</button>
+</header>
+<main>
+ {#if !ready}
+  <p role="status">Opening feedback…</p>
+ {:else}
+  {#if !paired || changePairing}
+   <h1>Sign in</h1>
+   <p>Enter your email and one-time sign-in code.</p>
+   <form onsubmit={event=>{event.preventDefault();void pair();}}>
+    <label>Portal URL<input bind:value={portal} placeholder="https://feedback.example.com"/></label>
+    <label>Email<input type="email" bind:value={email} autocomplete="email"/></label>
+    <label>Sign-in code<input bind:value={code} inputmode="numeric" autocomplete="one-time-code" maxlength="8"/></label>
+    <label>Environment<input bind:value={environment} maxlength="80"/></label>
+    <button disabled={busy}>Sign in</button>
+   </form>
+  {:else}
+   {#if filePage}
+    <FileFeedback page={filePage}/>
+   {:else}
+    <p>Open a website to use the feedback sidebar.</p>
+    <button disabled={busy} onclick={openSidebar}>Open sidebar</button>
+   {/if}
+   <button class="secondary change" onclick={()=>changePairing=true}>Change sign-in</button>
+  {/if}
+  {#if message}<p class="error" role="alert">{message}</p>{/if}
+ {/if}
+</main>
+
+<style>
+ :global(body) {width:368px}
+ main {padding:16px 20px 20px}
+ .extension-header {padding-inline:20px}
+ main h1 {font-size:22px;letter-spacing:-.5px;margin:0}
+ main p {margin:4px 0 14px}
+ main label {margin:12px 0;gap:4px}
+ main input {padding:8px 12px}
+ main button {width:100%}
+ main .change,main .error {margin:14px 0 0}
+</style>
