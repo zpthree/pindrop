@@ -1,6 +1,7 @@
 <script lang="ts">
+ import SiteFooter from '$lib/SiteFooter.svelte';
  import {onMount} from 'svelte';
- import type {PagePin} from '../../../../extension/src/pin-anchor';
+ import type {PagePin} from '$lib/pin-anchor';
  export let data;
  let ready=false,canPin=false,canCapture=false;
  onMount(()=>{
@@ -8,8 +9,8 @@
   canCapture=canPin&&data.captureSupported;
   try{
    const contact=JSON.parse(localStorage.getItem(contactKey())||'null');
-   if(typeof contact?.email==='string')email=contact.email;
-   if(typeof contact?.name==='string')name=contact.name;
+   if(!email&&typeof contact?.email==='string')email=contact.email;
+   if(typeof contact?.name==='string'&&(!data.reviewerEmail||contact.email===data.reviewerEmail))name=contact.name;
   }catch{/* Feedback works even when browser storage is unavailable. */}
   return ()=>window.clearTimeout(captureTimer);
  });
@@ -17,7 +18,7 @@
  let attachment:Capture|undefined;
  let pin:PagePin|null=null;
  let picking=false,capturing=false,captureId=0,captureTimer:number|undefined;
- let email='',name='',title='',description='',busy=false,message='',sent=false,sentWithScreenshot=false;
+ let email:string=data.reviewerEmail,name='',title='',description='',busy=false,message='',sent=false,sentWithScreenshot=false;
  function contactKey(){return 'fieldnotes-visitor:'+data.projectId+':'+data.parentOrigin;}
  function rememberContact(email:string,name:string){
   try{
@@ -99,7 +100,8 @@
 </script>
 <svelte:head><title>Feedback · {data.projectName}</title><meta name="robots" content="noindex,nofollow"/><meta name="referrer" content="no-referrer"/></svelte:head>
 <svelte:window onkeydown={(event)=>{if(event.key==='Escape')close();}} onmessage={receiveWidgetMessage}/>
-<main class:visitor-sidebar={data.embedded}>
+<div class="standalone" class:visitor-sidebar={data.embedded}>
+<main>
  <button class="close" aria-label="Close feedback" onclick={close}><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg></button>
  <p class="brand">{#if data.branding?.logoUrl}<img class="brand-logo" src={data.branding.logoUrl} alt=""/>{/if}<span>{data.projectName}</span></p>
  {#if sent}
@@ -129,6 +131,8 @@
   </form>
  {/if}
 </main>
+<SiteFooter embedded={data.embedded} />
+</div>
 <style>
  :global(html:has(.visitor-sidebar)){background:#fff}
  .visitor-sidebar{min-height:100dvh;background:#fff}
@@ -137,5 +141,5 @@
  .capture-help{margin-top:8px}
  form>button.without-screenshot{margin-top:8px;background:var(--fn-soft);color:var(--fn-accent-ink)}
 
- :global(*){box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--fn-scroll) transparent}:global(body){margin:0;background:var(--fn-surface);color:var(--fn-ink);font:14px/1.5 system-ui}main{position:relative;padding:24px}.brand{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--fn-accent-ink);font-weight:700;padding-right:28px}.brand-logo{display:block;max-height:20px;max-width:96px;object-fit:contain;flex-shrink:0}h1{font-size:23px;line-height:1.25;margin:16px 0 8px}p{color:var(--fn-muted)}label{display:block;margin:16px 0;font-weight:600;font-size:13px}label span{font-weight:400;color:var(--fn-muted)}input,textarea{display:block;width:100%;margin-top:6px;padding:10px;border:1px solid var(--fn-border);border-radius:7px;font:inherit}textarea{resize:vertical}button{border:0;border-radius:7px;background:var(--fn-accent);color:var(--fn-accent-contrast,white);padding:11px 16px;cursor:pointer;font:600 14px system-ui}button:disabled{opacity:.5}form>button{width:100%;margin-top:16px}.close{position:absolute;top:16px;right:16px;background:transparent;color:var(--fn-body);padding:4px;display:grid;place-items:center}.close svg{width:22px;height:22px}input:focus,textarea:focus,button:focus-visible{outline:2px solid var(--fn-focus);outline-offset:2px}small{display:block;overflow-wrap:anywhere;color:var(--fn-muted);font-size:12px}.error{color:var(--fn-error-ink);background:var(--fn-error-bg);padding:10px;border-radius:6px}
+ :global(*){box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--fn-scroll) transparent}:global(body){margin:0;background:var(--fn-surface);color:var(--fn-ink);font:14px/1.5 system-ui}main{position:relative;padding-block:24px}.brand{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--fn-accent-ink);font-weight:700;padding-right:28px}.brand-logo{display:block;max-height:20px;max-width:96px;object-fit:contain;flex-shrink:0}h1{font-size:23px;line-height:1.25;margin:16px 0 8px}p{color:var(--fn-muted)}label{display:block;margin:16px 0;font-weight:600;font-size:13px}label span{font-weight:400;color:var(--fn-muted)}input,textarea{display:block;width:100%;margin-top:6px;padding:10px;border:1px solid var(--fn-border);border-radius:7px;font:inherit}textarea{resize:vertical}button{border:0;background:var(--fn-accent);color:var(--fn-accent-contrast,white);padding:11px 16px;cursor:pointer;font:600 14px system-ui}button:disabled{opacity:.5}form>button{width:100%;margin-top:16px}.close{position:absolute;top:16px;right:0;background:transparent;color:var(--fn-body);padding:4px;display:grid;place-items:center}.close svg{width:22px;height:22px}input:focus,textarea:focus,button:focus-visible{outline:2px solid var(--fn-focus);outline-offset:2px}small{display:block;overflow-wrap:anywhere;color:var(--fn-muted);font-size:12px}.error{color:var(--fn-error-ink);background:var(--fn-error-bg);padding:10px;border-radius:6px}
 </style>
