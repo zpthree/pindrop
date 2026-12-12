@@ -5,9 +5,17 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { MongoClient } from 'mongodb';
 import { Store } from '../src/lib/server/store.js';
 test('real Mongo: atomic magic links, expiry, hashed sessions and explicit admin', async () => {
- const mongo = await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}});
- const client = await new MongoClient(mongo.getUri()).connect();
+ // Match the bundled portal account. Startup migrations must work without admin access.
+ const mongo = await MongoMemoryServer.create({
+  binary:{downloadDir:'.data/mongodb-binaries'},
+  auth:{enable:true,extraUsers:[{
+   database:'acceptance',createUser:'pindrop',pwd:'synthetic-app-password',roles:[{role:'readWrite',db:'acceptance'}]
+  }]}
+ });
+ const client = new MongoClient(mongo.getUri('acceptance'),{auth:{username:'pindrop',password:'synthetic-app-password'}});
  try {
+ await client.connect();
+ await assert.rejects(client.db('other').collection('users').findOne({}),{code:13});
  const db = client.db('acceptance'); const store = new Store(db); await store.init();
  const token = await store.issueLogin('admin@example.test');
  const results = await Promise.all([store.consumeLogin(token,'admin@example.test'),store.consumeLogin(token,'admin@example.test')]);

@@ -28,7 +28,9 @@ npm run build:extension
 
 The tests start temporary MongoDB instances and local web servers. Allow the first MongoDB download and leave port 5174 free for the HTTP check. That check signs in with local file mail, creates feedback, restarts the app, and checks that the session, comments, and screenshot survived.
 
-For OAuth or MCP changes, also run `MCP_TEST_BUILD=1 npx tsx --test tests/mcp.test.ts` after building. For a browser check of the organization flow, run `node scripts/organizations-browser-check.mjs` with Playwright and Chromium installed. Set `PLAYWRIGHT_PATH` if the Playwright module is outside the checkout.
+For proxy configuration changes, run `node scripts/proxy-check.mjs` after building. It starts the production adapter on port 5198 and routes two local clients through a temporary forwarding proxy.
+
+For OAuth, MCP or deployment changes, run `npm run test:production` to build and test the Node adapter, proxy and MCP server. Run browser checks separately from `npm test` because Vite locks each test server to this checkout. For a browser check of the organization flow, run `node scripts/organizations-browser-check.mjs` with Playwright and Chromium installed. Set `PLAYWRIGHT_PATH` if the Playwright module is outside the checkout.
 
 ## Send a pull request
 

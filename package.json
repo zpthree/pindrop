@@ -10,6 +10,7 @@
     "build": "vite build",
     "build:extension": "vite build --config extension/vite.config.ts && vite build --config extension/vite.content.config.ts && node scripts/package-extension.mjs",
     "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
+    "test:production": "npm run build && node scripts/proxy-check.mjs && MCP_TEST_BUILD=1 tsx --test tests/mcp.test.ts",
     "test:http": "node scripts/acceptance.mjs"
   },
   "dependencies": {
