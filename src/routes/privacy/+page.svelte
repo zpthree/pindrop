@@ -1,5 +1,5 @@
 <script lang="ts">
- import LegalPage from '$lib/LegalPage.svelte';
+ import LegalPage from '#lib/LegalPage.svelte';
 </script>
 
 <LegalPage title="Privacy Policy" description="Learn what pindrop stores when you sign in, review a file or send feedback, who can see it and how to request changes.">

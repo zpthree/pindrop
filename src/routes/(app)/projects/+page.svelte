@@ -1,14 +1,14 @@
 <script lang="ts">
- import { page } from '$app/stores';
+ import { page } from '$app/state';
  import { invalidate } from '$app/navigation';
- import ProjectPopover from '$lib/ProjectPopover.svelte';
- import ProjectMembers from '$lib/ProjectMembers.svelte';
- import ReviewRequestDialog from '$lib/ReviewRequestDialog.svelte';
- import TableRegion from '$lib/app/TableRegion.svelte';
- import FormMessages from '$lib/app/FormMessages.svelte';
- import { createFormAction } from '$lib/app/action';
- import { api, inboxUrl } from '$lib/app/api';
- import type { Project } from '$lib/app/feedback';
+ import ProjectPopover from '#lib/ProjectPopover.svelte';
+ import ProjectMembers from '#lib/ProjectMembers.svelte';
+ import ReviewRequestDialog from '#lib/ReviewRequestDialog.svelte';
+ import TableRegion from '#lib/app/TableRegion.svelte';
+ import FormMessages from '#lib/app/FormMessages.svelte';
+ import { createFormAction } from '#lib/app/action.ts';
+ import { api, inboxUrl } from '#lib/app/api.ts';
+ import type { Project } from '#lib/app/feedback.ts';
 
  export let data;
  $: projects = data.projects;
@@ -76,7 +76,7 @@
          </label>
          <small>Visitors can submit feedback without signing in. Existing feedback stays private.</small>
          {#if project.visitorFeedback}
-          {@const embedCode = '<script data-fieldnotes-widget src="' + $page.url.origin + '/widget/' + id + '" defer></' + 'script>'}
+          {@const embedCode = '<script data-fieldnotes-widget src="' + page.url.origin + '/widget/' + id + '" defer></' + 'script>'}
           <label>Website embed code<textarea readonly rows="3" value={embedCode}></textarea></label>
           <button class="secondary" onclick={() => action.copy(embedCode, 'Embed code copied.')}>Copy embed code</button>
           <small>Add this script to the approved website to show its feedback button.</small>

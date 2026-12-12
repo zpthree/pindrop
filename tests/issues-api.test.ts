@@ -55,7 +55,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
  const projectB=await store.createProject(admin.user,{name:'Portal Beta',origins:['https://beta.example.test']});
  const projectAId=String(projectA._id),projectBId=String(projectB._id);
 
- const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--host','127.0.0.1','--port','5186','--strictPort'],{
+ const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5186','--strictPort'],{
   env:{
    ...process.env,
    APP_ENV:'development',

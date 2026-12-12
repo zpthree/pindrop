@@ -1,9 +1,9 @@
 <script lang="ts">
- import SiteFooter from '$lib/SiteFooter.svelte';
- import PageLink from '$lib/PageLink.svelte';
- import ThemeSwitcher from '$lib/ThemeSwitcher.svelte';
- import BrandMark from '$lib/BrandMark.svelte';
- import {DEFAULT_BRANDING} from '$lib/branding';
+ import SiteFooter from '#lib/SiteFooter.svelte';
+ import PageLink from '#lib/PageLink.svelte';
+ import ThemeSwitcher from '#lib/ThemeSwitcher.svelte';
+ import BrandMark from '#lib/BrandMark.svelte';
+ import {DEFAULT_BRANDING} from '#lib/branding.ts';
  export let data;
  $: branding=data.branding??DEFAULT_BRANDING;
  $: hasFiles=data.reviewPages.some(page=>page.uploaded);

@@ -1,0 +1,89 @@
+# Deploy and upgrade pindrop
+
+[Back to the README](../README.md) · [Upgrade an existing installation](#upgrade-an-existing-installation)
+
+## Docker Compose
+
+Use a host with Docker Compose and an HTTPS reverse proxy. The supplied [Compose file](../compose.yaml) runs the Node app and MongoDB 7. MongoDB stores its files in `./mongo_data/` beside `compose.yaml` and stays on a private network. Only the web app publishes a port.
+
+**Upgrading from the named volume?** [Move your existing data](#move-an-existing-mongodb-volume) before starting the new configuration. An empty directory starts a fresh database.
+
+1. Copy [.env.example](../.env.example) to `.env` on the host and restrict access with `chmod 600 .env`. Keep production secrets out of Git, images, and build logs.
+2. Set the values below. Keep `PRIVATE_DEV_SETUP=false`, `DEV_FILE_MAIL=false`, and `MAILPIT_API_URL` empty.
+3. Forward the public HTTPS origin to `http://127.0.0.1:3000`, replacing `3000` with your chosen `APP_PORT`. Preserve the host, allow uploads of at least 11,000,000 bytes, and only trust forwarding headers set by your proxy.
+4. Run `docker compose up -d --build` and check `docker compose ps`. Open `/login` on the public origin and sign in with the bootstrap address. Verify delivery and the admin role before inviting teammates.
+
+| Setting | How to choose it |
+| --- | --- |
+| `APP_ENV` | Use `production` for real email delivery. |
+| `APP_ORIGIN` | Use the full public origin, such as `https://feedback.example.com`, without a path or trailing slash. Compose also passes this as `ORIGIN`. |
+| `APP_PORT` | Compose host port, default `3000`. For example, `APP_PORT=8080` publishes the app at `127.0.0.1:8080`. The container still listens on port 3000. |
+| `AUTH_CODE_SECRET` | Generate at least 32 random bytes in a password manager or secret store. Use the same private value on every instance. Rotation invalidates outstanding codes. |
+| `ALLOWED_EMAIL_DOMAINS` | Comma-separated exact domains whose users may sign in and create organizations. Add subdomains individually. |
+| `BOOTSTRAP_ADMIN_EMAIL` | The one address that can claim the original organization's first admin role. Changing it later won't transfer that role. |
+| `ACCESS_REQUEST_EMAIL` | One inbox for homepage requests. A blank value sends requests to `BOOTSTRAP_ADMIN_EMAIL`. Use a monitored address, especially if the original admin leaves. |
+| `MAIL_FROM` | Sender accepted by the mail provider, such as `pindrop <feedback@example.com>`. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE` | Use the provider's host and port. Port 587 with `false` requires STARTTLS. For implicit TLS, typically use port 465 with `true`. |
+| `SMTP_USER`, `SMTP_PASSWORD` | Supply both if the mail provider requires authentication. |
+
+A homepage request emails the visitor's unverified address to the configured inbox. It grants no access. If the destination is missing or invalid, delivery fails. Test the form with a non-sensitive address after deployment.
+
+Sharing a domain does not enroll anyone in a team. An existing membership or valid invitation allows sign-in from outside the domain list. See [team access](feedback.md#set-up-your-team) for roles and invitations.
+
+### Move an existing MongoDB volume
+
+Back up the database and stop the old stack with `docker compose stop`. Copy the contents of the old `mongo_data` volume into an empty `./mongo_data/` directory beside `compose.yaml`, preserving ownership and permissions. Docker usually prefixes the volume name with the Compose project name. Keep the old volume until you have verified the data in the new installation.
+
+### Run the Node build directly
+
+Use Node.js 22.17 or newer. Run `npm ci` and `npm run build` in the repository root. Deploy the resulting `build/` directory with the package files and install runtime dependencies with `npm ci --omit=dev`.
+
+Provide the settings above as environment variables. Also set `NODE_ENV=production`, `ORIGIN` equal to `APP_ORIGIN`, `BODY_SIZE_LIMIT=11000000`, and `MONGODB_URI` for your MongoDB service. The default `MONGODB_DATABASE` is `internal_feedback`. Start with `node build` from the directory containing `build/`. Compose sets its own database URI and name.
+
+### Before accepting real feedback
+
+- Back up MongoDB and test restoring it. Monitor database growth and mail failures. Configure database authentication, encryption, and network access for your environment.
+- Set a retention policy for reports, screenshots, uploads, and visitor addresses. There is no automatic removal of old uploads, total storage quota, or built-in malware scanner.
+- Check what the public homepage, privacy policy, terms, and extension contact information say about your deployment. Review which routes your proxy exposes. The visitor widget, review guides, and hosted chat integrations must be reachable by their intended users.
+- Review [security and privacy](../SECURITY.md) and [integration settings](integrations.md). Keep the private development server off public networks.
+
+## Staging with Mailpit
+
+To capture mail during staging, change these settings while keeping your usual origin, database, admin, and sign-in configuration.
+
+```dotenv
+APP_ENV=staging
+MAILPIT_API_URL=http://mailpit:8025
+DEV_FILE_MAIL=false
+```
+
+Provide a reachable Mailpit service separately. The example assumes a host named `mailpit`. Staging uses the Mailpit HTTP API for all messages, even when `NODE_ENV=production`. If Mailpit is missing or unreachable, delivery fails without trying SMTP. Production rejects a configured Mailpit endpoint. Keep the Mailpit inbox private because it contains active sign-in links.
+
+## Local development
+
+The [quick start](../README.md#run-locally) creates a minimal local configuration. If you already have a private `.env`, use the same development settings and keep your existing `AUTH_CODE_SECRET`. Clear `MAILPIT_API_URL` to use file delivery. Exported environment variables take precedence over the file.
+
+- `npm run preview:setup` starts MongoDB on loopback and the app on port 5173. Allow network access for the initial binary download. Run one preview per data directory and stop it with Ctrl+C.
+- To use an existing MongoDB service, set `MONGODB_URI` to a development database. The preview will skip its own database process. With a configured URI you can also run `npm run dev` for Vite alone.
+- For a custom hostname, set `APP_ORIGIN` to the browser's exact origin, add the hostname to `VITE_ALLOWED_HOSTS`, and add the full origin to `PREVIEW_ALLOWED_ORIGINS`. Both lists accept comma-separated values.
+- If mail is missing, check that `APP_ENV=development`, `PRIVATE_DEV_SETUP=true`, and `DEV_FILE_MAIL=true`. The preview sets `NODE_ENV=development`. Open the newest file in `.private-mail/` privately.
+
+## Upgrade an existing installation
+
+Back up the database first. If the old version allowed several memberships per account, run this query in `mongosh` against the app database before upgrading.
+
+```js
+db.organizations.aggregate([
+  { $unwind: '$members' },
+  { $match: { 'members.expiresAt': { $exists: false } } },
+  { $group: { _id: '$members.email', teams: { $addToSet: '$name' }, count: { $sum: 1 } } },
+  { $match: { count: { $gt: 1 } } }
+])
+```
+
+1. Resolve duplicate memberships in the previous version. Give each organization its own admin before removing extra memberships. Conflicts stop initialization and leave the rosters intact.
+2. Stop old app instances. Keep the database, allowed domains, bootstrap address, and authentication secret unchanged for the first start. Check where homepage requests should go and set `ACCESS_REQUEST_EMAIL` if needed.
+3. Rebuild and start the new app. On first database access it assigns previously unscoped records to the original organization. Existing IDs, feedback numbers, screenshots, links, and branding are preserved. The migration can resume after interruption.
+4. Review **Organization settings → Members & invitations**. The initial roster includes legacy admins and verified accounts from the previously allowed domains. Guest contacts and external reviewers stay outside the workspace. Invite anyone missing and check the name under **General**.
+
+Keep older instances offline after migration. They cannot enforce the new organization boundaries. If you need to roll back, restore the matching backup first.

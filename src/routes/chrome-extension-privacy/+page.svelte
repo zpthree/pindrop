@@ -1,5 +1,5 @@
 <script lang="ts">
- import LegalPage from '$lib/LegalPage.svelte';
+ import LegalPage from '#lib/LegalPage.svelte';
 </script>
 
 <LegalPage title="Chrome Extension Privacy Policy" description="Learn what the pindrop Chrome extension reads, when it sends page addresses and screenshots to your workspace, and how to manage access or request deletion.">

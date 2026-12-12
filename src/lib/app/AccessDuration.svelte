@@ -1,6 +1,6 @@
 <script lang="ts">
- import { searchSelect } from '$lib/search-select';
- import { reviewGuideDays } from '$lib/review-duration';
+ import { searchSelect } from '#lib/search-select.ts';
+ import { reviewGuideDays } from '#lib/review-duration.ts';
 
  export let label: string;
  export let hours: number;

@@ -1,6 +1,6 @@
 <script lang="ts">
- import { theme } from '$lib/theme';
- import ThemeCards from '$lib/app/ThemeCards.svelte';
+ import { theme } from '#lib/theme.ts';
+ import ThemeCards from '#lib/app/ThemeCards.svelte';
 </script>
 
 <section id="appearance" class="settings-section" aria-labelledby="appearance-heading">

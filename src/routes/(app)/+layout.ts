@@ -1,4 +1,4 @@
-import {loadApi} from '$lib/app/api';
+import {loadApi} from '#lib/app/api.ts';
 import type {LayoutLoad} from './$types';
 export const load:LayoutLoad=async({fetch,url,depends,setHeaders})=>{
  setHeaders({'Cache-Control':'no-store','Referrer-Policy':'no-referrer'});

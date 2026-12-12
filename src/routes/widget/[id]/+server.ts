@@ -1,7 +1,7 @@
-import {getStore} from '$lib/server/db';
-import {visitorWidget} from '$lib/server/visitor-widget';
-import {Problem} from '$lib/server/policy';
-import {DEFAULT_BRANDING,deriveBrandPalette} from '$lib/branding';
+import {getStore} from '#lib/server/db.ts';
+import {visitorWidget} from '#lib/server/visitor-widget.ts';
+import {Problem} from '#lib/server/policy.ts';
+import {DEFAULT_BRANDING,deriveBrandPalette} from '#lib/branding.ts';
 import type {RequestHandler} from './$types';
 
 export const GET:RequestHandler=async({params})=>{

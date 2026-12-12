@@ -67,7 +67,7 @@ test('profile pictures upload, replace, serve securely, propagate to user endpoi
 
  const app = spawn(
   process.execPath,
-  ['node_modules/vite/bin/vite.js', 'dev', '--host', '127.0.0.1', '--port', '5189', '--strictPort'],
+  ['node_modules/vite/bin/vite.js', 'dev', '--mode', 'test', '--host', '127.0.0.1', '--port', '5189', '--strictPort'],
   {
    env: {
     ...process.env,

@@ -1,11 +1,11 @@
 <script lang="ts">
  import { tick } from 'svelte';
  import { invalidate } from '$app/navigation';
- import { page } from '$app/stores';
- import McpKeys from '$lib/app/McpKeys.svelte';
- import AccessList from '$lib/app/AccessList.svelte';
- import McpCopyField from '$lib/app/McpCopyField.svelte';
- import type { McpClient } from '$lib/app/mcp-setup';
+ import { page } from '$app/state';
+ import McpKeys from '#lib/app/McpKeys.svelte';
+ import AccessList from '#lib/app/AccessList.svelte';
+ import McpCopyField from '#lib/app/McpCopyField.svelte';
+ import type { McpClient } from '#lib/app/mcp-setup.ts';
  import type { PageData } from './$types';
 
  export let data: PageData;
@@ -17,7 +17,7 @@
  let locked = false;
  let accessHeading: HTMLHeadingElement;
  let setup: HTMLDivElement;
- $: mcpUrl = $page.url.origin + '/mcp';
+ $: mcpUrl = page.url.origin + '/mcp';
  $: keyOnly = app === 'Claude Code' || app === 'T3 Code';
  $: keyClient = app === 'Claude' ? 'Claude Desktop' : app === 'Google Gemini' ? null : app;
  $: showKey = keyOnly || useKey;

@@ -1,6 +1,6 @@
 import {error} from '@sveltejs/kit';
-import {getStore} from '$lib/server/db';
-import {canonicalPage,projectPageAllowed,Problem,reviewEmailHint} from '$lib/server/policy';
+import {getStore} from '#lib/server/db.ts';
+import {canonicalPage,projectPageAllowed,Problem,reviewEmailHint} from '#lib/server/policy.ts';
 
 export async function load({params,url,setHeaders}){
  setHeaders({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'});

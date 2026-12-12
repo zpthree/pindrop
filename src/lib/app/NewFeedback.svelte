@@ -18,7 +18,7 @@
 
  async function saveReport() {
   const created = await api('reports', 'POST', { projectId, title, description, page, environment });
-  await goto(inboxUrl(created._id, search), { invalidateAll: true });
+  await goto(inboxUrl(created._id, search), { refreshAll: true });
   onClose();
  }
 </script>

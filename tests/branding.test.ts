@@ -93,7 +93,7 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
 
  const app = spawn(
   process.execPath,
-  ['node_modules/vite/bin/vite.js', 'dev', '--host', '127.0.0.1', '--port', '5187', '--strictPort'],
+  ['node_modules/vite/bin/vite.js', 'dev', '--mode', 'test', '--host', '127.0.0.1', '--port', '5187', '--strictPort'],
   {
    env: {
     ...process.env,

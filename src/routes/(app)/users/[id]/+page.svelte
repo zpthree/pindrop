@@ -1,8 +1,8 @@
 <script lang="ts">
- import Pagination from '$lib/app/Pagination.svelte';
- import StatusBadge from '$lib/app/StatusBadge.svelte';
- import {inboxUrl} from '$lib/app/api';
- import UserAvatar from '$lib/UserAvatar.svelte';
+ import Pagination from '#lib/app/Pagination.svelte';
+ import StatusBadge from '#lib/app/StatusBadge.svelte';
+ import {inboxUrl} from '#lib/app/api.ts';
+ import UserAvatar from '#lib/UserAvatar.svelte';
  export let data;
  $: ({person,projects,feedback,total,page,pageSize}=data.profile);
  const labels:Record<string,string>={reported:'Reported',assigned:'Assigned',commented:'Commented',mentioned:'Tagged'};
