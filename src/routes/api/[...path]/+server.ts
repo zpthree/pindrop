@@ -220,7 +220,8 @@ const handler:RequestHandler=async(event)=>{
      url.searchParams.get('activity')==='1'?store.reportActivity(id,offset,300,url.searchParams.get('comment')):store.reportComments(id,offset),
      user.guest?[]:store.mentionableUsers(report.projectId)
     ]);
-    return reply({report,...thread,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
+    const extensionId=report.page.startsWith('file:')?new URL(bundledExtensionOrigin).hostname:undefined;
+    return reply({report,...thread,extensionId,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
    }
    if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot change feedback status or assignment');return reply(await store.updateReport(user,id,body));}
    if(method==='POST'&&sub==='comments')return reply(await store.addComment(user,id,body.body,{replyToId:body.replyToId}),201);
