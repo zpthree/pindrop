@@ -39,11 +39,18 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   let ready=false;for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(resolve=>setTimeout(resolve,100));}assert.ok(ready);
   let response=await fetch(origin+'/',{redirect:'manual'});assert.equal(response.status,200);
   const home=await response.text();assert.match(home,/Sign in/);assertFooter(home);
-  for(const [path,title] of [['/privacy','Privacy Policy'],['/terms','Terms and Conditions']]){
+  for(const [path,title] of [['/privacy','Privacy Policy'],['/chrome-extension-privacy','Chrome Extension Privacy Policy'],['/terms','Terms and Conditions']]){
    response=await fetch(origin+path,{redirect:'manual'});assert.equal(response.status,200,path);
    const html=await response.text();
    assert.ok(html.includes(title+' · pindrop'));
    assertFooter(html);
+   if(path==='/chrome-extension-privacy'){
+    assert.match(html,/Active by default/);
+    assert.match(html,/entire visible area of the tab/);
+    assert.match(html,/entire pinned page/);
+    assert.match(html,/Limited Use requirements/);
+    assert.match(html,/href="https:\/\/zachpatrick\.com\/contact"/);
+   }else assert.doesNotMatch(html,/chrome-extension-privacy/);
   }
   response=await fetch(origin+'/style-guide',{redirect:'manual'});assert.equal(response.status,200);
   const guide=await response.text();
