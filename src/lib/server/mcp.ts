@@ -80,8 +80,8 @@ export function createMcpServer({ apiKey, store, user }: Access, portal: string)
    const report = await store.externalIssue(apiKey, id);
    const { comments, hasOlderComments } = await store.reportComments(id, commentOffset, commentLimit);
    return result({
-    issue: { ...serializeIssue(report, portal), pdfPin: report.pdfPin ?? null },
-    comments: comments.map(c => ({ id: String(c._id), authorId: c.authorId, body: c.body, createdAt: c.createdAt, unverifiedAuthor: !!c.unverifiedAuthor })),
+    issue: serializeIssue(report, portal),
+    comments: comments.map(c => ({ id: String(c._id), authorId: c.authorId, body: c.body, parentId: c.parentId, replyToId: c.replyToId, editedAt: c.editedAt, createdAt: c.createdAt, unverifiedAuthor: !!c.unverifiedAuthor })),
     nextCommentOffset: hasOlderComments ? commentOffset + commentLimit : null
    });
   }));
@@ -123,7 +123,7 @@ export function createMcpServer({ apiKey, store, user }: Access, portal: string)
 
   server.registerTool('add_comment', {
    description: 'Post a summary, follow-up question or fix to an existing pindrop discussion when the user asks to share it with the team.',
-   annotations: append, inputSchema: z.strictObject({ issue, body: z.string().trim().min(1).max(5000).describe('Comment to post to the team.') })
+   annotations: append, inputSchema: z.strictObject({ issue, body: z.string().min(1).max(5000).refine(value=>!!value.trim()).describe('Comment to post to the team.') })
   }, ({ issue, body }) => run(async () => {
    const id = issueId(issue, portal);
    const comment = await store.addExternalComment(apiKey, user, id, { body });

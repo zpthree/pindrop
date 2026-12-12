@@ -128,6 +128,7 @@ export function serializeComment(comment:Record<string,any>){
   unverifiedAuthor:!!comment.unverifiedAuthor,
   body:comment.body as string,
   mentions:comment.mentions||[],
+  parentId:comment.parentId,replyToId:comment.replyToId,editedAt:comment.editedAt,
   createdAt:comment.createdAt
  };
 }
@@ -268,6 +269,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       issueId:{type:'string'},
       authorId:{type:'string'},
       body:{type:'string'},
+      parentId:{type:'string'},replyToId:{type:'string'},editedAt:{type:'string',format:'date-time'},
       mentions:{type:'array',items:{type:'object'}},
       createdAt:{type:'string',format:'date-time'}
      }

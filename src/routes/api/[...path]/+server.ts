@@ -201,19 +201,29 @@ const handler:RequestHandler=async(event)=>{
    if(method==='GET'){return reply(url.searchParams.get('paginated')==='1'?await store.reportPage(url.searchParams):await store.reports(url.searchParams));}
    if(method==='POST'){return reply(await store.createReport(user,body),201);}
   }
+  const commentRoute=/^reports\/([a-f0-9]{24})\/comments\/([a-f0-9]{24})$/.exec(path);
+  if(commentRoute){
+   const [,id,commentId]=commentRoute;
+   if(method==='PATCH')return reply(await store.editComment(user,id,commentId,body.body,body.revision));
+   if(method==='DELETE'){
+    await store.deleteComment(user,id,commentId);
+    return reply({ok:true});
+   }
+  }
   const match=/^reports\/([a-f0-9]{24})(?:\/(comments|screenshot))?$/.exec(path);
   if(match){const [,id,sub]=match;
    const report=method==='GET'?await store.report(id):null;
    if(method==='GET'&&sub==='screenshot'){const shot=await store.screenshot(id);if(!shot)throw new Problem(404,'No screenshot');return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline'}});}
    if(method==='GET'&&!sub&&report){
+    const offset=Number(url.searchParams.get('commentOffset')||0);
     const [thread,mentionable]=await Promise.all([
-     store.reportComments(id,Number(url.searchParams.get('commentOffset')||0)),
+     url.searchParams.get('activity')==='1'?store.reportActivity(id,offset,300,url.searchParams.get('comment')):store.reportComments(id,offset),
      user.guest?[]:store.mentionableUsers(report.projectId)
     ]);
     return reply({report,...thread,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
    }
    if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot change feedback status or assignment');return reply(await store.updateReport(user,id,body));}
-   if(method==='POST'&&sub==='comments')return reply(await store.addComment(user,id,body.body),201);
+   if(method==='POST'&&sub==='comments')return reply(await store.addComment(user,id,body.body,{replyToId:body.replyToId}),201);
   }
   throw new Problem(404,'Endpoint not found');
  }catch(error){
