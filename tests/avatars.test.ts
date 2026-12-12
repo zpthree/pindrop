@@ -39,7 +39,7 @@ test('avatar validator accepts raster images and rejects SVGs, non-images, and o
 });
 
 test('profile pictures upload, replace, serve securely, propagate to user endpoints, and delete', async () => {
- const origin = 'http://localhost:5189';
+ const origin = 'http://localhost:5188';
  const pepper = 'synthetic-avatar-test-secret-32-bytes';
  const mongo = await MongoMemoryServer.create({ binary: { downloadDir: '.data/mongodb-binaries' } });
  const client = await new MongoClient(mongo.getUri()).connect();
@@ -67,7 +67,7 @@ test('profile pictures upload, replace, serve securely, propagate to user endpoi
 
  const app = spawn(
   process.execPath,
-  ['node_modules/vite/bin/vite.js', 'dev', '--mode', 'test', '--host', '127.0.0.1', '--port', '5189', '--strictPort'],
+  ['node_modules/vite/bin/vite.js', 'dev', '--mode', 'test', '--host', '127.0.0.1', '--port', '5188', '--strictPort'],
   {
    env: {
     ...process.env,

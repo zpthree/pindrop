@@ -59,8 +59,8 @@ const handler:RequestHandler=async(event)=>{
   if(path==='auth/request'&&method==='POST'){
    await store.rate(`login-ip:${event.getClientAddress()}`,10,15*60e3);
    const email=normalizeEmail(body.email);
-   if(!await store.organizations.canSignIn(email))throw new Problem(403,'Use an approved or invited email address');
    await store.rate(`login-email:${email}`,3,15*60e3);
+   if(!await store.organizations.canSignIn(email))return reply({ok:true});
    const challenge=await store.issueChallenge(email);
    await sendLogin(email,challenge.token,portal,challenge.code,DEFAULT_BRANDING.appName,body.next?loginDestination(body.next):undefined);return reply({ok:true});
   }

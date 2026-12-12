@@ -68,7 +68,7 @@ async function deliver(email:string,message:Message) {
  }
  if(process.env.DEV_FILE_MAIL==='true') {
   if(mode!=='development'||process.env.NODE_ENV!=='development'||process.env.PRIVATE_DEV_SETUP!=='true')throw new Error('File mail requires explicit private development setup');
-  const dir=resolve('.private-mail');await mkdir(dir,{recursive:true,mode:0o700});await chmod(dir,0o700);
+  const dir=resolve(process.env.DEV_MAIL_DIR || '.private-mail');await mkdir(dir,{recursive:true,mode:0o700});await chmod(dir,0o700);
   let preview=html;
   for(const image of await inlineImages(appName)){
    preview=preview.replace('cid:'+image.cid,'data:'+image.contentType+';base64,'+image.content.toString('base64'));
@@ -76,7 +76,7 @@ async function deliver(email:string,message:Message) {
   await writeFile(resolve(dir,`${Date.now()}-${randomUUID()}.json`),JSON.stringify({to:email,subject,text,html:preview,...metadata}),{mode:0o600});return {transport:'file' as const};
  }
  if(!process.env.SMTP_HOST||!process.env.MAIL_FROM)throw new Error('Mail is not configured');
- const transport=nodemailer.createTransport({host:process.env.SMTP_HOST,port:Number(process.env.SMTP_PORT||587),secure:process.env.SMTP_SECURE==='true',requireTLS:process.env.SMTP_SECURE!=='true',auth:process.env.SMTP_USER?{user:process.env.SMTP_USER,pass:process.env.SMTP_PASSWORD}:undefined});
+ const transport=nodemailer.createTransport({connectionTimeout:10000,greetingTimeout:10000,socketTimeout:30000,host:process.env.SMTP_HOST,port:Number(process.env.SMTP_PORT||587),secure:process.env.SMTP_SECURE==='true',requireTLS:process.env.SMTP_SECURE!=='true',auth:process.env.SMTP_USER?{user:process.env.SMTP_USER,pass:process.env.SMTP_PASSWORD}:undefined});
  const result=await transport.sendMail({from:process.env.MAIL_FROM,to:email,subject,text,html,attachments:await inlineImages(appName)});
  return {transport:'smtp' as const,id:result?.messageId};
 }
