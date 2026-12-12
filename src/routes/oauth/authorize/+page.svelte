@@ -21,7 +21,8 @@
  <h1>Connect to {data.team}</h1>
  <p><strong><bdi>{data.name}</bdi></strong> wants to connect to pindrop as {data.email}. Only continue if you started this request and trust the site you’ll return to.</p>
  <bdi>{data.callback}</bdi>
- <form method="POST">
+ <form method="POST" autocomplete="off">
+  <input type="hidden" name="account" value={data.account} />
   <label>Project
    <select name="projectId" required>
     <option value="">Choose a project</option>

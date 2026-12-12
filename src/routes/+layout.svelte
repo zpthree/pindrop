@@ -13,7 +13,12 @@
   const channel = sessionChanges;
   if (!channel) return;
   channel.onmessage = () => {
-   if (page.route.id?.startsWith('/(app)/') || page.route.id === '/organizations') location.reload();
+   const route = page.route.id;
+   if (route === '/oauth/authorize' || (route === '/files/[id]' && page.data.account)) {
+    // Discard drafts and private previews before the new session loads.
+    document.body.replaceChildren();
+    location.replace(location.href);
+   } else if (route?.startsWith('/(app)/') || route === '/organizations') location.reload();
   };
   return () => { channel.onmessage = null; };
  });

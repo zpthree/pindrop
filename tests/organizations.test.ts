@@ -158,7 +158,7 @@ test('church team only sees its website, including direct URLs, API keys and fil
  await new Promise<void>(resolve => capture.listen(0, '127.0.0.1', resolve));
  const port = (capture.address() as { port: number }).port;
  const app = spawn(process.execPath, ['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5193','--strictPort'], {
-  env: { ...process.env, APP_ENV: 'staging', NODE_ENV: 'development', APP_ORIGIN: origin,
+  env: { ...process.env, APP_ENV: 'staging', PRIVATE_DEV_SETUP: 'true', NODE_ENV: 'development', APP_ORIGIN: origin,
    MAILPIT_API_URL: 'http://127.0.0.1:' + port, BOOTSTRAP_ADMIN_EMAIL: admin,
    MONGODB_URI: mongo.getUri(), MONGODB_DATABASE: 'church' }, stdio: 'ignore'
  });
@@ -229,17 +229,31 @@ test('church team only sees its website, including direct URLs, API keys and fil
   const churchSite = await api(pastor, 'projects', 'POST', { name: 'Church website', origins: ['https://church.test'], organizationId: office });
   const note = await api(pastor, 'reports', 'POST', { projectId: churchSite._id, page: 'https://church.test/', title: 'Sunday service time', environment: 'test', organizationId: office });
   const members = 'organizations/'+church+'/members';
+  await api(pastor, members, 'POST', { email: 'invited@shared.test', role: 'member' });
+  const invited = await login('invited@shared.test');
+  const setup = await (await request(invited, '/organizations')).text();
+  assert.match(setup, /Grace Church/);
+  assert.match(setup, /Create organization/);
+  await api(invited, 'organizations', 'POST', { name: 'Independent team' });
   const volunteer = 'volunteer@external.test';
   await api(pastor, members, 'POST', { email: volunteer, role: 'member' });
   assert.match(mail.at(-1).Text, /Grace Church/);
   const team = await login(volunteer);
+  assert.equal((await api(team, 'organizations')).canCreate, false);
+  await denied(team, '/api/organizations', 'POST', { name: 'Separate workspace' });
   await denied(team, '/api/projects');
   await denied(owner, '/api/organizations/'+church+'/accept', 'POST', {});
   await api(team, 'organizations/'+church+'/accept','POST',{});
   await denied(team, '/api/organizations/'+church+'/accept','POST',{});
   await denied(team, '/api/'+members, 'POST', { email: admin, role: 'admin' });
   await denied(team, '/api/branding', 'PATCH', { appName: 'Wrong' });
-  await denied(team, '/api/projects', 'POST', { name: 'Wrong', origins: ['https://wrong.test'] });
+  await denied(team, '/api/projects', 'POST', { name: 'Wrong' });
+  const upload = (headers:Headers,projectId:string)=>fetch(origin+'/api/uploads?projectId='+projectId+'&name=test.png',{
+   method:'POST',headers:{...headers,Origin:origin,'Content-Type':'application/octet-stream'},body:Buffer.from(png,'base64')
+  });
+  assert.equal((await upload(team,churchSite._id)).status,403);
+  assert.equal((await upload(pastor,officeSite._id)).status,404);
+  assert.equal((await request(team,'/auth/extension-callback?state='+'a'.repeat(64))).status,404);
   const person = (await api(team, 'me')).user;
   const ownerId = (await api(owner, 'me')).user._id;
   await api(pastor,'reports/'+note._id,'PATCH',{assigneeId:person._id});

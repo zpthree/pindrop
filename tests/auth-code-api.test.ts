@@ -78,7 +78,8 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.equal(login.status,303);
   assert.equal(login.headers.get('location'),'/login?next='+encodeURIComponent(callback));
   const web={Cookie:sessionCookie,Origin:portalOrigin,'Content-Type':'application/json'};
-  const mint=(headers:Record<string,string>=web)=>fetch(origin+callback,{method:'POST',headers,body:'{}'});
+  const binding={userId:payload.user._id,organizationId:(await (await fetch(origin+'/api/me',{headers:web})).json()).organization.id};
+  const mint=(headers:Record<string,string>=web,body= binding)=>fetch(origin+callback,{method:'POST',headers,body:JSON.stringify(body)});
   assert.equal((await fetch(origin+callback+'&extra=1',{headers:web})).status,400);
   assert.equal((await mint({...web,Origin:'https://evil.test'})).status,403);
   assert.equal((await mint({...web,Cookie:''})).status,401);
@@ -86,6 +87,8 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.equal(page.status,200);
   assert.equal(page.headers.get('referrer-policy'),'no-referrer');
   assert.match(page.headers.get('cache-control')!,/no-store/);
+  assert.equal((await mint(web,{...binding,userId:'bad'})).status,409);
+  assert.equal((await mint(web,{...binding,organizationId:'bad'})).status,409);
   assert.equal(await db.collection('devices').countDocuments(),0);
   const issued=await mint();assert.equal(issued.status,200);
   const device=await issued.json();assert.equal(device.user,payload.user._id);
@@ -105,6 +108,8 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.equal((await deviceGet('projects')).status,401);
   assert.equal((await deviceGet('me','Origin',otherDevice.token)).status,200);
   assert.equal((await fetch(origin+'/api/me',{headers:web})).status,200);
+  await db.collection('sessions').updateMany({},{$set:{expiresAt:new Date(0)}});
+  assert.equal((await fetch(origin+'/api/me',{headers:web})).status,401);
   await db.collection('devices').updateMany({},{$set:{expiresAt:new Date(0)}});
   assert.equal((await deviceGet('me','Origin',otherDevice.token)).status,401);
   await db.collection('rates').deleteMany({});

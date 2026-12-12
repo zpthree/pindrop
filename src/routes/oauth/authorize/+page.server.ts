@@ -21,7 +21,7 @@ export const load: PageServerLoad = async event => {
  event.setHeaders({ ...oauthHeaders, 'Referrer-Policy': 'strict-origin', 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' });
  const { request, user, team, store } = await consent(event);
  const projects = (await store.projects()).map(p => ({ id: String(p._id), name: p.name }));
- return { projects, team: team.name, email: user.email, name: request.clientName, callback: new URL(request.redirect_uri).origin, scopes: request.scopes };
+ return { account: user._id + ':' + store.organizationId, projects, team: team.name, email: user.email, name: request.clientName, callback: new URL(request.redirect_uri).origin, scopes: request.scopes };
 };
 
 export const actions: Actions = {
@@ -35,14 +35,21 @@ export const actions: Actions = {
    callback.searchParams.set('error', 'access_denied');
    redirect(303, callback, { external: [callback.origin] });
   }
+  if (form.get('account') !== user._id + ':' + store.organizationId)
+   error(409, 'Your account changed. Reopen the connection request to continue.');
   const projectId = form.get('projectId');
   const scopes = request.scopes.filter(scope => form.has(scope));
   if (!scopes.length || typeof projectId !== 'string' || !/^[a-f0-9]{24}$/.test(projectId)) error(400, 'Select a project and permission.');
-  await store.rate('mcp-consent:' + user._id, 30, 3600_000);
-  // Keep the same revocation controls as API keys. The client only receives MCP tokens.
-  const name = (request.clientName.slice(0, 40) + ' · ' + callback.host).slice(0, 100);
-  const { key } = await store.createApiKey(user, { name, projectId, scopes, days: 30 }, 'mcp');
-  callback.searchParams.set('code', await issueCode(store, request, String(key._id)));
+  try {
+   await store.rate('mcp-consent:' + user._id, 30, 3600_000);
+   // Keep the same revocation controls as API keys. The client only receives MCP tokens.
+   const name = (request.clientName.slice(0, 40) + ' · ' + callback.host).slice(0, 100);
+   const { key } = await store.createApiKey(user, { name, projectId, scopes, days: 30 }, 'mcp');
+   callback.searchParams.set('code', await issueCode(store, request, String(key._id)));
+  } catch (reason) {
+   if (reason instanceof Problem) error(reason.status, reason.message);
+   throw reason;
+  }
   redirect(303, callback, { external: [callback.origin] });
  }
 };
