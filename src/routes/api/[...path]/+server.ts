@@ -4,7 +4,7 @@ import {json} from '@sveltejs/kit';
 import {getStore} from '$lib/server/db';
 import {allowedEmail,normalizeEmail,Problem,textInput,requireAdmin} from '$lib/server/policy';
 import {requestGate} from '$lib/server/security';
-import {sendLogin,sendExtensionCode,sendReviewRequest} from '$lib/server/mail';
+import {sendLogin,sendReviewRequest} from '$lib/server/mail';
 import {oid,presentUser,type User} from '$lib/server/store';
 const handler:RequestHandler=async(event)=>{
  const {request,cookies,params,url}=event;let cors:string|null=null;
@@ -54,15 +54,6 @@ const handler:RequestHandler=async(event)=>{
    if(!auth)return invalid();
    if(!allowedEmail(auth.user.email,process.env.ALLOWED_EMAIL_DOMAINS||'')){await store.logout(auth.token);throw new Problem(403,'Email domain is not allowed');}
    cookies.set('feedback_session',auth.token,{path:'/',httpOnly:true,secure:process.env.NODE_ENV==='production'||portal.startsWith('https:'),sameSite:'lax',maxAge:7*86400});return reply({user:presentUser(auth.user)});
-  }
-  const inviteRequest=/^invitations\/([A-Za-z0-9_-]{43})\/request$/.exec(path);
-  if(inviteRequest&&method==='POST'){
-   if(cors)throw new Problem(403,'Use the invitation page');
-   await store.rate(`invite-ip:${event.getClientAddress()}`,10,15*60e3);
-   const email=normalizeEmail(body.email);await store.rate(`invite-email:${email}`,3,15*60e3);
-   const challenge=await store.requestExtensionCode(inviteRequest[1],email);
-   if(challenge){const branding=await store.getBranding();await sendExtensionCode(email,challenge.code,challenge.expiresAt,portal,branding.appName);}
-   return reply({ok:true});
   }
   const visitorFeedback=/^visitor-feedback\/([a-f0-9]{24})$/.exec(path);
   if(visitorFeedback&&method==='POST'){
