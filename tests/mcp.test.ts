@@ -224,10 +224,23 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   assert.match(consent, /name="referrer" content="strict-origin"/);
   assert.ok(consent.includes('Test assistant'));
   assert.ok(consent.includes('connect to pindrop'));
+  const account = consent.match(/name="account" value="([^"]+)"/)?.[1];
+  assert.equal(account, user._id + ':' + store.organizationId);
+  const stale = await fetch(authorizationUrl, {
+   method:'POST', headers:{Cookie:'feedback_session='+member.token,Origin:origin},redirect:'manual',
+   body:new URLSearchParams({decision:'allow',account,projectId,'issues:read':'on'})
+  });
+  assert.equal(stale.status,409);
+  const deletedProject = await fetch(authorizationUrl, {
+   method:'POST', headers:{...session, Origin:origin}, redirect:'manual',
+   body:new URLSearchParams({decision:'allow',account,projectId:'0'.repeat(24),'issues:read':'on'})
+  });
+  assert.equal(deletedProject.status,404);
+  assert.equal((await store.listApiKeys(member.user,'mcp')).length,0);
   const decide = async (decision: string, share = false) => {
    const response = await fetch(authorizationUrl, {
     method: 'POST', headers: { ...session, Origin: origin, Accept: 'text/html' }, redirect: 'manual',
-    body: new URLSearchParams({ decision, projectId, 'issues:read': 'on', ...(share ? { 'issues:write': 'on' } : {}) })
+    body: new URLSearchParams({ decision, account, projectId, 'issues:read': 'on', ...(share ? { 'issues:write': 'on' } : {}) })
    });
    assert.equal(response.status, 303);
    const callback = new URL(response.headers.get('location')!);

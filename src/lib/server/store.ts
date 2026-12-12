@@ -268,6 +268,9 @@ export class Store {
   const identity=await this.identity(token);
   return identity?.active?identity.user:null;
  }
+ async bindSessions(user:User,organizationId:string) {
+  await this.db.collection('sessions').updateMany({userId:user._id,organizationId:null},{$set:{organizationId}});
+ }
  async logout(token:string) {await this.db.collection('sessions').deleteOne({hash:hash(token)});}
  async createProject(user:User,input:any) {
   requireAdmin(user); const name=textInput(input.name,'project name',100);

@@ -4,7 +4,7 @@ import {resolve} from 'node:path';
 import {spawn} from 'node:child_process';
 import {MongoMemoryServer} from 'mongodb-memory-server';
 if(existsSync('.env'))process.loadEnvFile('.env');
-if(process.env.NODE_ENV==='production')throw new Error('Preview setup is development-only');
+if(process.env.NODE_ENV==='production'||!['development','staging'].includes(process.env.APP_ENV?.trim()||'development'))throw new Error('Preview requires a development server and APP_ENV=development or staging');
 if(process.env.PRIVATE_DEV_SETUP!=='true'||(process.env.DEV_FILE_MAIL!=='true'&&!process.env.MAILPIT_API_URL?.trim()))throw new Error('Private preview requires PRIVATE_DEV_SETUP=true and either DEV_FILE_MAIL=true or MAILPIT_API_URL; see README');
 if(process.env.APP_ENV==='staging'&&!process.env.MAILPIT_API_URL?.trim())throw new Error('Staging requires Mailpit; real email is disabled');
 if(!process.env.ALLOWED_EMAIL_DOMAINS||!process.env.BOOTSTRAP_ADMIN_EMAIL)throw new Error('Explicit allowed domains and bootstrap admin are required');

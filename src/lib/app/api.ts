@@ -46,5 +46,6 @@ export function loginDestination(raw:string|null){
 export function sessionDestination(raw: string | null, needsOrganization: boolean) {
  const next = loginDestination(raw);
  if (!needsOrganization || next.startsWith('/organizations')) return next;
+ if (!raw) return '/organizations';
  return '/organizations?next=' + encodeURIComponent(next);
 }

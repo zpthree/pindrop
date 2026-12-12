@@ -97,13 +97,14 @@ const handler:RequestHandler=async(event)=>{
   if(path==='organizations'&&method==='GET'){
    const team=organization?.role==='admin'?await teams.team(organization.id):null;
    const members=team?.members.filter(m=>!m.expiresAt||m.expiresAt>new Date());
-   return reply({email:user.email,invitations:identity.invitations,active:organization,members});
+   return reply({email:user.email,canCreate:teams.canCreate(user.email),invitations:identity.invitations,active:organization,members});
   }
   if(path==='organizations'&&method==='POST'){
    if(organization)throw new Problem(409,'This account already belongs to an organization.');
-   if(!await teams.canSignIn(user.email))throw new Problem(403,'An invitation is required');
+   if(!teams.canCreate(user.email))throw new Problem(403,'Only approved email domains can create organizations.');
    await root.rate('organization:'+user._id,10,3600000);
    const id=await teams.create(user.email,body.name);
+   await root.bindSessions(user,id);
    return reply({id},201);
   }
   const action=/^organizations\/([a-f0-9]{24})\/(accept|members|rename)$/.exec(path);
@@ -112,6 +113,7 @@ const handler:RequestHandler=async(event)=>{
    if(op==='accept'&&method==='POST'){
     if(organization)throw new Problem(403,'This account already belongs to an organization.');
     await teams.accept(id,user.email);
+    await root.bindSessions(user,id);
     return reply({ok:true});
    }
    if(organization?.id!==id||organization.role!=='admin')throw new Problem(403,'Organization admin required');
