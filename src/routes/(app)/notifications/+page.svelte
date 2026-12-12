@@ -1,4 +1,8 @@
 <script lang="ts">
+ import Pagination from '$lib/app/Pagination.svelte';
+ import EmptyState from '$lib/app/EmptyState.svelte';
+ import StatusBadge from '$lib/app/StatusBadge.svelte';
+ import { formatDate, projectName } from '$lib/app/feedback';
  import { goto, invalidate } from '$app/navigation';
  import MentionText from '$lib/MentionText.svelte';
  import UserAvatar from '$lib/UserAvatar.svelte';
@@ -18,7 +22,6 @@
  $: filter = data.filter || 'all';
  $: pageNumber = data.page || 1;
  $: limit = data.limit || 50;
- $: totalPages = Math.max(1, Math.ceil(total / limit));
  $: projects = data.projects || [];
  $: users = data.users || [];
 
@@ -29,12 +32,8 @@
   { id: 'assignment', label: 'Assignments' }
  ] as const;
 
- function filterHref(id: string, pageNum = 1) {
-  const params = new URLSearchParams();
-  if (id !== 'all') params.set('filter', id);
-  if (pageNum > 1) params.set('page', String(pageNum));
-  const query = params.toString();
-  return '/notifications' + (query ? '?' + query : '');
+ function filterHref(id: string) {
+  return id === 'all' ? '/notifications' : '/notifications?filter=' + id;
  }
 
  function actorUser(item: Item) {
@@ -46,14 +45,6 @@
   if (!actor) return 'Someone';
   if (actor.guest) return (actor.name || 'Guest') + ' · Visitor';
   return actor.name || (actor.username ? '@' + actor.username : actor.email) || 'Someone';
- }
-
- function projectName(item: Item) {
-  return item.projectName || projects.find((p: Item) => p._id === item.projectId)?.name || 'Project';
- }
-
- function formatDate(value: string) {
-  return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
  }
 
  function emptyCopy(currentFilter: string) {
@@ -146,7 +137,7 @@
 {/if}
 
 {#if notifications.length}
- <section class="notifications-list" aria-label="Notifications list">
+ <section class="panel notifications-list" aria-label="Notifications list">
   {#each notifications as item (item._id)}
    <article class="notification-row" class:unread={!item.readAt}>
     <div class="notification-indicator" aria-hidden="true">
@@ -167,7 +158,7 @@
 
     <div class="notification-body">
      <div class="notification-headline">
-      <span class="kind-pill" class:mention={item.kind === 'mention'} class:assignment={item.kind === 'assignment'}>
+      <span class="badge" class:mention={item.kind === 'mention'}>
        {item.kind === 'mention' ? 'Mentioned' : 'Assigned'}
       </span>
       <p class="notification-summary">
@@ -176,22 +167,9 @@
        {:else}
         <strong>{actorName(item)}</strong>
        {/if}
-       {#if item.kind === 'mention'}
-        {' '}mentioned you on{' '}
-        <a
-         class="report-link"
-         href={inboxUrl(item.reportId)}
-         onclick={(e) => openNotification(e, item)}
-        >{item.reportTitle}</a>
-       {:else}
-        {' '}assigned{' '}
-        <a
-         class="report-link"
-         href={inboxUrl(item.reportId)}
-         onclick={(e) => openNotification(e, item)}
-        >{item.reportTitle}</a>
-        {' '}to you
-       {/if}
+       {item.kind === 'mention' ? ' mentioned you on ' : ' assigned '}
+       <a class="report-link" href={inboxUrl(item.reportId)} onclick={(e) => openNotification(e, item)}>{item.reportTitle}</a>
+       {#if item.kind !== 'mention'}{' '}to you{/if}
       </p>
      </div>
 
@@ -202,9 +180,9 @@
      {/if}
 
      <div class="notification-meta">
-      <span>{projectName(item)}</span>
+      <span>{item.projectName || projectName(projects, item.projectId)}</span>
       {#if item.reportStatus}
-       <span class="badge {item.reportStatus}">{item.reportStatus.replace('_', ' ')}</span>
+       <StatusBadge status={item.reportStatus} />
       {/if}
       <time datetime={item.createdAt}>{formatDate(item.createdAt)}</time>
      </div>
@@ -224,31 +202,16 @@
   {/each}
  </section>
 
- {#if total > limit}
-  <nav class="notifications-pagination" aria-label="Notifications pages">
-   {#if pageNumber > 1}
-    <a class="secondary" href={filterHref(filter, pageNumber - 1)}>Previous</a>
-   {/if}
-   <span class="muted">Page {pageNumber} of {totalPages}</span>
-   {#if pageNumber < totalPages}
-    <a class="secondary" href={filterHref(filter, pageNumber + 1)}>Next</a>
-   {/if}
-  </nav>
- {/if}
+ <Pagination label="Notifications pages" current={pageNumber} {total} pageSize={limit} />
 {:else}
  {@const copy = emptyCopy(filter)}
- <div class="notifications-empty">
-  <div class="empty">
-   <div>◈</div>
-   <h2>{copy.title}</h2>
-   <p>{copy.body}</p>
-   {#if filter !== 'all'}
-    <a class="secondary" href="/notifications">View all notifications</a>
-   {:else}
-    <a class="secondary" href="/inbox">Browse feedback</a>
-   {/if}
-  </div>
- </div>
+ <EmptyState title={copy.title} body={copy.body} showGlyph={!data.branding?.logoUrl}>
+  {#if filter !== 'all'}
+   <a class="secondary" href="/notifications">View all notifications</a>
+  {:else}
+   <a class="secondary" href="/inbox">Browse feedback</a>
+  {/if}
+ </EmptyState>
 {/if}
 
 <style>
@@ -273,7 +236,7 @@
   align-items: center;
   gap: 7px;
   padding: 8px 13px;
-  border-radius: 8px;
+  border-radius: var(--fn-radius);
   border: 1px solid var(--fn-border);
   background: var(--fn-surface);
   color: var(--fn-muted);
@@ -311,9 +274,6 @@
  }
 
  .notifications-list {
-  background: var(--fn-surface);
-  border: 1px solid var(--fn-border);
-  border-radius: 12px;
   overflow: hidden;
  }
 
@@ -371,26 +331,6 @@
   align-items: baseline;
   gap: 10px;
   flex-wrap: wrap;
- }
-
- .kind-pill {
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1;
-  padding: 4px 8px;
-  border-radius: 999px;
-  white-space: nowrap;
-  flex-shrink: 0;
- }
-
- .kind-pill.mention {
-  background: var(--fn-info-bg);
-  color: var(--fn-info-ink);
- }
-
- .kind-pill.assignment {
-  background: var(--fn-warning-bg);
-  color: var(--fn-warning-ink);
  }
 
  .notification-summary {
@@ -458,19 +398,6 @@
   padding: 7px 11px;
   font-size: 12px;
   white-space: nowrap;
- }
-
- .notifications-pagination {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-top: 20px;
- }
-
- .notifications-empty {
-  background: var(--fn-surface);
-  border: 1px solid var(--fn-border);
-  border-radius: 12px;
  }
 
  @media (max-width: 700px) {
