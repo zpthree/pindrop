@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {findPinAnchor,selectorForPin} from '../extension/src/pin-anchor';
+import {findPinAnchor,selectorForPin} from '../src/lib/pin-anchor';
 
 function element(tag:string,text:string,visible=true){
  return {tagName:tag,textContent:text,getBoundingClientRect:()=>({width:visible?100:0,height:visible?30:0})} as Element;
