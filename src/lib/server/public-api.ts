@@ -24,7 +24,8 @@ export function extractApiKey(request:Request):string|null{
  return bearer||headerKey||null;
 }
 
-export async function authenticateApiRequest(root:Store,request:Request,getClientAddress:()=>string){
+export async function authenticateApiRequest(root:Store,request:Request,getClientAddress:()=>string,mcpResource?:string){
+ // Both MCP and the Issues API require a key, even with a portal session.
  let rawKey:string|null=null;
  try{rawKey=extractApiKey(request);}
  catch(error){
@@ -35,13 +36,13 @@ export async function authenticateApiRequest(root:Store,request:Request,getClien
   await root.rate(`api-auth-ip:${getClientAddress()}`,30,15*60e3);
   throw new Problem(401,'API key required. Pass Authorization: Bearer <key> or X-API-Key: <key>.','UNAUTHORIZED');
  }
- const auth=await root.authenticateApiKey(rawKey);
+ const auth=await root.authenticateApiKey(rawKey,mcpResource);
  if(!auth){
   await root.rate(`api-auth-ip:${getClientAddress()}`,30,15*60e3);
   throw new Problem(401,'Invalid, expired, or revoked API key','UNAUTHORIZED');
  }
  const {apiKey,store}=auth;
- await store.rate(`api-key:${apiKey._id}`,120,60e3);
+ if(!mcpResource)await store.rate(`api-key:${apiKey._id}`,120,60e3);
  return auth;
 }
 

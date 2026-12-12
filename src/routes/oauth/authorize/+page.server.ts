@@ -1,0 +1,47 @@
+import { error, redirect } from '@sveltejs/kit';
+import type { Actions, PageServerLoad, RequestEvent } from './$types';
+import { getStore } from '$lib/server/db';
+import { authorizationRequest, issueCode, oauthHeaders, portalOrigin } from '$lib/server/mcp-oauth';
+import { Problem } from '$lib/server/policy';
+
+async function consent({ url, cookies }: RequestEvent) {
+ const root = await getStore();
+ const request = await authorizationRequest(root, url.searchParams).catch(reason => {
+  if (reason instanceof Problem) error(400, reason.message);
+  throw reason;
+ });
+ const identity = await root.identity(cookies.get('feedback_session') || '');
+ if (!identity) redirect(303, '/login?next=' + encodeURIComponent(url.pathname + url.search));
+ if (!identity.active) error(403, 'Join an organization before connecting a chat app.');
+ return { request, user: identity.user, team: identity.active, store: root.forOrganization(identity.active.id) };
+}
+
+export const load: PageServerLoad = async event => {
+ event.setHeaders({ ...oauthHeaders, 'Content-Security-Policy': "frame-ancestors 'none'", 'X-Frame-Options': 'DENY' });
+ const { request, user, team, store } = await consent(event);
+ const projects = (await store.projects()).map(p => ({ id: String(p._id), name: p.name }));
+ return { projects, team: team.name, email: user.email, name: request.clientName, callback: new URL(request.redirect_uri).origin, scopes: request.scopes };
+};
+
+export const actions: Actions = {
+ default: async event => {
+  if (event.request.headers.get('origin') !== portalOrigin()) error(403, 'Origin not allowed');
+  const { request, user, store } = await consent(event);
+  const callback = new URL(request.redirect_uri);
+  if (request.state !== undefined) callback.searchParams.set('state', request.state);
+  const form = await event.request.formData();
+  if (form.get('decision') !== 'allow') {
+   callback.searchParams.set('error', 'access_denied');
+   redirect(303, callback.href);
+  }
+  const projectId = form.get('projectId');
+  const scopes = request.scopes.filter(scope => form.has(scope));
+  if (!scopes.length || typeof projectId !== 'string' || !/^[a-f0-9]{24}$/.test(projectId)) error(400, 'Select a project and permission.');
+  await store.rate('mcp-consent:' + user._id, 30, 3600_000);
+  // Keep the same revocation controls as API keys. The client only receives MCP tokens.
+  const name = (request.clientName.slice(0, 40) + ' · ' + callback.host).slice(0, 100);
+  const { key } = await store.createApiKey(user, { name, projectId, scopes, days: 30 }, 'mcp');
+  callback.searchParams.set('code', await issueCode(store, request, String(key._id)));
+  redirect(303, callback.href);
+ }
+};

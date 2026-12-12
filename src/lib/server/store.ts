@@ -25,7 +25,7 @@ export function presentReport<T extends Record<string,any>>(report:T):T&{assigne
  const assigneeIds=reportAssigneeIds(report);
  return {...report,assigneeIds,assigneeId:assigneeIds[0]??null};
 }
-export type ApiKey = { organizationId:string; _id:ObjectId; name:string; prefix:string; hash?:string; projectId:string|null; scopes:ApiKeyScope[]; createdBy:ObjectId; createdAt:Date; expiresAt:Date|null; lastUsedAt:Date|null; revokedAt?:Date };
+export type ApiKey = { mcpSlot?:number; organizationId:string; _id:ObjectId; name:string; prefix:string; hash?:string; projectId:string|null; scopes:ApiKeyScope[]; createdBy:ObjectId; createdAt:Date; expiresAt:Date|null; lastUsedAt:Date|null; revokedAt?:Date };
 export type NotificationKind = 'mention' | 'assignment';
 export type NotificationFilter = 'all' | 'unread' | 'mention' | 'assignment';
 export type NotificationRecord = { organizationId:string; _id:ObjectId; recipientId:string; actorId:string; kind:NotificationKind; reportId:string; projectId:string; reportTitle:string; commentId?:string; commentBody?:string; mentions?:Array<{_id:string;email:string;username?:string}>; readAt:Date|null; createdAt:Date };
@@ -65,7 +65,10 @@ export class Store {
    this.db.collection('users').createIndex({username:1},{unique:true,partialFilterExpression:{username:{$type:'string'}}}),
    ...['links','sessions','devices','pairings','invitations','apiKeys'].map(c=>this.db.collection(c).createIndex({hash:1},{unique:true})),
    this.db.collection('apiKeys').createIndex({organizationId:1,createdBy:1,_id:-1}),
-   ...['links','sessions','devices','pairings','rates','invitations','extensionCodes'].map(c=>this.db.collection(c).createIndex({expiresAt:1},{expireAfterSeconds:0})),
+   // Unique numbered slots enforce the personal key cap across simultaneous requests.
+   this.db.collection('apiKeys').createIndex({organizationId:1,createdBy:1,mcpSlot:1},{unique:true,partialFilterExpression:{mcpSlot:{$exists:true}}}),
+   ...['codeHash','refreshHash','accessHash'].map(field=>this.db.collection('mcpGrants').createIndex({[field]:1},{unique:true,sparse:true})),
+   ...['links','sessions','devices','pairings','rates','invitations','extensionCodes','mcpGrants'].map(c=>this.db.collection(c).createIndex({expiresAt:1},{expireAfterSeconds:0})),
    this.db.collection('reports').createIndex({projectId:1,page:1,environment:1,createdAt:-1}),
    this.db.collection('reports').createIndex({projectId:1,externalId:1},{unique:true,partialFilterExpression:{externalId:{$type:'string'}}})
   ]);
@@ -443,42 +446,92 @@ export class Store {
   const result=await this.db.collection('devices').deleteOne({...this.scope,_id:oid(id),...(user.role==='admin'?{}:{userId:user._id})});
   if(!result.deletedCount)throw new Problem(404,'Device not found');
  }
- async createApiKey(user:User,input:any){
-  requireAdmin(user);
-  const name=textInput(input.name,'key name',100);
+ async createApiKey(user:User,input:any,kind:'api'|'mcp'|'personal'='api'){
+  if(kind==='api')requireAdmin(user);
+  else if(user.guest||!await this.organizations.role(this.organizationId,user.email))throw new Problem(403,'Organization membership required');
+  const personal=kind==='personal';
+  const name=textInput(input.name,'key name',personal?80:100);
   const projectId=input.projectId!==undefined&&input.projectId!==null&&input.projectId!==''?textInput(input.projectId,'project ID',24):null;
   if(projectId)await this.project(projectId);
   const scopes=apiKeyScopesInput(input.scopes);
-  const expiresAt=apiKeyExpiry(input.days);
-  const token='fnk_'+secret(),prefix=token.slice(0,12);
-  const record:ApiKey={...this.scope,_id:new ObjectId(),name,prefix,hash:hash(token),projectId,scopes,createdBy:user._id,createdAt:new Date(),expiresAt,lastUsedAt:null};
-  await this.db.collection<ApiKey>('apiKeys').insertOne(record);
+  const expiresAt=personal?null:apiKeyExpiry(input.days);
+  // OAuth permission records (mcp_) never act as bearer tokens.
+  const token=personal?'pdm_'+randomBytes(24).toString('base64url'):(kind==='mcp'?'mcp_':'fnk_')+secret();
+  const record:ApiKey={...this.scope,_id:new ObjectId(),name,prefix:token.slice(0,12),hash:hash(token),projectId,scopes,createdBy:user._id,createdAt:new Date(),expiresAt,lastUsedAt:null};
+  const keys=this.db.collection<ApiKey>('apiKeys');
+  if(personal){
+   const used=new Set(await keys.distinct('mcpSlot',{...this.scope,createdBy:user._id,mcpSlot:{$exists:true}}));
+   for(let slot=0;slot<20;slot++){
+    if(used.has(slot))continue;
+    try{
+     await keys.insertOne({...record,mcpSlot:slot});
+     const {hash:_,...key}=record;
+     return {key,token};
+    }catch(error){
+     const duplicate=error as {code?:number;keyPattern?:{mcpSlot?:number}};
+     if(duplicate.code!==11000||!duplicate.keyPattern?.mcpSlot)throw error;
+    }
+   }
+   throw new Problem(409,'You can have up to 20 active MCP keys. Revoke one before creating another.');
+  }
+  await keys.insertOne(record);
   const {hash:_,...key}=record;
   return {key,token};
  }
- async listApiKeys(user:User){
-  requireAdmin(user);
-  return this.db.collection<ApiKey>('apiKeys').find({...this.scope},{projection:{hash:0}}).sort({createdAt:-1}).limit(200).toArray();
+ async listMcpKeys(user:User){
+  return this.db.collection<ApiKey>('apiKeys').find(
+   {...this.scope,createdBy:user._id,mcpSlot:{$exists:true},revokedAt:{$exists:false}},
+   {projection:{hash:0,mcpSlot:0}}
+  ).sort({_id:-1}).toArray();
+ }
+ async revokeMcpKey(user:User,id:string){
+  const result=await this.db.collection<ApiKey>('apiKeys').updateOne(
+   {...this.scope,createdBy:user._id,mcpSlot:{$exists:true},_id:oid(id),revokedAt:{$exists:false}},
+   {$set:{revokedAt:new Date()},$unset:{mcpSlot:''}}
+  );
+  if(!result.matchedCount)throw new Problem(404,'MCP key not found');
+ }
+ async listApiKeys(user:User,kind:string|null=null){
+  if(kind!=='mcp')requireAdmin(user);
+  const oauth={prefix:/^mcp_/,createdBy:user._id};
+  const rest={prefix:{$not:/^(mcp|pdm)_/}};
+  const filter=kind==='mcp'?oauth:kind==='api'?rest:{$or:[oauth,rest]};
+  return this.db.collection<ApiKey>('apiKeys').find({...this.scope,...filter},{projection:{hash:0}}).sort({createdAt:-1}).limit(200).toArray();
  }
  async revokeApiKey(user:User,id:string){
-  requireAdmin(user);
-  const result=await this.db.collection<ApiKey>('apiKeys').updateOne({...this.scope,_id:oid(id)},{$set:{revokedAt:new Date()}});
+  const ownConnection={prefix:/^mcp_/,createdBy:user._id};
+  const filter=user.role==='admin'?{$or:[ownConnection,{prefix:{$not:/^(mcp|pdm)_/}}]}:ownConnection;
+  const result=await this.db.collection<ApiKey>('apiKeys').updateOne({...this.scope,...filter,_id:oid(id),revokedAt:{$exists:false}},{$set:{revokedAt:new Date()}});
   if(!result.matchedCount)throw new Problem(404,'API key not found');
  }
- async authenticateApiKey(rawToken:string){
-  if(!/^fnk_[A-Za-z0-9_-]{43}$/.test(rawToken))return null;
+ async authenticateApiKey(rawToken:string,mcpResource?:string){
   const now=new Date();
-  const apiKey=await this.db.collection<ApiKey>('apiKeys').findOneAndUpdate(
-   {hash:hash(rawToken),revokedAt:{$exists:false},$or:[{expiresAt:null},{expiresAt:{$gt:now}}]},
-   {$set:{lastUsedAt:now}},
-   {projection:{hash:0},returnDocument:'after'}
+  let filter;
+  const personal=!!mcpResource&&/^pdm_[A-Za-z0-9_-]{32}$/.test(rawToken);
+  const oauth=!!mcpResource&&/^fnm_[A-Za-z0-9_-]{43}$/.test(rawToken);
+  if(/^fnk_[A-Za-z0-9_-]{43}$/.test(rawToken)){
+   filter={hash:hash(rawToken)};
+  }else if(personal){
+   filter={hash:hash(rawToken),mcpSlot:{$exists:true}};
+  }else if(oauth){
+   const grant=await this.db.collection('mcpGrants').findOne({accessHash:hash(rawToken),resource:mcpResource,accessUntil:{$gt:now}});
+   if(!grant)return null;
+   filter={_id:grant.keyId,prefix:/^mcp_/};
+  }else return null;
+  const keys=this.db.collection<ApiKey>('apiKeys');
+  const apiKey=await keys.findOne(
+   {...filter,revokedAt:{$exists:false},$or:[{expiresAt:null},{expiresAt:{$gt:now}}]},
+   {projection:{hash:0,mcpSlot:0}}
   );
   if(!apiKey)return null;
   const creator=await this.db.collection<User>('users').findOne({_id:apiKey.createdBy});
   if(!creator||creator.guest||creator.mergedInto)return null;
   const role=await this.organizations.role(apiKey.organizationId,creator.email);
-  if(role!=='admin')return null;
+  if(!role||(!personal&&!oauth&&role!=='admin'))return null;
   const user={...await this.ensureProfile(creator),role};
+  apiKey.lastUsedAt=now;
+  const touch=keys.updateOne({_id:apiKey._id},{$max:{lastUsedAt:now}});
+  if(mcpResource)void touch.catch(()=>{});else await touch;
   return {apiKey,user,store:this.forOrganization(apiKey.organizationId)};
  }
  private async resolveAssigneeIds(input:any,allowEmails=true):Promise<string[]|undefined>{

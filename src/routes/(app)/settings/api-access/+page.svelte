@@ -1,4 +1,10 @@
 <script lang="ts">
+ import TableRegion from '$lib/app/TableRegion.svelte';
+ import ProjectSelect from '$lib/app/ProjectSelect.svelte';
+ import AccessList from '$lib/app/AccessList.svelte';
+ import { projectName } from '$lib/app/feedback';
+ import { createFormAction } from '$lib/app/action';
+ import FormMessages from '$lib/app/FormMessages.svelte';
  import { page } from '$app/stores';
  import { invalidate } from '$app/navigation';
  import { searchSelect } from '$lib/search-select';
@@ -11,14 +17,11 @@
 
  let keyName = '', keyProjectId = '', days = '0', scopeWrite = true, scopeRead = true;
  let createdToken = '', createdKey: Record<string, any> | null = null;
- let exampleProject = '', apiError = '', apiNotice = '', apiBusy = false;
+ let exampleProject = '';
+ const action = createFormAction();
 
  $: if (!exampleProject && projects.length) exampleProject = projects[0]._id;
  $: apiBase = $page.url.origin + '/api/v1';
-
- const projectName = (id: string | null) => !id ? 'All projects' : projects.find((p: Record<string, any>) => p._id === id)?.name || 'Project';
- const formatDate = (value: string) => new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
- const isExpired = (key: Record<string, any>) => Boolean(key.expiresAt && new Date(key.expiresAt).getTime() <= Date.now());
 
  $: samplePayload = JSON.stringify({
   ...(exampleProject ? { projectId: exampleProject } : {}),
@@ -33,12 +36,6 @@
 
  $: curlExample = `curl -X POST "${apiBase}/issues" \\\n  -H "Authorization: Bearer ${createdToken || 'YOUR_API_KEY'}" \\\n  -H "Content-Type: application/json" \\\n  -d '${samplePayload}'`;
 
- async function apiAct(fn: () => Promise<void>) {
-  apiError = '';
-  apiBusy = true;
-  try { await fn(); } catch (e) { apiError = (e as Error).message; } finally { apiBusy = false; }
- }
-
  async function reloadKeys() {
   await invalidate('app:api-keys');
  }
@@ -46,31 +43,26 @@
  async function createKey(event: SubmitEvent) {
   event.preventDefault();
   const scopes = [...(scopeWrite ? ['issues:write'] : []), ...(scopeRead ? ['issues:read'] : [])];
-  if (!scopes.length) {
-   apiError = 'Choose at least one permission.';
-   return;
-  }
-  await apiAct(async () => {
+  await action.run(async () => {
+   if (!scopes.length) throw new Error('Choose at least one permission.');
    createdToken = '';
    createdKey = null;
-   apiNotice = '';
    const result = await api('api-keys', 'POST', { name: keyName, projectId: keyProjectId || null, scopes, days: Number(days) || null });
    createdToken = result.token;
    createdKey = result.key;
    if (result.key?.projectId) exampleProject = result.key.projectId;
    keyName = '';
    await reloadKeys();
-   apiNotice = 'API key created. Copy it now; it will not be shown again.';
+   return 'API key created. Copy it now; it will not be shown again.';
   });
  }
 </script>
 
 <section id="api-access" class="settings-section" aria-labelledby="api-access-heading">
  <h1 id="api-access-heading">API access</h1>
- <p class="section-lead">Bring external feedback into your portal as issues with scoped API keys.</p>
+ <p class="section-lead">Use scoped keys to send feedback through the Issues API. To connect an AI chat, open <a id="mcp" href="/settings/mcp-access">MCP access</a>.</p>
 
- {#if apiError}<p class="error" role="alert">{apiError}</p>{/if}
- {#if apiNotice}<p class="notice" role="status">{apiNotice}</p>{/if}
+ <FormMessages error={$action.error} notice={$action.notice} />
 
  {#if user.role === 'admin'}
   <div class="subsection first" aria-labelledby="create-key-heading">
@@ -83,13 +75,7 @@
      <input bind:value={keyName} required maxlength="100" placeholder="Support webhook" />
     </label>
 
-    <label>
-     <span>Project scope</span>
-     <select use:searchSelect={keyProjectId} bind:value={keyProjectId}>
-      <option value="">All projects (workspace-wide)</option>
-      {#each projects as p}<option value={p._id}>{p.name}</option>{/each}
-     </select>
-    </label>
+    <ProjectSelect {projects} label="Project scope" bind:value={keyProjectId} placeholder="All projects (workspace-wide)" />
     <small class="field-hint">Restricting a key to one project automatically defaults new issues to that project and blocks access to other projects.</small>
 
     <fieldset class="scope-fieldset">
@@ -109,7 +95,7 @@
     </label>
 
     <div class="form-actions">
-     <button disabled={apiBusy}>{apiBusy ? 'Creating…' : 'Create API key'}</button>
+     <button disabled={$action.busy}>{$action.busy ? 'Creating…' : 'Create API key'}</button>
     </div>
    </form>
 
@@ -121,10 +107,10 @@
      </label>
      <p id="new-key-warning"><small>Store this key privately. {branding.appName} keeps only a one-way hash and cannot display it again.</small></p>
      <div class="result-actions">
-      <button type="button" onclick={() => apiAct(async () => { await navigator.clipboard.writeText(createdToken); apiNotice = 'API key copied to clipboard.'; })}>Copy API key</button>
+      <button type="button" onclick={() => action.copy(createdToken, 'API key copied to clipboard.')}>Copy API key</button>
       <button type="button" class="secondary" onclick={() => { createdToken = ''; createdKey = null; }}>Dismiss key</button>
      </div>
-     {#if createdKey}<small>Scope: {projectName(createdKey.projectId)} · Permissions: {createdKey.scopes.join(', ')}</small>{/if}
+     {#if createdKey}<small>Scope: {createdKey.projectId ? projectName(projects, createdKey.projectId) : 'All projects'} · Permissions: {createdKey.scopes.join(', ')}</small>{/if}
     </div>
    {/if}
   </div>
@@ -132,24 +118,7 @@
   <div class="subsection" aria-labelledby="keys-heading">
    <h2 id="keys-heading">API keys</h2>
    {#if apiKeys.length}
-    <div class="settings-list">
-     {#each apiKeys as key}
-      <div class="settings-list-row">
-       <div class="settings-list-meta">
-        <b>{key.name}</b>
-        <p><code>{key.prefix}…</code> · {projectName(key.projectId)} · {key.scopes.join(', ')}</p>
-        <small>
-         Created {formatDate(key.createdAt)}
-         {#if key.lastUsedAt} · Last used {formatDate(key.lastUsedAt)}{:else} · Never used{/if}
-         {#if key.revokedAt} · Revoked {formatDate(key.revokedAt)}{:else if key.expiresAt} · {isExpired(key) ? 'Expired' : 'Expires'} {formatDate(key.expiresAt)}{:else} · No expiration{/if}
-        </small>
-       </div>
-       {#if !key.revokedAt}
-        <button class="secondary" disabled={apiBusy} onclick={() => apiAct(async () => { await api('api-keys/' + key._id, 'DELETE', {}); await reloadKeys(); apiNotice = `Revoked API key "${key.name}".`; })}>Revoke</button>
-       {/if}
-      </div>
-     {/each}
-    </div>
+    <AccessList keys={apiKeys} {projects} />
    {:else}
     <p class="sub-lead">No API keys yet. Create one above to connect an external feedback source.</p>
    {/if}
@@ -167,12 +136,9 @@
   <p class="sub-lead">Send requests with <code>Authorization: Bearer &lt;api-key&gt;</code> or <code>X-API-Key: &lt;api-key&gt;</code>. Session cookies are ignored on <code>/api/v1/*</code>. Full machine-readable schema: <a href="/api/v1/openapi.json" target="_blank" rel="noreferrer">OpenAPI 3.1 JSON</a>.</p>
 
   {#if projects.length}
-   <label class="example-select">
-    <span>Example project</span>
-    <select use:searchSelect={exampleProject} bind:value={exampleProject}>
-     {#each projects as p}<option value={p._id}>{p.name} ({p._id})</option>{/each}
-    </select>
-   </label>
+   <div class="example-select">
+    <ProjectSelect {projects} label="Example project" bind:value={exampleProject} showId />
+   </div>
   {/if}
 
   <label>
@@ -181,12 +147,11 @@
   </label>
 
   <div class="result-actions">
-   <button type="button" class="secondary" onclick={() => apiAct(async () => { await navigator.clipboard.writeText(curlExample); apiNotice = 'Example curl command copied.'; })}>Copy curl example</button>
+   <button type="button" class="secondary" onclick={() => action.copy(curlExample, 'Example curl command copied.')}>Copy curl example</button>
   </div>
 
-  <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard users need to focus this region to scroll the table horizontally.) -->
-  <div class="projects-table-wrap api-table-wrap" role="region" aria-label="API endpoints" tabindex="0">
-   <table class="projects-table">
+  <TableRegion label="API endpoints">
+   <table class="data-table">
     <thead><tr><th scope="col">Endpoint</th><th scope="col">Permission</th><th scope="col">Purpose</th></tr></thead>
     <tbody>
      <tr><th scope="row"><code>POST /api/v1/issues</code></th><td><code>issues:write</code></td><td>Create an issue from external feedback. Supports optional <code>page</code>/<code>url</code>, <code>reporter</code>, <code>source</code>, <code>externalId</code> (or <code>Idempotency-Key</code> header) for deduplication, <code>externalUrl</code>, <code>metadata</code>, and PNG <code>screenshot</code>.</td></tr>
@@ -199,7 +164,7 @@
      <tr><th scope="row"><code>GET /api/v1/me</code></th><td>Any valid key</td><td>Verify authentication and inspect the key’s scope and expiration.</td></tr>
     </tbody>
    </table>
-  </div>
+  </TableRegion>
  </div>
 </section>
 
@@ -237,8 +202,4 @@
   min-height: 210px;
  }
 
- .api-table-wrap {
-  margin-top: 20px;
-  margin-bottom: 0;
- }
 </style>
