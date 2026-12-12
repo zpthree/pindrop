@@ -1,4 +1,5 @@
 <script lang="ts">
+ import ConfirmationDialog, { provideConfirmation } from '#lib/app/ConfirmationDialog.svelte';
  import SiteFooter from '#lib/SiteFooter.svelte';
  import { pageHeader } from '#lib/app/navigation.ts';
  import '#lib/app/dashboard.css';
@@ -14,18 +15,26 @@
  import ProfileMenu from '#lib/ProfileMenu.svelte';
  import { DEFAULT_BRANDING } from '#lib/branding.ts';
 
+ let confirmation: ConfirmationDialog;
+ provideConfirmation(options => confirmation.ask(options));
+
  const pageUrl = toStore(() => page.url);
  const reportId = toStore(() => page.params.id);
 
  export let data;
  let showReview = false, reviewProject = '', showNew = false;
  let showNewProject = false;
- let unreadNotifications = 0;
+ let loadedCount = data.notificationsMeta;
+ let unreadNotifications = loadedCount.unreadCount;
 
  $: branding = data.branding ?? DEFAULT_BRANDING;
  $: user = data.user;
  $: projects = data.projects;
- $: unreadNotifications = data.unreadNotifications ?? 0;
+ // A child navigation can replace data without reloading the layout.
+ $: if (loadedCount !== data.notificationsMeta) {
+  loadedCount = data.notificationsMeta;
+  unreadNotifications = loadedCount.unreadCount;
+ }
  $: projectId = $pageUrl.searchParams.get('projectId') || '';
  $: pathname = $pageUrl.pathname;
  $: view = pathname.startsWith('/inbox') ? 'feedback' : pathname.split('/')[1];
@@ -46,12 +55,15 @@
    const now = Date.now();
    if (now - lastCheck < 10_000) return;
    lastCheck = now;
+   const startedWith = loadedCount;
    try {
     const response = await fetch('/api/notifications/unread-count');
     if (!response.ok) return;
     const payload = await response.json();
+    if (startedWith !== loadedCount) return;
     if (typeof payload.unreadCount === 'number' && payload.unreadCount !== unreadNotifications) {
-     unreadNotifications = payload.unreadCount;
+     if (view === 'notifications') await invalidate('app:notifications');
+     else unreadNotifications = payload.unreadCount;
     }
    } catch {}
   };
@@ -73,6 +85,7 @@
 </svelte:head>
 
 <div class="dashboard">
+ <ConfirmationDialog bind:this={confirmation} />
  <div class="app">
   <AppHeader {branding} {view} {isFeedbackList} feedbackTotal={data.feedbackTotal}>
    <svelte:fragment slot="actions">

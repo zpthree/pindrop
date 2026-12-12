@@ -111,7 +111,7 @@ test('invitations and reviews include safe, branded HTML and a text fallback',as
   const expiry=new Date('2027-01-25T09:00:00Z');
   const review={
    projectName:'Arts & <Design>',appName:'Studio & Co',pages:['file:///shared/brief.pdf'],
-   reviewUrl:origin+'/join/demo',expiresAt:expiry.toISOString(),visitorFeedback:true,
+   reviewUrl:origin+'/join/demo',expiresAt:expiry.toISOString(),
    notes:'First line\n<img src="bad">',uploadedFiles:true
   };
   await sendReviewRequest(email,review);

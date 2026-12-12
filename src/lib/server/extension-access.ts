@@ -27,5 +27,5 @@ export function grantsExtensionAccess(invite: Record<string,unknown>) {
  if (invite.kind !== 'review') return true;
  if (invite.reviewMode !== 'extension' || !Array.isArray(invite.reviewPages)) return false;
  if (invite.filesOnly !== undefined) return invite.filesOnly===false;
- return invite.reviewPages.some(page => typeof page==='string' && !/\/files\/[a-f0-9]{24}$/.test(page));
+ return invite.reviewPages.some(page => typeof page==='string' && !/\/files\/[a-f0-9]{24}\/?$/.test(page));
 }

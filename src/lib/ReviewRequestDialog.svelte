@@ -1,25 +1,26 @@
 <script lang="ts">
+ import {reviewTarget} from './review-target';
  import FeedbackDialog from '#lib/app/FeedbackDialog.svelte';
  import ProjectSelect from '#lib/app/ProjectSelect.svelte';
  import AccessDuration from '#lib/app/AccessDuration.svelte';
  import { type Project } from '#lib/app/feedback.ts';
- import { api } from '#lib/app/api.ts';
+ import { api, responseData } from '#lib/app/api.ts';
  import { page } from '$app/state';
  import { reviewEmailHtml } from './email-html';
- import { defaultReviewHours } from './review-duration';
- export let projects: (Project & { visitorFeedback?: boolean })[];
+ import { defaultReviewHours, reviewExpiry, type ReviewHours } from './review-duration';
+ export let projects: Project[];
  export let initialProject='';
  export let onClose:()=>void;
  export let onSent:()=>void;
- let projectId=initialProject||projects[0]?._id||'',pages='',recipients='',notes='',hours=defaultReviewHours,busy=false,error='';
+ let projectId=initialProject||projects[0]?._id||'',pages='',recipients='',notes='',hours:ReviewHours=defaultReviewHours,busy=false,error='';
  let showPreview = false;
  let filePicker:HTMLInputElement;
  let uploads:{id:string;name:string;label:string;page:string;projectId:string}[]=[],uploading=false;
- let result:{url:string;expiresAt:string;deliveries:{email:string;status:string}[]}|null=null;
+ let result:{url:string;expiresAt:string|null;deliveries:{email:string;status:string}[]}|null=null;
  $: project=projects.find(item=>item._id===projectId);
  $: projectUploads = uploads.filter(file => file.projectId === projectId);
- $: reviewUrls = project?.visitorFeedback ? pages.split('\n').map(value => value.trim()).filter(Boolean) : [];
- $: filesOnly = !reviewUrls.length && (projectUploads.length > 0 || !project?.visitorFeedback);
+ $: reviewUrls = pages.split('\n').map(reviewTarget).filter(Boolean);
+ $: filesOnly = !reviewUrls.length && projectUploads.length > 0;
  $: pageList = [
   ...reviewUrls,
   ...projectUploads.map(file => file.page)
@@ -27,17 +28,17 @@
  $: preview = showPreview ? reviewEmailHtml({
   appName: page.data.branding?.appName,
   projectName: project?.name || 'your project',
-  pages: pageList.length ? pageList : [project?.visitorFeedback ? '[Page URL]' : '[Uploaded file]'],
+  pages: pageList.length ? pageList : ['[Page URL]'],
   pageLabels: pageList.length ? [...reviewUrls,...projectUploads.map(file=>file.label.trim()||file.name)] : undefined,
   notes,
   reviewUrl: '',
-  expiresAt: new Date(Date.now() + hours * 3600000).toISOString(),
-  visitorFeedback: project?.visitorFeedback === true,
+  expiresAt: reviewExpiry(hours)?.toISOString() ?? null,
   uploadedFiles: projectUploads.length > 0,
   filesOnly
  }, true) : '';
 
  async function upload(event:Event){
+  if(busy||uploading||!projectId)return;
   const input=event.currentTarget as HTMLInputElement;const files=Array.from(input.files||[]);
   uploading=true;error='';const targetProject=projectId;
   try{
@@ -45,12 +46,13 @@
    for(const file of files){
     if(file.size>10*1024*1024)throw new Error(file.name+' must be 10 MB or smaller.');
     const response=await fetch('/api/uploads?'+new URLSearchParams({projectId:targetProject,name:file.name}),{method:'POST',headers:{'Content-Type':'application/octet-stream'},body:file});
-    const result=await response.json();if(!response.ok)throw new Error(result.error||'Could not upload file');
+    const result=await responseData(response);if(!response.ok)throw new Error(result.error||'Could not upload file');
     uploads=[...uploads,{...result,label:result.name,projectId:targetProject}];
    }
   }catch(cause){error=(cause as Error).message;}finally{uploading=false;input.value='';}
  }
  async function send(){
+  if(busy||uploading||!projectId||!pageList.length||result)return;
   busy=true;error='';
   try{
    result = await api('review-requests', 'POST', {
@@ -75,12 +77,8 @@
   <p>Upload images or PDFs, or send reviewers a list of pages. Each recipient receives a separate email.</p>
   <form onsubmit={(event)=>{event.preventDefault();send();}}>
    <ProjectSelect {projects} label="Project" bind:value={projectId} required disabled={busy || uploading} />
-   {#if project?.visitorFeedback}
-    <label>Pages to review<textarea bind:value={pages} rows="4" maxlength="41000" disabled={busy} placeholder={'https://example.com/page-one\nhttps://example.com/page-two'}></textarea></label>
-    <small>One URL per line, up to 20. Use approved website URLs or file:/// URLs.</small>
-   {:else}
-    <p class="info">Upload images or PDFs for review. To include website or local file URLs, enable visitor feedback for this project in Projects.</p>
-   {/if}
+   <label>Pages to review<textarea bind:value={pages} rows="4" maxlength="41000" disabled={busy} placeholder={'https://example.com/page\n/shared/catalog.pdf'}></textarea></label>
+   <small>One website URL, file URL, or absolute path per line. Up to 20 items including uploads. If reviewers can’t access the same file location, upload the file below.</small>
    <fieldset class="assets">
     <legend>Images or PDFs</legend>
     <small>Up to 10 MB each. Anyone with the review link can view these files until access ends.</small>
@@ -106,7 +104,8 @@
    <small>Up to 20 recipients, separated by commas or new lines.</small>
    <label>Review notes (optional)<textarea bind:value={notes} rows="3" maxlength="2000" disabled={busy} placeholder="What should reviewers focus on?"></textarea></label>
    <AccessDuration label="Review guide availability" bind:hours disabled={busy} />
-   {#if reviewUrls.length}<p class="info">Reviewers can leave feedback without signing in.</p>{/if}
+   {#if hours === 'until-revoked'}<small>Anyone with the link can leave feedback and view included files until you revoke it in Organization settings → Review guides.</small>{/if}
+   {#if reviewUrls.length}<p class="info">Reviewers can use the guide without signing in. No website script is needed.</p>{/if}
    <details bind:open={showPreview}>
     <summary>Preview review email</summary>
     <b>Review requested: {project?.name||'your project'}</b>

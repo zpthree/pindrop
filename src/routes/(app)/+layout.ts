@@ -9,5 +9,5 @@ export const load:LayoutLoad=async({fetch,url,depends,setHeaders})=>{
   loadApi(fetch,'users',url),
   loadApi(fetch,'notifications/unread-count',url)
  ]);
- return {user,organization,projects,users,unreadNotifications:notificationsMeta.unreadCount as number};
+ return {user,organization,projects,users,notificationsMeta:notificationsMeta as {unreadCount:number}};
 };

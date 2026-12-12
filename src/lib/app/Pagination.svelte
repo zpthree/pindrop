@@ -21,7 +21,7 @@
 
 {#if current > 1 || pages > 1}
  <nav aria-label={label}>
-  {#if current > 1}<a rel="prev" href={href($pageUrl, current - 1)}>Previous</a>{/if}
+  {#if current > 1}<a rel="prev" href={href($pageUrl, Math.min(current - 1, pages))}>Previous</a>{/if}
   <span class="muted">Page {current} of {pages}</span>
   {#if current < pages}<a rel="next" href={href($pageUrl, current + 1)}>Next</a>{/if}
  </nav>

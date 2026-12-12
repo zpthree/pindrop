@@ -71,7 +71,7 @@ export const POST: RequestHandler = async (event) => {
    if (done) break;
    size += value.length;
    if (size > limit) {
-    await reader.cancel();
+    await reader.cancel().catch(()=>{});
     throw new Problem(413, limitLabel);
    }
    chunks.push(value);

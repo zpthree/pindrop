@@ -1,3 +1,6 @@
+import {issueDevice} from '../src/lib/server/extension-api.js';
+import {bundledExtensionOrigin} from '../src/lib/server/bundled-extension.js';
+import {renderComment} from '../src/lib/comment-markdown.js';
 import {addTeammate} from './team-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -31,7 +34,7 @@ test('notifications track mentions and assignments, skip self-actions and duplic
    username: 'alex_kim'
   });
 
-  const project = await store.createProject(admin, { name: 'Portal', origins: ['https://example.test'] });
+  const project = await store.createProject(admin, { name: 'Portal' });
   const report = await store.createReport(admin, {
    projectId: String(project._id),
    title: 'Header overlaps menu',
@@ -72,6 +75,16 @@ test('notifications track mentions and assignments, skip self-actions and duplic
   assert.equal(await store.unreadNotificationCount(alex), 2);
   assert.equal(await store.unreadNotificationCount(admin), 1);
 
+  await store.updateReport(sam,String(report._id),{status:'in_progress',assigneeIds:[String(admin._id),String(alex._id)]});
+  const {activity}=await store.reportActivity(String(report._id));
+  const changes=activity.filter(item=>item.kind);
+  assert.deepEqual(changes.map(item=>item.kind),['assignment','assignment','status','assignment','assignment','assignment']);
+  assert.deepEqual(changes[0].added,[String(admin._id)]);
+  assert.deepEqual(changes[3].removed,[String(sam._id)]);
+  assert.deepEqual(changes[5].removed,[String(sam._id)]);
+  assert.deepEqual(changes[5].added,[String(admin._id)]);
+  assert.equal(changes[5].authorId,String(sam._id));
+
   // External API issue creation with multiple assignees notifies each assignee once (not on idempotent replay).
   const { key } = await store.createApiKey(admin, {
    name: 'Sync',
@@ -102,6 +115,9 @@ test('notifications track mentions and assignments, skip self-actions and duplic
    }
   );
   assert.equal(dupExternal.created, false);
+  const initial=(await store.reportActivity(String(firstExternal.report._id))).activity;
+  assert.equal(initial.length,1);
+  assert.deepEqual(initial[0].added,firstExternal.report.assigneeIds);
   assert.equal(await store.unreadNotificationCount(sam), 3);
   assert.equal(await store.unreadNotificationCount(alex), 3);
 
@@ -112,8 +128,11 @@ test('notifications track mentions and assignments, skip self-actions and duplic
   assert.equal(allSam.notifications.length, 3);
   assert.equal(allSam.notifications[0].kind, 'assignment');
   assert.equal(allSam.notifications[0].reportTitle, 'Checkout spinner stuck');
-  assert.equal(allSam.notifications[0].actor?.guest, true);
-  assert.equal('email' in (allSam.notifications[0].actor || {}), false);
+  assert.equal(allSam.notifications[0].actorId,initial[0].authorId);
+  assert.equal(allSam.notifications[0].actor?.email,admin.email);
+  const beforeSelf=await store.unreadNotificationCount(admin);
+  await store.createExternalIssue(key,admin,{title:'Own task',assigneeEmails:[admin.email],reporter:{email:'customer@outside.test'}});
+  assert.equal(await store.unreadNotificationCount(admin),beforeSelf);
 
   const mentionsOnly = await store.listNotifications(sam, new URLSearchParams({ filter: 'mention' }));
   assert.equal(mentionsOnly.total, 1);
@@ -152,6 +171,53 @@ test('notifications track mentions and assignments, skip self-actions and duplic
   assert.equal(await store.unreadNotificationCount(sam), 0);
   assert.equal(await store.unreadNotificationCount(alex), 3);
 
+  const id=String(report._id);
+  const indented=await store.addComment(admin,id,'    @sam_renamed');
+  assert.equal(indented.body,'    @sam_renamed');
+  assert.equal(indented.mentions.length,0);
+  const old=await store.addComment(admin,id,'Hello @sam_renamed');
+  await store.updateProfile(sam,{firstName:'Sam',lastName:'Lee',username:'sam_again'});
+  await store.updateProfile(alex,{firstName:'Alex',lastName:'Kim',username:'sam_renamed'});
+  const historic=(await store.listNotifications(sam)).notifications.find(n=>n.commentId===String(old._id))!;
+  const html=renderComment(historic.commentBody!,historic.mentions);
+  assert.ok(html.includes('/users/'+sam._id+'">@sam_again</a>'));
+  const edited=await store.editComment(admin,id,String(old._id),'Hello @sam_renamed!');
+  assert.deepEqual(edited.mentions.map((p:any)=>p._id),[String(sam._id)]);
+
+  await assert.rejects(store.editComment(admin,id,String(old._id),'Stale',0),/Comment changed/);
+  // Pause synchronization after an edit has reached Mongo, then let another writer win.
+  const other=store.forOrganization(store.organizationId);
+  const sync=(store as any).syncCommentNotifications.bind(store);
+  const notes=()=>store.db.collection('notifications').find({commentId:String(old._id)}).toArray();
+  for(const remove of [false,true]){
+   (store as any).syncCommentNotifications=async(...args:any[])=>{
+    if(remove)await other.deleteComment(admin,id,String(old._id));
+    else await other.editComment(admin,id,String(old._id),'Latest @sam_again');
+    await sync(...args);
+   };
+   await store.editComment(admin,id,String(old._id),'Outdated @sam_renamed');
+   assert.deepEqual((await notes()).map(n=>n.commentBody),remove?[]:['Latest @sam_again']);
+  }
+  (store as any).syncCommentNotifications=sync;
+  const root=await store.addComment(admin,id,'Race');
+  const resolve=store.mentionableUsers.bind(store);
+  store.mentionableUsers=async projectId=>{
+   await other.deleteComment(admin,id,String(root._id));
+   return resolve(projectId);
+  };
+  const reply=await store.addComment(admin,id,'Reply',{replyToId:String(root._id)});
+  store.mentionableUsers=resolve;
+  await store.db.collection('comments').insertMany(Array.from({length:301},()=>({
+   ...store.scope,reportId:id,createdAt:new Date(Date.now()+1000),body:'Later',mentions:[]
+  })));
+  const focused=await store.reportActivity(id,0,300,String(reply._id));
+  assert.equal(focused.commentOffset,300);
+  await store.db.collection('comments').updateOne({_id:reply._id},{$set:{deletedAt:new Date()},$unset:{body:''}});
+  const after=(await store.reportActivity(id,300)).activity;
+  assert.ok(!after.some(c=>String(c._id)===String(reply._id)||String(c._id)===String(root._id)));
+  assert.ok(focused.activity.some(c=>String(c._id)===String(reply._id)));
+  assert.ok(focused.activity.some(c=>String(c._id)===String(root._id)&&c.deletedAt&&!c.body));
+
   // Validation errors.
   await assert.rejects(() => store.listNotifications(sam, new URLSearchParams({ filter: 'invalid' })));
   await assert.rejects(() => store.listNotifications(sam, new URLSearchParams({ offset: '-1' })));
@@ -182,7 +248,7 @@ test('notifications page, header bell, and portal notification API work end to e
   lastName: 'Miles',
   username: 'jordan_m'
  });
- const project = await store.createProject(adminAuth.user, { name: 'Marketing site', origins: ['https://site.test'] });
+ const project = await store.createProject(adminAuth.user, { name: 'Marketing site' });
  const report = await store.createReport(adminAuth.user, {
   projectId: String(project._id),
   title: 'Pricing table misaligned',
@@ -192,13 +258,7 @@ test('notifications page, header bell, and portal notification API work end to e
  await store.addComment(adminAuth.user, String(report._id), 'Can @jordan_m take a look?');
  await store.updateReport(adminAuth.user, String(report._id), { assigneeId: String(member._id) });
 
- // Create a device bearer token to verify portalOnly enforcement.
- const invite = await store.createInvitation(adminAuth.user, {
-  projectId: String(project._id),
-  rules: [member.email]
- });
- const challenge = (await store.requestExtensionCode(invite.token, member.email))!;
- const device = (await store.exchangeExtensionCode(member.email, challenge.code))!;
+ const device = await issueDevice(store, memberAuth.user, store.organizationId);
 
  const app = spawn(
   process.execPath,
@@ -206,7 +266,7 @@ test('notifications page, header bell, and portal notification API work end to e
   {
    env: {
     ...process.env,
-    APP_ENV: 'development',
+    APP_ENV: 'development', PRIVATE_DEV_SETUP: 'true',
     NODE_ENV: 'development',
     AUTH_CODE_SECRET: pepper,
     APP_ORIGIN: origin,
@@ -244,8 +304,10 @@ test('notifications page, header bell, and portal notification API work end to e
   assert.equal((await fetch(origin + '/api/notifications')).status, 401);
 
   // Extension bearer cannot access portal-only notifications endpoints.
+  const deviceHeaders = { Origin: bundledExtensionOrigin, Authorization: 'Bearer ' + device.token };
+  assert.equal((await fetch(origin + '/api/me', { headers: deviceHeaders })).status, 200);
   assert.equal(
-   (await fetch(origin + '/api/notifications', { headers: { Authorization: 'Bearer ' + device.token } })).status,
+   (await fetch(origin + '/api/notifications', { headers: deviceHeaders })).status,
    403
   );
 

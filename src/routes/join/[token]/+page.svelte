@@ -11,7 +11,7 @@
 </script>
 <svelte:head><title>Review {data.project} · {branding.appName}</title><meta name="referrer" content="no-referrer"/><meta name="robots" content="noindex,nofollow"/></svelte:head>
 <div class="standalone">
-<main><div class="brand"><BrandMark {branding}/></div><h1>Help improve {data.project}</h1><p>Leave feedback right where you see it. This review guide expires {new Date(data.expiresAt).toLocaleString('en-US',{timeZone:'UTC'})} UTC.</p>
+<main><div class="brand"><BrandMark {branding}/></div><h1>Help improve {data.project}</h1><p>{#if data.expiresAt}This review guide expires {new Date(data.expiresAt).toLocaleString('en-US',{timeZone:'UTC'})} UTC.{:else}This review guide is available until revoked.{/if}</p>
 {#if data.reviewPages.length}
  <section>
   <h2>{hasFiles && hasPages ? 'Pages and files' : hasFiles ? 'Files' : 'Pages'} to review</h2>
@@ -20,7 +20,7 @@
    {#each data.reviewPages as page}
     <li>
      <PageLink url={page.link} label={page.label}/>
-     {#if !page.uploaded && data.visitorReview}
+     {#if !page.uploaded && data.canReviewPages}
       <p><a class="button" href={page.feedbackUrl} target="_blank" rel="noreferrer">Leave feedback</a></p>
      {/if}
     </li>
@@ -28,14 +28,14 @@
   </ol>
  </section>
 {/if}
-{#if hasFiles}<section><h2>Review uploaded files</h2><p>Select a file name above to view the image or PDF and send feedback. Anyone with this review link can access these files until the invitation expires or is revoked.</p></section>{/if}
+{#if hasFiles}<section><h2>Review uploaded files</h2><p>Select a file name above to view the image or PDF and send feedback. Anyone with an active review link can access these files.</p></section>{/if}
 {#if hasPages}
- {#if data.visitorReview}
+ {#if data.canReviewPages}
   <section>
    <h2>How to leave feedback</h2>
    <ol>
     <li>Open a page above and review it.</li>
-    <li>Use <b>Leave feedback</b> beside the page above or the website’s <b>Feedback</b> button if available.</li>
+    <li>Return here and select <b>Leave feedback</b> beside the page or file.</li>
     <li>Write a summary, add any useful details, and send it to the team.</li>
    </ol>
    <p>No account is required. Your name is optional.</p>

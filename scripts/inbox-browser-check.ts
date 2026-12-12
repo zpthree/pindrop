@@ -1,30 +1,57 @@
+import {once} from 'node:events';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 import {MongoMemoryServer} from 'mongodb-memory-server';
 import {MongoClient} from 'mongodb';
+import {createServer} from 'node:http';
 import {spawn} from 'node:child_process';
+import {addTeammate} from '../tests/team-fixture.js';
 import {Store} from '../src/lib/server/store.js';
 const {chromium}=await import(process.env.PLAYWRIGHT_PATH?pathToFileURL(process.env.PLAYWRIGHT_PATH).href:'playwright');
 process.env.AUTH_CODE_SECRET='synthetic-inbox-check-secret-at-least-32-bytes';
-const origin='http://localhost:5177';
+const origin='http://localhost:5191';
 let mongo,client,app,browser;
+const fixture=createServer((_,res)=>{res.setHeader('Content-Type','text/html');res.end('<body>Widget fixture</body>');});
 try {
  mongo=await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}});
  client=await new MongoClient(mongo.getUri()).connect();
  const store=new Store(client.db('inbox_check'));await store.init();
  const auth=(await store.consumeLogin(await store.issueLogin('admin@example.test'),'admin@example.test'))!;
- const project=await store.createProject(auth.user,{name:'Alpha',origins:['https://example.test']});
- const other=await store.createProject(auth.user,{name:'Beta',origins:['https://example.test']});
+ const project=await store.createProject(auth.user,{name:'Alpha'});
+ const other=await store.createProject(auth.user,{name:'Beta'});
  await store.setVisitorFeedback(auth.user,String(other._id),true);
  for(const [p,title,status] of [[project,'Open Alpha','open'],[project,'Resolved Alpha','resolved'],[other,'Open Beta','open']] as const){const r=await store.createReport(auth.user,{projectId:String(p._id),title,page:'https://example.test',environment:'staging'});await store.updateReport(auth.user,String(r._id),{status,assigneeId:String(auth.user._id)});}
- app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5177','--strictPort'],{env:{...process.env,NODE_ENV:'development',MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'inbox_check',APP_ORIGIN:origin,ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
- for(let i=0;i<100;i++){try{if((await fetch(origin+'/api/me')).status===401)break;}catch{}await new Promise(r=>setTimeout(r,100));}
- browser=await chromium.launch({headless:true,args:['--no-sandbox']});const context=await browser.newContext();await context.addCookies([{name:'feedback_session',value:auth.token,url:origin}]);const page=await context.newPage();page.on('pageerror',e=>console.log('BROWSER ERROR',e.message));
+ app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5191','--strictPort'],{env:{...process.env,NODE_ENV:'development',MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'inbox_check',APP_ORIGIN:origin,ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:['ignore','ignore','inherit']});
+ let ready=false;
+ for(let i=0;i<150&&!ready;i++){
+  assert.equal(app.exitCode,null,'app exited before readiness');
+  try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}
+  if(!ready)await new Promise(r=>setTimeout(r,100));
+ }
+ assert.ok(ready,'app readiness timeout');
+ browser=await chromium.launch({headless:true,args:['--no-sandbox']});const context=await browser.newContext();await context.addCookies([{name:'feedback_session',value:auth.token,url:origin}]);const page=await context.newPage();page.on('pageerror',(e:Error)=>console.log('BROWSER ERROR',e.message));
  await page.goto(origin+'/inbox');await page.locator('.report-row').first().waitFor();
  assert.deepEqual(new Set(await page.locator('.report-row b').allTextContents()),new Set(['Open Alpha','Open Beta']));
  await page.locator('button.fn-select[aria-label="Project filter"]').waitFor();
- assert.match(await page.locator('h1').evaluate(element => getComputedStyle(element).fontFamily), /Rubik/);
+ assert.match(await page.locator('h1').evaluate((element:Element) => getComputedStyle(element).fontFamily), /Rubik/);
  assert.deepEqual(await page.locator('.report-status-cell').allTextContents(), ['Open', 'Open']);
+ // Simulate a tab becoming visible after the minimum poll interval.
+ let elapsed=0;
+ const pollBadge=async(count:number)=>{
+  await page.route('**/api/notifications/unread-count',(route:{fulfill(options:object):Promise<void>})=>route.fulfill({json:{unreadCount:count}}),{times:1});
+  elapsed+=60_000;
+  await page.evaluate((offset:number)=>{
+   const now=Date.now;
+   Date.now=()=>now()+offset;
+   try{document.dispatchEvent(new Event('visibilitychange'));}finally{Date.now=now;}
+  },elapsed);
+  await page.getByRole('link',{name:'Notifications ('+count+' unread)'}).waitFor({timeout:5000});
+ };
+ const search=page.getByLabel('Search titles');
+ await search.fill('Unapplied search');
+ await pollBadge(7);
+ assert.equal(await search.inputValue(),'Unapplied search');
+ await search.fill('');
  const pageOverflow = () => page.evaluate(() => getComputedStyle(document.documentElement).overflowY);
  const initialOverflow = await pageOverflow();
  assert.notEqual(initialOverflow, 'hidden');
@@ -32,6 +59,13 @@ try {
  const dialog = page.getByRole('dialog', {name:'New feedback'});
  await dialog.waitFor();
  assert.equal(await pageOverflow(), 'hidden');
+ await dialog.getByRole('combobox', {name:'Project', exact:true}).click();
+ await page.mouse.click(2,2);
+ assert.ok(await dialog.isVisible(),'first backdrop press only closes the menu');
+ await page.keyboard.press('Escape');
+ await dialog.waitFor({state:'detached'});
+ assert.equal(await page.evaluate(()=>document.activeElement?.textContent?.trim()),'New feedback');
+ await page.getByRole('button', {name:'New feedback', exact:true}).click();
  await dialog.getByRole('combobox', {name:'Project', exact:true}).click();
  await page.getByRole('option', {name:'Beta', exact:true}).click();
  assert.equal(await dialog.locator('select').inputValue(), String(other._id));
@@ -41,13 +75,15 @@ try {
  // Hold the response so we can verify pending and failure states independently.
  let release!: () => void;
  const pending = new Promise<void>(resolve => { release = resolve; });
- await page.route('**/api/reports', async route => {
+ await page.route('**/api/reports', async (route:{fulfill(options:object):Promise<void>}) => {
   await pending;
   await route.fulfill({status:400, json:{error:'Test submission failed'}});
  }, {times:1});
  await submit.click();
- await dialog.locator('button:disabled').waitFor();
+ await dialog.getByRole('button',{name:'Close',exact:true,disabled:true}).waitFor();
  assert.ok(await submit.isDisabled());
+ await page.keyboard.press('Escape');
+ assert.ok(await dialog.isVisible());
  release();
  await dialog.getByRole('alert').filter({hasText:'Test submission failed'}).waitFor();
  assert.ok(await submit.isEnabled());
@@ -70,16 +106,17 @@ try {
  assert.equal(scrollY, 40);
  await page.getByRole('button',{name:'Request review',exact:true}).click();
  const review=page.getByRole('dialog',{name:'Request a review'});
- await review.getByText(/enable visitor feedback/i).waitFor();
+ await review.getByLabel('Pages to review').waitFor();
  assert.equal(await pageOverflow(), 'hidden');
  await page.mouse.move(5, 100);
  await page.mouse.wheel(0, -150);
  await review.hover({position:{x:10, y:100}});
  await page.mouse.wheel(0, 150);
- await page.waitForFunction(() => document.querySelector('[aria-modal="true"]')!.scrollTop > 0);
+ await page.waitForFunction(() => document.querySelector('dialog:modal')!.scrollTop > 0);
  assert.equal(await page.evaluate(() => window.scrollY), scrollY);
  await page.setViewportSize(viewport);
- assert.equal(await review.getByLabel('Pages to review').count(),0);
+ await review.getByLabel('Pages to review').fill('/shared/catalog.pdf');
+ assert.doesNotMatch(await review.innerText(),/enable visitor feedback/i);
  assert.doesNotMatch(await review.innerText(),/extension/i);
  await review.getByRole('combobox',{name:'Project',exact:true}).click();
  await page.getByRole('option',{name:'Beta',exact:true}).click();
@@ -88,23 +125,158 @@ try {
  const preview=await review.locator('iframe').getAttribute('srcdoc');
  assert.match(preview!,/No account is required/);
  assert.doesNotMatch(preview!,/extension/i);
- await review.getByRole('button',{name:'Close',exact:true}).click();
+ await review.getByRole('heading',{name:'Request a review'}).click();
+ assert.ok(await review.isVisible());
+ await page.mouse.click(5, 100);
+ await review.waitFor({state:'hidden'});
+ const guide=await store.createReviewRequest(auth.user,{projectId:String(project._id),pages:['https://example.test'],recipients:['reviewer@example.test']});
  assert.equal(await pageOverflow(), initialOverflow);
  await page.getByRole('button',{name:/Profile menu for/}).click();
  await page.getByRole('menuitem',{name:'Organization settings'}).click();
+ await page.getByRole('link',{name:'Notifications (7 unread)'}).waitFor({timeout:5000});
+ const organization=page.getByLabel('Organization name',{exact:true});
+ await organization.fill('Unsaved new name');
+ await pollBadge(8);
+ assert.equal(await organization.inputValue(),'Unsaved new name');
+ console.log('PASS: notification polling preserves form drafts and badge across navigation');
  await page.getByRole('link',{name:'Review guides',exact:true}).click();
  await page.getByRole('heading',{name:'Review guides'}).waitFor();
+ await page.getByRole('button',{name:'Revoke guide'}).click();
+ const confirmation=page.getByRole('dialog',{name:'Revoke review guide?'});
+ assert.match(await confirmation.innerText(),/Created .*https:\/\/example\.test/);
+ await confirmation.click({position:{x:12,y:12}});
+ assert.ok(await confirmation.isVisible());
+ await page.mouse.click(5, 100);
+ await confirmation.waitFor({state:'hidden'});
+ assert.ok(await store.invitation(guide.token));
  assert.doesNotMatch(await page.locator('body').innerText(), /extension|browser devices/i);
  await page.getByRole('link',{name:'Appearance', exact:true}).click();
  await page.getByRole('radio',{name:'Dark'}).click();
  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark');
- const darkInk=await page.locator('.dashboard').evaluate(element=>getComputedStyle(element).color);
+ const darkInk=await page.locator('.dashboard').evaluate((element:Element)=>getComputedStyle(element).color);
  await page.goto(origin+'/style-guide');
  await page.waitForLoadState('networkidle');
  await page.locator('[aria-label="Dark theme"][aria-pressed="true"]').waitFor();
- assert.equal(await page.locator('[data-token="fn-ink"]').evaluate(element => getComputedStyle(element).backgroundColor), darkInk);
+ assert.equal(await page.locator('[data-token="fn-ink"]').evaluate((element:Element) => getComputedStyle(element).backgroundColor), darkInk);
  await page.getByRole('button',{name:'Light theme', exact:true}).click();
  await page.goto(origin+'/settings/appearance');
  await page.getByRole('radio',{name:'Light', checked:true}).waitFor();
+ for(let i=0;i<10;i++){
+  const email='member'+i+'@example.test';
+  await addTeammate(store,email);
+  const member=(await store.consumeLogin(await store.issueLogin(email),'admin@example.test'))!;
+  if(!i)await store.updateProfile(member.user,{username:'alex',firstName:'Alex',lastName:'Example'});
+ }
+ const issue=await store.createReport(auth.user,{projectId:String(project._id),title:'Former teammate',
+  screenshot:await page.evaluate(()=>{const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;return canvas.toDataURL();}),
+  screenshotPin:{x:.5,y:.5},environment:'staging',page:'https://example.test'});
+ const former='0123456789abcdef01234567';
+ await store.db.collection('reports').updateOne({_id:issue._id},{$set:{assigneeId:former,assigneeIds:[former]}});
+ const comment=await store.addComment(auth.user,String(issue._id),'Original comment');
+ await page.goto(origin+'/inbox/'+issue._id,{waitUntil:'networkidle'});
+ await page.getByRole('button',{name:'Open screenshot'}).click({position:{x:30,y:25}});
+ const expanded=page.getByRole('dialog',{name:'Screenshot'});
+ await expanded.getByRole('button',{name:'Full size'}).click();
+ assert.equal(await expanded.locator('.modal-frame').evaluate((node:HTMLElement)=>node.offsetWidth),320);
+ const marker=expanded.getByRole('button',{name:'Feedback pin'});
+ await marker.focus();
+ await marker.evaluate((node:HTMLElement)=>node.getAnimations({subtree:true}).forEach(animation=>animation.finish()));
+ await marker.press('Enter');
+ assert.ok(await marker.evaluate((node:HTMLElement)=>node.getAnimations({subtree:true}).some(animation=>animation.playState==='running')));
+ assert.ok(await marker.evaluate((node:HTMLElement)=>node===document.activeElement));
+ await page.keyboard.press('Escape');
+ await page.route('**/api/reports/'+issue._id,(route:{fulfill(options:object):Promise<void>})=>route.fulfill({status:503,json:{error:'Status unavailable'}}),{times:1});
+ const status=page.locator('.detail-sidebar .fn-select').first();
+ await status.click();
+ await page.getByRole('option',{name:'Resolved',exact:true}).click();
+ await page.getByText('Status unavailable').waitFor();
+ assert.equal(await status.innerText(),'Open');
+ await page.locator('.assignee-clear').waitFor();
+ await page.locator('.assignee-trigger').click();
+ const combo=page.getByRole('combobox',{name:'Search assignees'});
+ await combo.press('ArrowUp');
+ assert.equal(await combo.getAttribute('aria-activedescendant'),'assignee-option-10');
+ await page.waitForFunction(()=>{
+  const menu=document.querySelector('.assignee-options')!;
+  const last=menu.querySelector('.active')!;
+  return menu.scrollTop>0&&last.getBoundingClientRect().bottom<=menu.getBoundingClientRect().bottom+1;
+ },null,{timeout:4000});
+ await combo.press('Tab');
+ await page.locator('.assignee-menu').waitFor({state:'detached',timeout:4000});
+ await page.locator('.assignee-trigger').click();
+ await combo.fill('admin@example.test');
+ await page.locator('.assignee-option').first().click();
+ await page.locator('.assignee-chip').waitFor();
+ assert.deepEqual((await store.report(String(issue._id))).assigneeIds,[String(auth.user._id)]);
+ const composer=page.getByLabel('Add a comment',{exact:true});
+ await composer.fill('Hello \nnext line');
+ await composer.evaluate((el:HTMLTextAreaElement)=>el.setSelectionRange(6,6));
+ await page.keyboard.type('@al');
+ await page.getByRole('button',{name:'@alex'}).click({timeout:4000});
+ assert.equal(await composer.inputValue(),'Hello @alex\nnext line');
+ await composer.fill('');
+ console.log('PASS: keyboard assignee selection and mentions in the middle of comments');
+ await page.getByRole('button',{name:'Edit comment',exact:true}).click();
+ await page.getByRole('textbox',{name:'Edit comment'}).fill('Stale browser draft');
+ await store.editComment(auth.user,String(issue._id),String(comment._id),'Newer revision');
+ await page.getByRole('button',{name:'Save changes'}).click();
+ await page.getByText(/Comment changed/).waitFor();
+ assert.equal((await store.reportComments(String(issue._id))).comments[0].body,'Newer revision');
+ console.log('PASS: former assignee replacement and stale comment rejection');
+ const notes=Array.from({length:51},()=>({...store.scope,recipientId:String(auth.user._id),kind:'assignment',
+  actorId:String(auth.user._id),reportId:String(issue._id),reportTitle:issue.title,projectId:String(project._id),readAt:null,createdAt:new Date()}));
+ await store.db.collection('notifications').insertMany(notes);
+ await page.goto(origin+'/notifications?filter=unread&page=2',{waitUntil:'networkidle'});
+ await page.getByRole('button',{name:'Mark read',exact:true}).click();
+ await page.waitForURL(origin+'/notifications?filter=unread');
+ await page.waitForFunction(()=>document.querySelectorAll('.notification-row').length===50);
+ console.log('PASS: last unread item returns to populated page');
+ await page.goto(origin+'/settings/mcp-access',{waitUntil:'networkidle'});
+ await page.getByRole('button',{name:'Use a personal key with Claude Desktop'}).click();
+ await page.getByRole('combobox',{name:'Project',exact:true}).click();
+ await page.getByRole('option',{name:'Alpha',exact:true}).click();
+ // Simulate an older list reaching the client before the new key is visible.
+ let reads=0;
+ await page.route('**/api/mcp-keys',(route:{request():{method():string};continue():Promise<void>;fulfill(options:object):Promise<void>})=>{
+  if(route.request().method()!=='GET')return route.continue();
+  reads++;
+  return route.fulfill({json:[]});
+ });
+ await page.getByRole('button',{name:'Create MCP key'}).click();
+ await page.waitForLoadState('networkidle');
+ const done=page.getByRole('button',{name:'Done',exact:true});
+ await done.waitFor();
+ await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+ await page.waitForLoadState('networkidle');
+ assert.ok(await done.isVisible());assert.equal(reads,1);
+ await done.click();
+ console.log('PASS: one-time key survives a stale list and focus changes');
+ const site=await browser.newPage();
+ await new Promise<void>(resolve=>fixture.listen(0,'127.0.0.1',resolve));
+ const siteUrl='http://localhost:'+(fixture.address() as import('node:net').AddressInfo).port;
+ await site.goto(siteUrl+'/first');
+ await site.addScriptTag({url:origin+'/widget/'+other._id});
+ const launcher=site.getByRole('button',{name:'Leave feedback'});
+ await launcher.waitFor();
+ await site.evaluate(()=>document.dispatchEvent(new Event('fieldnotes-extension-ready')));
+ assert.equal(await launcher.isVisible(),false);
+ await site.evaluate(()=>document.dispatchEvent(new Event('fieldnotes-extension-dismissed')));
+ await launcher.click();
+ const form=site.frameLocator('iframe');
+ await form.getByLabel('Summary').fill('SPA test');
+ await form.getByLabel('Email').fill('user@example.test');
+ await site.evaluate(()=>history.pushState({},'', '/second'));
+ await form.locator('button[type=submit]').first().click();
+ await form.getByRole('alert').filter({hasText:'website changed'}).waitFor({timeout:6000});
+ assert.equal(await store.db.collection('reports').countDocuments({title:'SPA test'}),0);
+ await site.evaluate(()=>history.back());
+ await site.waitForURL(siteUrl+'/first');
+ await site.evaluate(()=>location.hash='details');
+ await form.locator('button[type=submit]').first().click();
+ await form.getByText('Thanks for your feedback!').waitFor({timeout:6000});
+ console.log('PASS: widget blocks wrong page and preserves feedback draft');
  console.log('PASS: dashboard filters, dialogs, review settings and theme preferences');
-}finally{await browser?.close();app?.kill('SIGTERM');await client?.close();await mongo?.stop();}
+}finally{fixture.close();await browser?.close();if(app&&app.exitCode===null&&app.signalCode===null){
+  const done=once(app,'exit');app.kill('SIGTERM');await done;
+ }
+ await client?.close();await mongo?.stop();}

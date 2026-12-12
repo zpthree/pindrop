@@ -1,3 +1,4 @@
+import { mediaType } from '#lib/server/media-type.ts';
 import type {RequestHandler} from './$types';
 import {json} from '@sveltejs/kit';
 import {getStore} from '#lib/server/db.ts';
@@ -8,7 +9,7 @@ import {bundledExtensionOrigin} from '#lib/server/bundled-extension.ts';
 import {allowDeviceRoute,deviceIdentity,extensionEnabled,revokeDevice} from '#lib/server/extension-api.ts';
 import {requestGate} from '#lib/server/security.ts';
 import {sendAccessRequest,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
-import {presentUser} from '#lib/server/store.ts';
+import {oid,presentUser} from '#lib/server/store.ts';
 const handler:RequestHandler=async(event)=>{
  const {request,cookies,params,url}=event;
  const headers:Record<string,string>={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
@@ -25,9 +26,9 @@ const handler:RequestHandler=async(event)=>{
   const root=await getStore();let store=root;const path=params.path||'';const method=request.method;
   let body:any={};
   if(['POST','PATCH','DELETE'].includes(method)){
-   if(!request.headers.get('content-type')?.startsWith('application/json'))throw new Problem(415,'JSON required');
+   if(mediaType(request) !== 'application/json')throw new Problem(415,'JSON required');
    const reader=request.body?.getReader();let total=0;const chunks:Uint8Array[]=[];
-   if(reader){while(true){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>2900000){await reader.cancel();throw new Problem(413,'Payload too large');}chunks.push(value);}}
+   if(reader){while(true){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>2900000){await reader.cancel().catch(()=>{});throw new Problem(413,'Payload too large');}chunks.push(value);}}
    try{body=JSON.parse(Buffer.concat(chunks).toString()||'{}');}catch{throw new Problem(400,'Invalid JSON');}
    if(!body||typeof body!=='object'||Array.isArray(body))throw new Problem(400,'JSON object required');
   }
@@ -58,8 +59,8 @@ const handler:RequestHandler=async(event)=>{
   if(path==='auth/request'&&method==='POST'){
    await store.rate(`login-ip:${event.getClientAddress()}`,10,15*60e3);
    const email=normalizeEmail(body.email);
-   if(!await store.organizations.canSignIn(email))throw new Problem(403,'Use an approved or invited email address');
    await store.rate(`login-email:${email}`,3,15*60e3);
+   if(!await store.organizations.canSignIn(email))return reply({ok:true});
    const challenge=await store.issueChallenge(email);
    await sendLogin(email,challenge.token,portal,challenge.code,DEFAULT_BRANDING.appName,body.next?loginDestination(body.next):undefined);return reply({ok:true});
   }
@@ -82,11 +83,13 @@ const handler:RequestHandler=async(event)=>{
    if(!await store.organizations.canSignIn(auth.user.email)){await store.logout(auth.token);throw new Problem(403,'Use an approved or invited email address');}
    cookies.set('feedback_session',auth.token,{path:'/',httpOnly:true,secure:process.env.NODE_ENV==='production'||portal.startsWith('https:'),sameSite:'lax',maxAge:7*86400});return reply({user:presentUser(auth.user),needsOrganization:auth.needsOrganization});
   }
-  const visitorFeedback=/^visitor-feedback\/([a-f0-9]{24})$/.exec(path);
-  if(visitorFeedback&&method==='POST'){
+  const feedback=/^(visitor|review)-feedback\/([a-f0-9]{24})$/.exec(path);
+  if(feedback&&method==='POST'){
    await store.rate(`visitor-feedback:${event.getClientAddress()}`,20,15*60e3);
-   await store.rate(`visitor-project:${visitorFeedback[1]}`,100,15*60e3);
-   await store.submitVisitorFeedback(visitorFeedback[1],body);return reply({ok:true},201);
+   await store.rate(`visitor-project:${feedback[2]}`,100,15*60e3);
+   if(feedback[1]==='review')await store.submitReviewFeedback(feedback[2],body);
+   else await store.submitVisitorFeedback(feedback[2],body);
+   return reply({ok:true},201);
   }
   const identity=deviceOrigin?await deviceIdentity(root,request):await root.identity(session);
   if(!identity)throw new Problem(401,'Authentication required');
@@ -96,13 +99,14 @@ const handler:RequestHandler=async(event)=>{
   if(path==='organizations'&&method==='GET'){
    const team=organization?.role==='admin'?await teams.team(organization.id):null;
    const members=team?.members.filter(m=>!m.expiresAt||m.expiresAt>new Date());
-   return reply({email:user.email,invitations:identity.invitations,active:organization,members});
+   return reply({email:user.email,canCreate:teams.canCreate(user.email),invitations:identity.invitations,active:organization,members});
   }
   if(path==='organizations'&&method==='POST'){
    if(organization)throw new Problem(409,'This account already belongs to an organization.');
-   if(!await teams.canSignIn(user.email))throw new Problem(403,'An invitation is required');
+   if(!teams.canCreate(user.email))throw new Problem(403,'Only approved email domains can create organizations.');
    await root.rate('organization:'+user._id,10,3600000);
    const id=await teams.create(user.email,body.name);
+   await root.bindSessions(user,id);
    return reply({id},201);
   }
   const action=/^organizations\/([a-f0-9]{24})\/(accept|members|rename)$/.exec(path);
@@ -111,6 +115,7 @@ const handler:RequestHandler=async(event)=>{
    if(op==='accept'&&method==='POST'){
     if(organization)throw new Problem(403,'This account already belongs to an organization.');
     await teams.accept(id,user.email);
+    await root.bindSessions(user,id);
     return reply({ok:true});
    }
    if(organization?.id!==id||organization.role!=='admin')throw new Problem(403,'Organization admin required');
@@ -146,7 +151,11 @@ const handler:RequestHandler=async(event)=>{
   }
   if(path==='branding'&&method==='PATCH'){requireAdmin(user);await store.rate(`branding:${user._id}`,30,60*60e3);return reply(await store.updateBranding(user,body));}
   if(path==='branding'&&method==='DELETE'){requireAdmin(user);await store.rate(`branding:${user._id}`,30,60*60e3);return reply(await store.resetBranding(user));}
-  if(path==='users'&&method==='GET'){return reply(await store.users());}
+  if(path==='users'&&method==='GET'){
+   const ids=url.searchParams.getAll('id');
+   if(ids.length>50)throw new Problem(400,'Request up to 50 users at a time');
+   return reply(await store.users(ids.length?ids.map(oid):undefined));
+  }
   const profile=/^users\/([a-f0-9]{24})$/.exec(path);
   if(profile&&method==='GET'){return reply(await store.userProfile(profile[1],Number(url.searchParams.get('page')||1)));}
   if(path==='projects'){
@@ -162,7 +171,7 @@ const handler:RequestHandler=async(event)=>{
    const deliveries:{email:string;status:'sent'|'captured'|'failed'}[]=[];
    for(const email of review.recipients){
     let status:'sent'|'captured'|'failed';
-    try{const result=await sendReviewRequest(email,{...review,reviewUrl:guideUrl(email),expiresAt:review.expiresAt.toISOString(),appName:branding.appName});status=result.transport==='smtp'?'sent':'captured';}
+    try{const result=await sendReviewRequest(email,{...review,reviewUrl:guideUrl(email),expiresAt:review.expiresAt?.toISOString()??null,appName:branding.appName});status=result.transport==='smtp'?'sent':'captured';}
     catch{status='failed';}
     await store.recordReviewDelivery(review.id,email,status);deliveries.push({email,status});
    }
@@ -170,8 +179,7 @@ const handler:RequestHandler=async(event)=>{
    return reply({url,expiresAt:review.expiresAt,deliveries},201);
   }
   if(path==='invitations'&&method==='GET'){
-   requireAdmin(user);
-   return reply(await store.db.collection('invitations').find({...store.scope,kind:'review'},{projection:{projectId:1,rules:1,expiresAt:1,revokedAt:1}}).sort({createdAt:-1}).limit(200).toArray());
+   return reply(await store.listReviewGuides(user));
   }
   if(/^invitations\/[a-f0-9]{24}$/.test(path)&&method==='DELETE'){await store.revokeInvitation(user,path.split('/')[1]);return reply({ok:true});}
   if(path==='mcp-keys'){
@@ -194,21 +202,35 @@ const handler:RequestHandler=async(event)=>{
    if(method==='GET'){return reply(url.searchParams.get('paginated')==='1'?await store.reportPage(url.searchParams):await store.reports(url.searchParams));}
    if(method==='POST'){return reply(await store.createReport(user,body),201);}
   }
+  const commentRoute=/^reports\/([a-f0-9]{24})\/comments\/([a-f0-9]{24})$/.exec(path);
+  if(commentRoute){
+   const [,id,commentId]=commentRoute;
+   if(method==='PATCH')return reply(await store.editComment(user,id,commentId,body.body,body.revision));
+   if(method==='DELETE'){
+    await store.deleteComment(user,id,commentId);
+    return reply({ok:true});
+   }
+  }
   const match=/^reports\/([a-f0-9]{24})(?:\/(comments|screenshot))?$/.exec(path);
   if(match){const [,id,sub]=match;
    const report=method==='GET'?await store.report(id):null;
    if(method==='GET'&&sub==='screenshot'){const shot=await store.screenshot(id);if(!shot)throw new Problem(404,'No screenshot');return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline'}});}
    if(method==='GET'&&!sub&&report){
+    const offset=Number(url.searchParams.get('commentOffset')||0);
     const [thread,mentionable]=await Promise.all([
-     store.reportComments(id,Number(url.searchParams.get('commentOffset')||0)),
+     url.searchParams.get('activity')==='1'?store.reportActivity(id,offset,300,url.searchParams.get('comment')):store.reportComments(id,offset),
      user.guest?[]:store.mentionableUsers(report.projectId)
     ]);
-    return reply({report,...thread,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
+    const extensionId=report.page.startsWith('file:')?new URL(bundledExtensionOrigin).hostname:undefined;
+    return reply({report,...thread,extensionId,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
    }
    if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot change feedback status or assignment');return reply(await store.updateReport(user,id,body));}
-   if(method==='POST'&&sub==='comments')return reply(await store.addComment(user,id,body.body),201);
+   if(method==='POST'&&sub==='comments')return reply(await store.addComment(user,id,body.body,{replyToId:body.replyToId}),201);
   }
   throw new Problem(404,'Endpoint not found');
- }catch(error){const known=error instanceof Problem;return json({error:known?error.message:'Service unavailable; check private server configuration'},{status:known?error.status:503,headers});}
+ }catch(error){
+  const known=error instanceof Problem;
+  if(!known)console.error('Portal API failure',request.method,params.path?.split('/')[0],error instanceof Error?error.name:'unknown');
+  return json({error:known?error.message:'Service unavailable; check private server configuration'},{status:known?error.status:503,headers});}
 };
 export const GET=handler;export const POST=handler;export const PATCH=handler;export const DELETE=handler;export const OPTIONS=handler;

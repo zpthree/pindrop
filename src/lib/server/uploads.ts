@@ -22,11 +22,12 @@ export async function saveUpload(event:RequestEvent){
  const {store,user}=await workspaceUser(event);requireAdmin(user);
  await store.rate(`upload:${user._id}`,30,60*60e3);
  const projectId=textInput(event.url.searchParams.get('projectId'),'project',24);await store.project(projectId);
- const name=textInput(event.url.searchParams.get('name'),'filename',200).replace(/[\r\n\x00-\x1f]/g,'');
+ const name=textInput(event.url.searchParams.get('name'),'filename',200).replace(/[\x00-\x1f\x7f]/g,'').trim();
+ if(!name.trim())throw new Problem(400,'Invalid filename');
  if(Number(event.request.headers.get('content-length'))>MAX_UPLOAD)throw new Problem(413,'Files must be 10 MB or smaller');
  const reader=event.request.body?.getReader();if(!reader)throw new Problem(400,'Choose a file');
  let size=0;const chunks:Uint8Array[]=[];
- while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>MAX_UPLOAD){reader.releaseLock();throw new Problem(413,'Files must be 10 MB or smaller');}chunks.push(value);}
+ while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>MAX_UPLOAD){await reader.cancel().catch(()=>{});throw new Problem(413,'Files must be 10 MB or smaller');}chunks.push(value);}
  const bytes=Buffer.concat(chunks),type=uploadType(bytes);
  const file={...store.scope,projectId,name,type,size,createdBy:String(user._id),createdAt:new Date(),bytes:new Binary(bytes)};
  const result=await store.db.collection('uploads').insertOne(file);

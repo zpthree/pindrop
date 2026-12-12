@@ -1,32 +1,40 @@
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {MongoMemoryServer} from 'mongodb-memory-server';
 import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
-import {readdir,readFile,unlink} from 'node:fs/promises';
+import {readdir,readFile,mkdtemp,rm} from 'node:fs/promises';
 const origin='http://localhost:5177',portalOrigin='https://portal.example.test';
 test('real Mongo API: generic code errors, private delivery, cookies, domain and persistent limits',async()=>{
  const mongo=await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}});
  const client=await new MongoClient(mongo.getUri()).connect();const db=client.db('auth_api');
- const files:string[]=[];
- const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5177','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',MAILPIT_API_URL:'',DEV_FILE_MAIL:'true',PRIVATE_DEV_SETUP:'true',AUTH_CODE_SECRET:'synthetic-api-test-only-pepper-32-bytes',APP_ORIGIN:portalOrigin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'auth_api',ALLOWED_EMAIL_DOMAINS:'example.test',BOOTSTRAP_ADMIN_EMAIL:'admin@example.test',ACCESS_REQUEST_EMAIL:'intake@example.test'},stdio:'ignore'});
+ const mailDir=await mkdtemp(join(tmpdir(),'pindrop-auth-'));
+ const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5177','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',MAILPIT_API_URL:'',DEV_FILE_MAIL:'true',DEV_MAIL_DIR:mailDir,PRIVATE_DEV_SETUP:'true',AUTH_CODE_SECRET:'synthetic-api-test-only-pepper-32-bytes',APP_ORIGIN:portalOrigin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'auth_api',ALLOWED_EMAIL_DOMAINS:'example.test',BOOTSTRAP_ADMIN_EMAIL:'admin@example.test',ACCESS_REQUEST_EMAIL:'intake@example.test'},stdio:'ignore'});
  async function post(path:string,body:any,source=portalOrigin){return fetch(origin+'/api/'+path,{method:'POST',headers:{Origin:source,'Content-Type':'application/json'},body:JSON.stringify(body)});}
- async function delivery(email:string){const before=new Set(await readdir('.private-mail').catch(()=>[]));const r=await post('auth/request',{email});assert.equal(r.status,200);assert.deepEqual(await r.json(),{ok:true});const file=(await readdir('.private-mail')).find(f=>!before.has(f))!;assert.ok(file);files.push(file);return JSON.parse(await readFile('.private-mail/'+file,'utf8'));}
+ async function delivery(email:string){const before=new Set(await readdir(mailDir).catch(()=>[]));const r=await post('auth/request',{email});assert.equal(r.status,200);assert.deepEqual(await r.json(),{ok:true});const file=(await readdir(mailDir)).find(f=>!before.has(f))!;assert.ok(file);return JSON.parse(await readFile(mailDir+'/'+file,'utf8'));}
  try{
   let ready=false;for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(r=>setTimeout(r,100));}assert.ok(ready,'isolated app ready');
-  const existingMail=new Set(await readdir('.private-mail').catch(()=>[]));
+  const existingMail=new Set(await readdir(mailDir).catch(()=>[]));
   const access=await post('access-requests',{email:'visitor@example.test',to:'other@example.test'});
   assert.equal(access.status,200);
   assert.deepEqual(await access.json(),{ok:true});
-  const message=(await readdir('.private-mail')).find(file=>!existingMail.has(file))!;
-  files.push(message);
-  const request=JSON.parse(await readFile('.private-mail/'+message,'utf8'));
+  const message=(await readdir(mailDir)).find(file=>!existingMail.has(file))!;
+  const request=JSON.parse(await readFile(mailDir+'/'+message,'utf8'));
   assert.equal(request.to,'intake@example.test');
   assert.match(request.text,/visitor@example\.test/);
   const bad=await post('auth/code',{email:'unknown@example.test',code:'000000'});assert.equal(bad.status,401);assert.equal((await bad.json()).code,'INVALID_LOGIN');
   for(const body of [{email:'other@example.test',code:'000000'},{email:'bad',code:'abc'},{email:'x@closed.test',code:'123456'}]){const r=await post('auth/code',body);assert.equal(r.status,401);assert.deepEqual(await r.json(),{error:'Invalid or expired sign-in credentials',code:'INVALID_LOGIN'});}
   assert.equal((await post('auth/code',{email:'x@example.test',code:'123456'},'https://evil.test')).status,403);
-  assert.equal((await post('auth/request',{email:'x@closed.test'})).status,403);
+  const denied=await post('auth/request',{email:'x@closed.test'});
+  assert.equal(denied.status,200);
+  assert.deepEqual(await denied.json(),{ok:true});
+  assert.equal(await db.collection('links').countDocuments({email:'x@closed.test'}),0);
+  assert.equal((await post('access-requests',{email:'visitor@example.test'})).status,200);
+  assert.equal((await post('access-requests',{email:'visitor@example.test'})).status,429);
+  for(let i=0;i<3;i++)assert.equal((await post('auth/request',{email:'limited@closed.test'})).status,200);
+  assert.equal((await post('auth/request',{email:'limited@closed.test'})).status,429);
   const mail=await delivery(' ADMIN@example.test ');assert.ok(/^\d{6}$/.test(mail.code));assert.equal(mail.to,'admin@example.test');
   assert.ok(mail.html.includes('href="'+mail.link+'"') && mail.html.includes('>'+mail.code+'<'));
   assert.ok(mail.html.includes('data:image/png;base64,') && !mail.html.includes('src="cid:'));
@@ -36,12 +44,12 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   const token=new URL(mail.link).searchParams.get('login');const reuse=await post('auth/consume',{token});assert.equal(reuse.status,401);assert.equal((await reuse.json()).code,'INVALID_LOGIN');
   // A valid portal session cannot create device codes or issue old sign-in links.
   const sessionCookie=cookie.split(';')[0];
-  const before=new Set(await readdir('.private-mail'));
+  const before=new Set(await readdir(mailDir));
   for(const path of ['extension/sign-in','invitations','invitations/'+'a'.repeat(43)+'/request','pair/request','pair/exchange']){
    const response=await fetch(origin+'/api/'+path,{method:'POST',headers:{Origin:portalOrigin,Cookie:sessionCookie,'Content-Type':'application/json'},body:'{}'});
    assert.equal(response.status,404,path);
   }
-  assert.equal((await readdir('.private-mail')).length,before.size);
+  assert.equal((await readdir(mailDir)).length,before.size);
   const {bundledExtensionOrigin}=await import('../src/lib/server/bundled-extension.js');
   // Private previews allow the packaged worker, without ever accepting its portal cookies.
   const other='chrome-extension://'+'a'.repeat(32);
@@ -63,14 +71,15 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
    assert.equal(request.status,401);
    assert.equal(request.headers.get('access-control-allow-origin'),bundledExtensionOrigin);
   }
-  const project=await fetch(origin+'/api/projects',{method:'POST',headers:{Origin:portalOrigin,Cookie:sessionCookie,'Content-Type':'application/json'},body:JSON.stringify({name:'Preview',origins:['https://sample.test']})});
+  const project=await fetch(origin+'/api/projects',{method:'POST',headers:{Origin:portalOrigin,Cookie:sessionCookie,'Content-Type':'application/json'},body:JSON.stringify({name:'Preview'})});
   assert.equal(project.status,201);
   const callback='/auth/extension-callback?state='+'a'.repeat(64);
   const login=await fetch(origin+callback,{redirect:'manual'});
   assert.equal(login.status,303);
   assert.equal(login.headers.get('location'),'/login?next='+encodeURIComponent(callback));
   const web={Cookie:sessionCookie,Origin:portalOrigin,'Content-Type':'application/json'};
-  const mint=(headers:Record<string,string>=web)=>fetch(origin+callback,{method:'POST',headers,body:'{}'});
+  const binding={userId:payload.user._id,organizationId:(await (await fetch(origin+'/api/me',{headers:web})).json()).organization.id};
+  const mint=(headers:Record<string,string>=web,body= binding)=>fetch(origin+callback,{method:'POST',headers,body:JSON.stringify(body)});
   assert.equal((await fetch(origin+callback+'&extra=1',{headers:web})).status,400);
   assert.equal((await mint({...web,Origin:'https://evil.test'})).status,403);
   assert.equal((await mint({...web,Cookie:''})).status,401);
@@ -78,6 +87,8 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.equal(page.status,200);
   assert.equal(page.headers.get('referrer-policy'),'no-referrer');
   assert.match(page.headers.get('cache-control')!,/no-store/);
+  assert.equal((await mint(web,{...binding,userId:'bad'})).status,409);
+  assert.equal((await mint(web,{...binding,organizationId:'bad'})).status,409);
   assert.equal(await db.collection('devices').countDocuments(),0);
   const issued=await mint();assert.equal(issued.status,200);
   const device=await issued.json();assert.equal(device.user,payload.user._id);
@@ -97,6 +108,8 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.equal((await deviceGet('projects')).status,401);
   assert.equal((await deviceGet('me','Origin',otherDevice.token)).status,200);
   assert.equal((await fetch(origin+'/api/me',{headers:web})).status,200);
+  await db.collection('sessions').updateMany({},{$set:{expiresAt:new Date(0)}});
+  assert.equal((await fetch(origin+'/api/me',{headers:web})).status,401);
   await db.collection('devices').updateMany({},{$set:{expiresAt:new Date(0)}});
   assert.equal((await deviceGet('me','Origin',otherDevice.token)).status,401);
   await db.collection('rates').deleteMany({});
@@ -105,5 +118,5 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   await db.collection('rates').deleteMany({});
   for(let i=0;i<30;i++)assert.equal((await post('auth/code',{email:`missing${i}@example.test`,code:'000000'})).status,401);
   assert.equal((await post('auth/code',{email:'fresh@example.test',code:'000000'})).status,429);
- }finally{if(app.exitCode===null){const done=new Promise(r=>app.once('exit',r));app.kill('SIGTERM');await done;}for(const file of files)await unlink('.private-mail/'+file);await client.close();await mongo.stop();}
+ }finally{if(app.exitCode===null){const done=new Promise(r=>app.once('exit',r));app.kill('SIGTERM');await done;}await rm(mailDir,{recursive:true,force:true});await client.close();await mongo.stop();}
 });

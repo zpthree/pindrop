@@ -25,11 +25,11 @@ test('profiles include reported, assigned, commented and tagged feedback plus pr
   await addTeammate(store,'sam@example.test');
   const person=(await store.consumeLogin(await store.issueLogin('sam@example.test'),'admin@example.test'))!.user;
   const id=String(person._id);
-  const p=await store.createProject(admin,{name:'Active',origins:['https://example.test']});
-  const invited=await store.createProject(admin,{name:'Invited',origins:['https://example.test']});
-  const memberOnly=await store.createProject(admin,{name:'Member only',origins:['https://example.test']});
+  const p=await store.createProject(admin,{name:'Active'});
+  const invited=await store.createProject(admin,{name:'Invited'});
+  const memberOnly=await store.createProject(admin,{name:'Member only'});
   await store.updateProject(admin,String(memberOnly._id),{memberEmails:[person.email]});
-  const unrelated=await store.createProject(admin,{name:'Unrelated',origins:['https://example.test']});
+  const unrelated=await store.createProject(admin,{name:'Unrelated'});
   await store.createInvitation(admin,{projectId:String(invited._id),rules:[person.email]});
   const make=(title:string,user=admin)=>store.createReport(user,{projectId:String(p._id),page:'https://example.test',environment:'production',title});
   const reported=await make('Reported',person),assigned=await make('Assigned'),commented=await make('Commented'),tagged=await make('Tagged');await make('Not involved');
@@ -47,7 +47,8 @@ test('profiles include reported, assigned, commented and tagged feedback plus pr
   await store.db.collection('reports').insertMany(Array.from({length:51},(_,i)=>({...store.scope,projectId:String(p._id),reporterId:id,title:'Extra '+i,status:'open',updatedAt:new Date()})));
   const first=await store.userProfile(id),second=await store.userProfile(id,2);assert.equal(first.total,55);assert.equal(first.feedback.length,50);assert.equal(second.feedback.length,5);assert.equal(new Set([...first.feedback,...second.feedback].map((r:any)=>String(r._id))).size,55);
   await assert.rejects(()=>store.userProfile('0'.repeat(24)),/User not found/);await assert.rejects(()=>store.userProfile(id,0),/Invalid profile page/);
- }finally{if(previous===undefined)delete process.env.ALLOWED_EMAIL_DOMAINS;else process.env.ALLOWED_EMAIL_DOMAINS=previous;await client.close();await mongo.stop();}
+  await assert.rejects(()=>store.userProfile(id,200_000_000_000_000),{status:400});
+ }finally{if(previous===undefined)delete process.env.ALLOWED_EMAIL_DOMAINS;else if(previous===undefined)delete process.env.ALLOWED_EMAIL_DOMAINS;else process.env.ALLOWED_EMAIL_DOMAINS=previous;await client.close();await mongo.stop();}
 });
 
 
@@ -68,7 +69,7 @@ test('usernames are unique, normalized, editable and keep stored mention identit
   await assert.rejects(()=>store.updateProfile(admin,{firstName:'A',lastName:'B',username:'SAM_LEE'}),/already taken/);
   for(const username of ['ab','bad name','sam@example.test','1sam','<script>'])await assert.rejects(()=>store.updateProfile(member,{firstName:'Sam',lastName:'Lee',username}));
   await assert.rejects(()=>store.updateProfile(member,{firstName:'',lastName:'Lee',username:'sam_lee'}));
-  const project=await store.createProject(admin,{name:'Names',origins:['https://example.test']});
+  const project=await store.createProject(admin,{name:'Names'});
   const report=await store.createReport(admin,{projectId:String(project._id),page:'https://example.test',title:'Names',environment:'production'});
   const comment=await store.addComment(admin,String(report._id),'Ask @SAM_LEE, not @sam_lee_extra or @unknown.');
   assert.equal(comment.mentions.length,1);assert.equal(comment.mentions[0]._id,String(member._id));
@@ -80,5 +81,5 @@ test('usernames are unique, normalized, editable and keep stored mention identit
   assert.equal((await store.userProfile(String(member._id))).person.username,'sam_new');
   await store.db.collection('users').updateOne({_id:member._id},{$unset:{username:'',firstName:'',lastName:''}});
   await store.init();const migrated=await store.db.collection('users').findOne({_id:member._id});assert.equal(migrated?.username,'user_'+member._id);
- }finally{process.env.ALLOWED_EMAIL_DOMAINS=previous;await client.close();await mongo.stop();}
+ }finally{if(previous===undefined)delete process.env.ALLOWED_EMAIL_DOMAINS;else process.env.ALLOWED_EMAIL_DOMAINS=previous;await client.close();await mongo.stop();}
 });

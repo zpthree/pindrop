@@ -10,11 +10,14 @@
     "build": "vite build",
     "build:extension": "vite build --config extension/vite.config.ts && vite build --config extension/vite.content.config.ts && node scripts/package-extension.mjs",
     "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
+    "test:production": "npm run build && node scripts/proxy-check.mjs && MCP_TEST_BUILD=1 tsx --test tests/mcp.test.ts",
     "test:http": "node scripts/acceptance.mjs"
   },
   "dependencies": {
     "@fontsource-variable/rubik": "^5.3.1",
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "markdown-it": "^15.0.3",
+    "markdown-it-footnote": "^4.0.0",
     "mongodb": "^7.10.0",
     "nodemailer": "^10.6.6",
     "pdfjs-dist": "^6.5.438",

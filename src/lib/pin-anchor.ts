@@ -1,9 +1,11 @@
+import type {PinPosition} from './pin-selection';
 type Pin = {selector:string;signature?:string};
-export type PagePin = {selector:string;x:number;y:number;signature:string};
+export type PagePin = PinPosition & {selector:string;signature:string};
 
-export function pinForPoint(target:Element,selector:string,rect:DOMRect,clientX:number,clientY:number):PagePin {
+export function pinForPosition(target:Element,selector:string,rect:DOMRect,input:MouseEvent|PinPosition):PagePin {
  const clamp=(value:number)=>Math.max(0,Math.min(1,value));
- return {selector,x:clamp((clientX-rect.left)/rect.width),y:clamp((clientY-rect.top)/rect.height),signature:target.tagName+':'+(target.textContent||'').trim().slice(0,120)};
+ const position='clientX' in input?{x:clamp((input.clientX-rect.left)/rect.width),y:clamp((input.clientY-rect.top)/rect.height)}:input;
+ return {selector,...position,signature:target.tagName+':'+(target.textContent||'').trim().slice(0,120)};
 }
 
 export function findPinAnchor(root:Document,pin:Pin,excluded:Element):Element|null {
@@ -27,7 +29,8 @@ export function findPinAnchor(root:Document,pin:Pin,excluded:Element):Element|nu
 }
 
 export function selectorForPin(target:Element,root:Document=document):string {
- const unique=(selector:string)=>{const nodes=root.querySelectorAll(selector);return nodes.length===1;};
+ let suffixLength=0;
+ const unique=(selector:string)=>selector.length+suffixLength<=1000&&root.querySelectorAll(selector).length===1;
  const stable=(node:Element)=>{
   if(node.id){const selector='#'+CSS.escape(node.id);if(unique(selector))return selector;}
   for(const name of ['data-testid','data-test','data-qa','name','aria-label']){
@@ -42,7 +45,9 @@ export function selectorForPin(target:Element,root:Document=document):string {
   const prefix=stable(node);if(prefix)return [prefix,...parts].join(' > ');
   const parent:Element|null=node.parentElement;if(!parent)break;
   const siblings=Array.from(parent.children).filter(child=>child.tagName===node!.tagName);
-  parts.unshift(node.tagName.toLowerCase()+':nth-of-type('+(siblings.indexOf(node)+1)+')');node=parent;
+  parts.unshift(node.tagName.toLowerCase()+':nth-of-type('+(siblings.indexOf(node)+1)+')');
+  suffixLength+=parts[0].length+3; // Include the ' > ' separator before this part.
+  node=parent;
  }
  return [root.documentElement.tagName.toLowerCase(),...parts].join(' > ');
 }

@@ -11,6 +11,9 @@ async function connectStore() {
   await client.connect();
   const store = new Store(client.db(process.env.MONGODB_DATABASE || 'internal_feedback'));
   await store.init();
+  process.once('sveltekit:shutdown', () => {
+   void client.close().catch(() => console.error('Failed to close MongoDB connection'));
+  });
   return store;
  } catch (error) {
   await client.close();

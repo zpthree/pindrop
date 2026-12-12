@@ -71,6 +71,7 @@
  font-size: 14px;
 }
 .marketing-button:not(.outline, :disabled):hover {
+ color: var(--fn-accent-contrast);
  background: var(--coral);
  border-color: var(--coral);
 }
