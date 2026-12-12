@@ -42,3 +42,9 @@ test('PDF pins validate document identity, page number and normalized position',
  assert.deepEqual(pdfPinInput(pin),pin);
  for(const patch of [{pageNumber:0},{pageNumber:1.5},{pageNumber:Infinity},{documentId:'bad'},{x:2},{y:NaN}])assert.throws(()=>pdfPinInput({...pin,...patch}));
 });
+
+test('title search accepts a complete title and ignores whitespace',()=>{
+ const title='x'.repeat(200);
+ assert.deepEqual(reportFilter(new URLSearchParams({q:title})),{title:{$regex:title,$options:'i'}});
+ assert.deepEqual(reportFilter(new URLSearchParams({q:'   '})),{});
+});

@@ -9,7 +9,7 @@ import {bundledExtensionOrigin} from '#lib/server/bundled-extension.ts';
 import {allowDeviceRoute,deviceIdentity,extensionEnabled,revokeDevice} from '#lib/server/extension-api.ts';
 import {requestGate} from '#lib/server/security.ts';
 import {sendAccessRequest,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
-import {presentUser} from '#lib/server/store.ts';
+import {oid,presentUser} from '#lib/server/store.ts';
 const handler:RequestHandler=async(event)=>{
  const {request,cookies,params,url}=event;
  const headers:Record<string,string>={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
@@ -149,7 +149,11 @@ const handler:RequestHandler=async(event)=>{
   }
   if(path==='branding'&&method==='PATCH'){requireAdmin(user);await store.rate(`branding:${user._id}`,30,60*60e3);return reply(await store.updateBranding(user,body));}
   if(path==='branding'&&method==='DELETE'){requireAdmin(user);await store.rate(`branding:${user._id}`,30,60*60e3);return reply(await store.resetBranding(user));}
-  if(path==='users'&&method==='GET'){return reply(await store.users());}
+  if(path==='users'&&method==='GET'){
+   const ids=url.searchParams.getAll('id');
+   if(ids.length>50)throw new Problem(400,'Request up to 50 users at a time');
+   return reply(await store.users(ids.length?ids.map(oid):undefined));
+  }
   const profile=/^users\/([a-f0-9]{24})$/.exec(path);
   if(profile&&method==='GET'){return reply(await store.userProfile(profile[1],Number(url.searchParams.get('page')||1)));}
   if(path==='projects'){

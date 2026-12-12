@@ -23,6 +23,18 @@ export async function loadApi(fetcher:typeof fetch,path:string,url:URL){
  if(!response.ok)error(response.status,data.error||'Request failed');
  return data;
 }
+// The workspace directory includes only the first 500 visitor contacts.
+export async function withPeople(fetcher:typeof fetch,url:URL,users:Record<string,any>[],ids:(string|undefined)[]){
+ const known=new Set(users.map(user=>user._id));
+ const missing=[...new Set(ids)].filter((id):id is string=>!!id && /^[a-f0-9]{24}$/.test(id) && !known.has(id));
+ if(!missing.length)return users;
+ const batches=[];
+ for(let i=0;i<missing.length;i+=50){
+  const params=new URLSearchParams(missing.slice(i,i+50).map(id=>['id',id]));
+  batches.push(loadApi(fetcher,'users?'+params,url));
+ }
+ return [...users,...(await Promise.all(batches)).flat()];
+}
 export async function api(path:string,method='GET',body?:unknown){
  const response=await fetch('/api/'+path,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});
  const data=await responseData(response);if(!response.ok)throw new Error(data.error||'Request failed');

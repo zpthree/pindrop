@@ -47,7 +47,8 @@ test('profiles include reported, assigned, commented and tagged feedback plus pr
   await store.db.collection('reports').insertMany(Array.from({length:51},(_,i)=>({...store.scope,projectId:String(p._id),reporterId:id,title:'Extra '+i,status:'open',updatedAt:new Date()})));
   const first=await store.userProfile(id),second=await store.userProfile(id,2);assert.equal(first.total,55);assert.equal(first.feedback.length,50);assert.equal(second.feedback.length,5);assert.equal(new Set([...first.feedback,...second.feedback].map((r:any)=>String(r._id))).size,55);
   await assert.rejects(()=>store.userProfile('0'.repeat(24)),/User not found/);await assert.rejects(()=>store.userProfile(id,0),/Invalid profile page/);
- }finally{if(previous===undefined)delete process.env.ALLOWED_EMAIL_DOMAINS;else process.env.ALLOWED_EMAIL_DOMAINS=previous;await client.close();await mongo.stop();}
+  await assert.rejects(()=>store.userProfile(id,200_000_000_000_000),{status:400});
+ }finally{if(previous===undefined)delete process.env.ALLOWED_EMAIL_DOMAINS;else if(previous===undefined)delete process.env.ALLOWED_EMAIL_DOMAINS;else process.env.ALLOWED_EMAIL_DOMAINS=previous;await client.close();await mongo.stop();}
 });
 
 
@@ -80,5 +81,5 @@ test('usernames are unique, normalized, editable and keep stored mention identit
   assert.equal((await store.userProfile(String(member._id))).person.username,'sam_new');
   await store.db.collection('users').updateOne({_id:member._id},{$unset:{username:'',firstName:'',lastName:''}});
   await store.init();const migrated=await store.db.collection('users').findOne({_id:member._id});assert.equal(migrated?.username,'user_'+member._id);
- }finally{process.env.ALLOWED_EMAIL_DOMAINS=previous;await client.close();await mongo.stop();}
+ }finally{if(previous===undefined)delete process.env.ALLOWED_EMAIL_DOMAINS;else process.env.ALLOWED_EMAIL_DOMAINS=previous;await client.close();await mongo.stop();}
 });

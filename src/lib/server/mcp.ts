@@ -54,7 +54,7 @@ export function createMcpServer({ apiKey, store, user }: Access, portal: string)
    description: 'List pindrop issues newest first. Search by title or filter by project, status or affected page. Use get_issue to read the discussion.',
    annotations: read,
    inputSchema: z.strictObject({
-    query: z.string().trim().min(1).max(100).optional().describe('Case-insensitive title substring.'),
+    query: z.string().trim().max(200).optional().describe('Case-insensitive title substring.'),
     projectId, status: z.enum(['open', 'in_progress', 'resolved', 'unresolved']).optional().describe('Filter by issue status. Unresolved includes open and in-progress issues.'),
     page: z.string().trim().min(1).max(2048).optional().describe('Exact URL of the affected page.'),
     limit: z.number().int().min(1).max(25).default(10).describe('Maximum issues to return.'), offset
