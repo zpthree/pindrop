@@ -1,7 +1,9 @@
 <script lang="ts">
+ import { createFormAction } from '$lib/app/action';
+ import FormMessages from '$lib/app/FormMessages.svelte';
  import { DEFAULT_BRANDING } from '$lib/branding';
  import { invalidateAll } from '$app/navigation';
- import { api } from '$lib/app/api';
+ import { api, updateImage } from '$lib/app/api';
  import UserAvatar from '$lib/UserAvatar.svelte';
 
  export let data;
@@ -9,61 +11,39 @@
  $: branding = data.branding ?? DEFAULT_BRANDING;
  $: displayName = user.name || user.username || user.email;
 
- let busy = false, error = '', saved = '';
- let avatarBusy = false, avatarError = '', avatarSaved = '';
+ const profile = createFormAction();
+ const avatar = createFormAction();
  let avatarInput: HTMLInputElement | undefined;
  let firstName = data.user.firstName || '', lastName = data.user.lastName || '', username = data.user.username || '';
 
- async function act(fn: () => Promise<void>) {
-  error = '';
-  busy = true;
-  try { await fn(); } catch (e) { error = (e as Error).message; } finally { busy = false; }
- }
-
  async function saveProfile() {
-  saved = '';
-  await act(async () => {
+  await profile.run(async () => {
    await api('me', 'PATCH', { firstName, lastName, username });
    await invalidateAll();
-   saved = 'Profile saved.';
+   return 'Profile saved.';
   });
- }
-
- async function avatarAct(fn: () => Promise<void>) {
-  avatarError = '';
-  avatarSaved = '';
-  avatarBusy = true;
-  try { await fn(); } catch (e) { avatarError = (e as Error).message; } finally { avatarBusy = false; }
  }
 
  async function uploadAvatar(event: Event) {
   const input = event.currentTarget as HTMLInputElement;
   const file = input.files?.[0];
   if (!file) return;
-  await avatarAct(async () => {
+  await avatar.run(async () => {
    if (file.size > 2 * 1024 * 1024) {
     throw new Error('Profile picture must be 2 MB or smaller.');
    }
-   const response = await fetch('/api/me/avatar', {
-    method: 'POST',
-    headers: { 'Content-Type': file.type || 'application/octet-stream' },
-    body: file
-   });
-   const result = await response.json();
-   if (!response.ok) throw new Error(result.error || 'Could not upload profile picture.');
+   await updateImage('me/avatar', 'profile picture', file);
    await invalidateAll();
-   avatarSaved = 'Profile picture updated.';
+   return 'Profile picture updated.';
   });
   input.value = '';
  }
 
  async function removeAvatar() {
-  await avatarAct(async () => {
-   const response = await fetch('/api/me/avatar', { method: 'DELETE' });
-   const result = await response.json();
-   if (!response.ok) throw new Error(result.error || 'Could not remove profile picture.');
+  await avatar.run(async () => {
+   await updateImage('me/avatar', 'profile picture', null);
    await invalidateAll();
-   avatarSaved = 'Profile picture removed.';
+   return 'Profile picture removed.';
   });
  }
 </script>
@@ -75,7 +55,7 @@
    <p class="section-lead">Update your profile info · Signed in to {branding.appName} as {user.role === 'admin' ? 'Administrator' : 'Member'}</p>
   </div>
   {#if user._id}
-   <a class="profile-view-link" href={'/users/' + user._id}>View public profile</a>
+   <a class="profile-view-link" href={'/users/' + user._id}>View team profile</a>
   {/if}
  </div>
 
@@ -90,24 +70,24 @@
      bind:this={avatarInput}
      type="file"
      accept="image/png,image/jpeg,image/webp,image/gif"
-     class="visually-hidden"
-     disabled={avatarBusy}
+     class="sr-only"
+     disabled={$avatar.busy}
      aria-label="Upload profile picture"
      onchange={uploadAvatar}
     />
     <button
      type="button"
      class="secondary"
-     disabled={avatarBusy}
+     disabled={$avatar.busy}
      onclick={() => avatarInput?.click()}
     >
-     {avatarBusy ? 'Updating…' : user.avatarUrl ? 'Change picture' : 'Upload picture'}
+     {$avatar.busy ? 'Updating…' : user.avatarUrl ? 'Change picture' : 'Upload picture'}
     </button>
     {#if user.avatarUrl}
      <button
       type="button"
       class="secondary remove-avatar-btn"
-      disabled={avatarBusy}
+      disabled={$avatar.busy}
       onclick={removeAvatar}
      >
       Remove
@@ -115,12 +95,12 @@
     {/if}
    </div>
    <small class="avatar-hint">PNG, JPEG, WebP, or GIF up to 2 MB.</small>
-   {#if avatarError}<p class="error avatar-feedback" role="alert">{avatarError}</p>{/if}
-   {#if avatarSaved}<span class="inline-status" role="status">{avatarSaved}</span>{/if}
+   {#if $avatar.error}<p class="error avatar-feedback" role="alert">{$avatar.error}</p>{/if}
+   {#if $avatar.notice}<span class="inline-status" role="status">{$avatar.notice}</span>{/if}
   </div>
  </div>
 
- {#if error}<p class="error" role="alert">{error}</p>{/if}
+ <FormMessages error={$profile.error} />
 
  <form class="settings-form profile-form" onsubmit={(event) => { event.preventDefault(); saveProfile(); }}>
   <label>
@@ -146,8 +126,8 @@
   <small class="field-hint">Use 3–32 letters, numbers, or underscores, starting with a letter. Comments tag you as @{username}.</small>
 
   <div class="form-actions">
-   <button disabled={busy}>{busy ? 'Saving…' : 'Update profile'}</button>
-   {#if saved}<span class="inline-status" role="status">{saved}</span>{/if}
+   <button disabled={$profile.busy}>{$profile.busy ? 'Saving…' : 'Update profile'}</button>
+   {#if $profile.notice}<span class="inline-status" role="status">{$profile.notice}</span>{/if}
   </div>
  </form>
 </section>
@@ -217,18 +197,6 @@
   margin: 2px 0 0;
   padding: 8px 10px;
   font-size: 12px;
- }
-
- .visually-hidden {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border: 0;
  }
 
  .profile-form {

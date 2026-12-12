@@ -1,3 +1,3 @@
 <script lang="ts">
- // Redirected to /settings/white-labeling by +page.ts.
+ // Redirected to /settings/api-access by +page.ts.
 </script>
