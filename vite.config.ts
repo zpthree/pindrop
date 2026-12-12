@@ -12,6 +12,8 @@ export default defineConfig(({ mode }) => {
  const allowedHosts = (process.env.VITE_ALLOWED_HOSTS || local.VITE_ALLOWED_HOSTS || '').split(',').map((host) => host.trim()).filter(Boolean);
 
  return {
+  // Keep light-dark() native. The compiled fallback cannot resolve color-scheme: var(--fn-scheme).
+  build: { cssTarget: ['chrome123', 'firefox120', 'safari17.5'] },
   // hooks.server.ts checks form origins, allowing native OAuth token exchanges without an Origin.
   plugins: [sveltekit({ adapter: adapter(), csrf: { trustedOrigins: ['*'] } })],
   ...(allowedHosts.length ? { server: { allowedHosts } } : {})
