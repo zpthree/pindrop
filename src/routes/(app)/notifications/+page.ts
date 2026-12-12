@@ -1,4 +1,4 @@
-import { loadApi } from '$lib/app/api';
+import { loadApi } from '#lib/app/api.ts';
 import type { PageLoad } from './$types';
 
 const VALID_FILTERS = new Set(['all', 'unread', 'mention', 'assignment']);

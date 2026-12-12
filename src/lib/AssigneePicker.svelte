@@ -1,6 +1,6 @@
 <script lang="ts">
  import { tick } from 'svelte';
- import UserAvatar from '$lib/UserAvatar.svelte';
+ import UserAvatar from '#lib/UserAvatar.svelte';
 
  type Person = Record<string, any>;
 

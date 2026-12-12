@@ -1,8 +1,8 @@
 <script lang="ts">
- import SiteFooter from '$lib/SiteFooter.svelte';
+ import SiteFooter from '#lib/SiteFooter.svelte';
  import '@fontsource-variable/rubik';
- import '$lib/app/dashboard.css';
- import BrandMark from '$lib/BrandMark.svelte';
+ import '#lib/app/dashboard.css';
+ import BrandMark from '#lib/BrandMark.svelte';
  import type { PageData } from './$types';
 
  export let data: PageData;
@@ -12,7 +12,7 @@
 
 <svelte:head>
  <title>Connect a chat app · pindrop</title>
- <meta name="referrer" content="no-referrer" />
+ <meta name="referrer" content="strict-origin" />
 </svelte:head>
 
 <div class="dashboard standalone">

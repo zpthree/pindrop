@@ -1,6 +1,6 @@
 <script lang="ts">
- import BrandMark from '$lib/BrandMark.svelte';
- import { DEFAULT_BRANDING } from '$lib/branding';
+ import BrandMark from '#lib/BrandMark.svelte';
+ import { DEFAULT_BRANDING } from '#lib/branding.ts';
 
  export let branding = DEFAULT_BRANDING;
  export let onboarding = false;

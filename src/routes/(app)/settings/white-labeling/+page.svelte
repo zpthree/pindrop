@@ -1,17 +1,17 @@
 <script lang="ts">
- import { createFormAction } from '$lib/app/action';
- import FormMessages from '$lib/app/FormMessages.svelte';
+ import { createFormAction } from '#lib/app/action.ts';
+ import FormMessages from '#lib/app/FormMessages.svelte';
  import { invalidate } from '$app/navigation';
- import BrandGlyph from '$lib/BrandGlyph.svelte';
- import defaultIcon from '$lib/pindrop.svg';
- import BrandMark from '$lib/BrandMark.svelte';
+ import BrandGlyph from '#lib/BrandGlyph.svelte';
+ import defaultIcon from '#lib/pindrop.svg';
+ import BrandMark from '#lib/BrandMark.svelte';
  import {
   BRAND_COLOR_PRESETS,
   DEFAULT_BRANDING,
   deriveBrandPalette,
   normalizeHexColor
- } from '$lib/branding';
- import { api, updateImage } from '$lib/app/api';
+ } from '#lib/branding.ts';
+ import { api, updateImage } from '#lib/app/api.ts';
 
  export let data;
  $: user = data.user;

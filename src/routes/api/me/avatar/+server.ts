@@ -1,9 +1,9 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
-import { workspaceUser } from '$lib/server/uploads';
-import { requestGate } from '$lib/server/security';
-import { Problem } from '$lib/server/policy';
-import { MAX_AVATAR_BYTES } from '$lib/server/avatar-assets';
+import { workspaceUser } from '#lib/server/uploads.ts';
+import { requestGate } from '#lib/server/security.ts';
+import { Problem } from '#lib/server/policy.ts';
+import { MAX_AVATAR_BYTES } from '#lib/server/avatar-assets.ts';
 
 const BASE_HEADERS: Record<string, string> = {
  'Cache-Control': 'no-store',

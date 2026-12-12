@@ -17,7 +17,7 @@
  onMount(()=>{void (async()=>{
   try{
    const pdf=await import('pdfjs-dist/legacy/build/pdf.mjs');if(destroyed)return;pdf.GlobalWorkerOptions.workerSrc=workerUrl;
-   loadingTask=pdf.getDocument({url:source,isEvalSupported:false});doc=await loadingTask.promise;if(destroyed)return;
+   loadingTask=pdf.getDocument({url:source});doc=await loadingTask.promise;if(destroyed)return;
    total=doc.numPages;await render(1);
   }catch(cause){if(!destroyed){error=(cause as Error).message;busy=false;}}
  })();});

@@ -1,7 +1,7 @@
 import {json} from '@sveltejs/kit';
-import {saveUpload} from '$lib/server/uploads';
-import {requestGate} from '$lib/server/security';
-import {Problem} from '$lib/server/policy';
+import {saveUpload} from '#lib/server/uploads.ts';
+import {requestGate} from '#lib/server/security.ts';
+import {Problem} from '#lib/server/policy.ts';
 export async function POST(event){
  try{
   requestGate(event.request,new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin,[]);

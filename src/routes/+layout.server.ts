@@ -1,6 +1,6 @@
 import type { LayoutServerLoad } from './$types';
-import { getStore } from '$lib/server/db';
-import { DEFAULT_BRANDING } from '$lib/branding';
+import { getStore } from '#lib/server/db.ts';
+import { DEFAULT_BRANDING } from '#lib/branding.ts';
 
 export const load: LayoutServerLoad = async ({ depends, route, cookies }) => {
  depends('app:branding');

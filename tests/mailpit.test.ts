@@ -4,7 +4,7 @@ import nodemailer from 'nodemailer';
 import {sendAccessRequest,sendLogin,sendOrganizationInvite,sendReviewRequest} from '../src/lib/server/mail.js';
 
 async function isolated(env:Record<string,string>,run:()=>Promise<void>){
- const keys=['APP_ENV','NODE_ENV','MAILPIT_API_URL','DEV_FILE_MAIL','PRIVATE_DEV_SETUP','MAIL_FROM','SMTP_HOST','SMTP_PORT','SMTP_SECURE','SMTP_USER','SMTP_PASSWORD'];
+ const keys=['ACCESS_REQUEST_EMAIL','BOOTSTRAP_ADMIN_EMAIL','APP_ENV','NODE_ENV','MAILPIT_API_URL','DEV_FILE_MAIL','PRIVATE_DEV_SETUP','MAIL_FROM','SMTP_HOST','SMTP_PORT','SMTP_SECURE','SMTP_USER','SMTP_PASSWORD'];
  const before=Object.fromEntries(keys.map(k=>[k,process.env[k]]));const request=globalThis.fetch;const transport=nodemailer.createTransport;
  for(const key of keys)delete process.env[key];Object.assign(process.env,env);
  (nodemailer as any).createTransport=()=>{throw new Error('Real SMTP must not be attempted');};
@@ -30,16 +30,38 @@ test('staging always captures sign-in mail in Mailpit, even in a production Node
 });
 test('homepage access requests go only to the site administrator and contain no credentials',async()=>{
  await isolated({APP_ENV:'staging',MAILPIT_API_URL:'http://mailpit:8025'},async()=>{
+  process.env.BOOTSTRAP_ADMIN_EMAIL='admin@example.test';
+  process.env.ACCESS_REQUEST_EMAIL=' requests@example.test ';
   let payload:any;
   globalThis.fetch=async(_,init)=>{
    payload=JSON.parse(String(init?.body));
    return Response.json({ID:'access-request'});
   };
   await sendAccessRequest('sam&lee@example.test');
-  assert.deepEqual(payload.To,[{Email:'zach@zachpatrick.com'}]);
+  assert.deepEqual(payload.To,[{Email:'requests@example.test'}]);
   assert.match(payload.Text,/sam&lee@example\.test/);
   assert.match(payload.HTML,/sam&amp;lee@example\.test/);
   assert.doesNotMatch(payload.HTML,/href=|one-time code/i);
+ });
+});
+test('access requests default to the configured bootstrap admin when the inbox is blank',async()=>{
+ await isolated({APP_ENV:'staging',MAILPIT_API_URL:'http://mailpit:8025',BOOTSTRAP_ADMIN_EMAIL:'admin@example.test',ACCESS_REQUEST_EMAIL:' '},async()=>{
+  const recipients:unknown[]=[];
+  globalThis.fetch=async(_,init)=>{
+   recipients.push(JSON.parse(String(init?.body)).To);
+   return Response.json({ID:'access-request'});
+  };
+  await sendAccessRequest('visitor@example.test');
+  assert.deepEqual(recipients,[[{Email:'admin@example.test'}]]);
+ });
+});
+test('access requests fail before delivery with a missing or invalid destination',async()=>{
+ await isolated({APP_ENV:'staging',MAILPIT_API_URL:'http://mailpit:8025'},async()=>{
+  globalThis.fetch=async()=>assert.fail('No message should be sent');
+  await assert.rejects(sendAccessRequest('visitor@example.test'),/Invalid email/);
+  process.env.BOOTSTRAP_ADMIN_EMAIL='admin@example.test';
+  process.env.ACCESS_REQUEST_EMAIL='one@example.test,two@example.test';
+  await assert.rejects(sendAccessRequest('visitor@example.test'),/Invalid email/);
  });
 });
 test('staging missing Mailpit configuration fails closed without SMTP',async()=>{

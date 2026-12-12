@@ -1,10 +1,13 @@
 <script lang="ts">
- import { settingsGroups } from '$lib/app/navigation';
+ import { settingsGroups } from '#lib/app/navigation.ts';
  import { onMount } from 'svelte';
- import { page } from '$app/stores';
+ import { page } from '$app/state';
+ import { toStore } from 'svelte/store';
  import { afterNavigate, goto } from '$app/navigation';
- import { api } from '$lib/app/api';
- import UserAvatar from '$lib/UserAvatar.svelte';
+ import { api } from '#lib/app/api.ts';
+ import UserAvatar from '#lib/UserAvatar.svelte';
+
+ const pageUrl = toStore(() => page.url);
 
  export let user: {
   _id?: string;
@@ -24,7 +27,7 @@
  let error = '';
 
  $: displayName = user.name || user.email;
- $: pathname = $page.url.pathname;
+ $: pathname = $pageUrl.pathname;
 
  function position() {
   if (!panel?.matches(':popover-open') || !trigger) return;
@@ -80,7 +83,7 @@
   try {
    await api('auth/logout', 'POST', {});
    closeMenu();
-   await goto('/login', { invalidateAll: true });
+   await goto('/login', { refreshAll: true });
   } catch (e) {
    error = (e as Error).message || 'Could not log out.';
   } finally {

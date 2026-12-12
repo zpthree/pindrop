@@ -1,5 +1,5 @@
-import { portalOrigin } from '$lib/server/mcp-oauth';
-import { apiKeyScopes } from '$lib/server/policy';
+import { portalOrigin } from '#lib/server/mcp-oauth.ts';
+import { apiKeyScopes } from '#lib/server/policy.ts';
 
 export function GET() {
  const issuer = portalOrigin();

@@ -1,18 +1,18 @@
 <script lang="ts">
- import TableRegion from '$lib/app/TableRegion.svelte';
- import StatusBadge from '$lib/app/StatusBadge.svelte';
- import { statusLabels } from '$lib/app/feedback';
+ import TableRegion from '#lib/app/TableRegion.svelte';
+ import StatusBadge from '#lib/app/StatusBadge.svelte';
+ import { statusLabels } from '#lib/app/feedback.ts';
  import { onMount } from 'svelte';
  import '@fontsource-variable/rubik';
- import '$lib/marketing.css';
- import '$lib/app/dashboard.css';
- import MarketingFooter from '$lib/MarketingFooter.svelte';
- import MarketingHeader from '$lib/MarketingHeader.svelte';
- import MarketingSignInLink from '$lib/MarketingSignInLink.svelte';
- import BrandMark from '$lib/BrandMark.svelte';
- import BrandGlyph from '$lib/BrandGlyph.svelte';
- import ThemeSwitcher from '$lib/ThemeSwitcher.svelte';
- import symbol from '$lib/pindrop.svg?url';
+ import '#lib/marketing.css';
+ import '#lib/app/dashboard.css';
+ import MarketingFooter from '#lib/MarketingFooter.svelte';
+ import MarketingHeader from '#lib/MarketingHeader.svelte';
+ import MarketingSignInLink from '#lib/MarketingSignInLink.svelte';
+ import BrandMark from '#lib/BrandMark.svelte';
+ import BrandGlyph from '#lib/BrandGlyph.svelte';
+ import ThemeSwitcher from '#lib/ThemeSwitcher.svelte';
+ import symbol from '#lib/pindrop.svg?url';
  import logo from '../../../docs/brand/pindrop-horizontal.svg?url';
 
  const sections = [

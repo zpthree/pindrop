@@ -1,10 +1,10 @@
 <script lang="ts">
- import FeedbackDialog from '$lib/app/FeedbackDialog.svelte';
- import ProjectSelect from '$lib/app/ProjectSelect.svelte';
- import AccessDuration from '$lib/app/AccessDuration.svelte';
- import { type Project } from '$lib/app/feedback';
- import { api } from '$lib/app/api';
- import { page } from '$app/stores';
+ import FeedbackDialog from '#lib/app/FeedbackDialog.svelte';
+ import ProjectSelect from '#lib/app/ProjectSelect.svelte';
+ import AccessDuration from '#lib/app/AccessDuration.svelte';
+ import { type Project } from '#lib/app/feedback.ts';
+ import { api } from '#lib/app/api.ts';
+ import { page } from '$app/state';
  import { reviewEmailHtml } from './email-html';
  import { defaultReviewHours } from './review-duration';
  export let projects: (Project & { visitorFeedback?: boolean })[];
@@ -25,7 +25,7 @@
   ...projectUploads.map(file => file.page)
  ];
  $: preview = showPreview ? reviewEmailHtml({
-  appName: $page.data.branding?.appName,
+  appName: page.data.branding?.appName,
   projectName: project?.name || 'your project',
   pages: pageList.length ? pageList : [project?.visitorFeedback ? '[Page URL]' : '[Uploaded file]'],
   pageLabels: pageList.length ? [...reviewUrls,...projectUploads.map(file=>file.label.trim()||file.name)] : undefined,

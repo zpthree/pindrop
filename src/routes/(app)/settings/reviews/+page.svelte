@@ -1,9 +1,9 @@
 <script lang="ts">
- import { formatDate, projectName } from '$lib/app/feedback';
- import { createFormAction } from '$lib/app/action';
- import FormMessages from '$lib/app/FormMessages.svelte';
+ import { formatDate, projectName } from '#lib/app/feedback.ts';
+ import { createFormAction } from '#lib/app/action.ts';
+ import FormMessages from '#lib/app/FormMessages.svelte';
  import { invalidate } from '$app/navigation';
- import { api } from '$lib/app/api';
+ import { api } from '#lib/app/api.ts';
 
  export let data;
  $: ({ projects, invitations } = data);

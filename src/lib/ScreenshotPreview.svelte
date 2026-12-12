@@ -1,6 +1,6 @@
 <script lang="ts">
- import {peekPin} from '$lib/peek-pin';
- import {searchSelect} from '$lib/search-select';
+ import {peekPin} from '#lib/peek-pin.ts';
+ import {searchSelect} from '#lib/search-select.ts';
  import {onMount} from 'svelte';
  export let src:string;
  export let number:number|string=1;

@@ -1,15 +1,15 @@
 <script lang="ts">
- import SiteFooter from '$lib/SiteFooter.svelte';
+ import SiteFooter from '#lib/SiteFooter.svelte';
  import {enhance} from '$app/forms';
- import UploadedPdf from '$lib/UploadedPdf.svelte';
- import BrandMark from '$lib/BrandMark.svelte';
- import {DEFAULT_BRANDING} from '$lib/branding';
+ import UploadedPdf from '#lib/UploadedPdf.svelte';
+ import BrandMark from '#lib/BrandMark.svelte';
+ import {DEFAULT_BRANDING} from '#lib/branding.ts';
  export let data;
  export let form;
  $: branding=data.branding??DEFAULT_BRANDING;
  $: source='/files/'+data.file.id+'/content'+(data.review?'?review='+encodeURIComponent(data.review):'');
 </script>
-<svelte:head><title>{data.file.name} · {branding.appName}</title><meta name="referrer" content="no-referrer"/><meta name="robots" content="noindex,nofollow"/></svelte:head>
+<svelte:head><title>{data.file.name} · {branding.appName}</title><meta name="referrer" content="strict-origin"/><meta name="robots" content="noindex,nofollow"/></svelte:head>
 <div class="standalone">
 <main><header><div class="file-brand"><BrandMark {branding} size="sm"/><span>/ FILE REVIEW</span></div><h1>{data.file.name}</h1><a href={source} target="_blank" rel="noreferrer">Open original file</a></header><div class="review">
  <section aria-label="File preview">{#if data.file.type==='application/pdf'}{#key source}<UploadedPdf {source}/>{/key}{:else}<img src={source} alt={data.file.name}/>{/if}</section>

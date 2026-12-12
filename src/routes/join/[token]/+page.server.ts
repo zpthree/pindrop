@@ -1,8 +1,8 @@
-import {DEFAULT_BRANDING} from '$lib/branding';
+import {DEFAULT_BRANDING} from '#lib/branding.ts';
 import {error} from '@sveltejs/kit';
-import {getStore} from '$lib/server/db';
-import {reviewEmailHint} from '$lib/server/policy';
-import {reviewUploadId} from '$lib/server/store';
+import {getStore} from '#lib/server/db.ts';
+import {reviewEmailHint} from '#lib/server/policy.ts';
+import {reviewUploadId} from '#lib/server/store.ts';
 export async function load({params,url,setHeaders}) {
  setHeaders({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'});
  const store=await getStore();
