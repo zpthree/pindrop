@@ -4,11 +4,13 @@ import assert from 'node:assert/strict';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { MongoClient } from 'mongodb';
 import { spawn } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Store } from '../src/lib/server/store.js';
 import {
  DEFAULT_BRANDING,
+ BRAND_COLOR_PRESETS,
  accentContrastColor,
  brandingThemeCss,
  contrastRatio,
@@ -31,7 +33,12 @@ test('branding color helpers normalize hex values, enforce contrast, and produce
  assert.equal(normalizeHexColor('#12345'), null);
  assert.equal(normalizeHexColor('javascript:alert(1)'), null);
 
- assert.equal(accentContrastColor('#fa383f'), '#ffffff');
+ for (const hex of [...BRAND_COLOR_PRESETS.map(preset=>preset.value),'#06b6d4','#22c55e','#777777']) {
+  for (const mode of Object.values(deriveBrandPalette(hex))) {
+   assert.ok(contrastRatio(mode['--fn-accent-ink'],mode['--fn-soft']) >= 4.5, 'soft background contrast for '+hex);
+  }
+  assert.ok(contrastRatio(hex,accentContrastColor(hex)) >= 4.5, 'button contrast for '+hex);
+ }
  assert.equal(accentContrastColor('#2563eb'), '#ffffff');
  assert.equal(accentContrastColor('#facc15'), '#141416');
 
@@ -64,6 +71,10 @@ test('brand asset validator accepts safe images and rejects malicious SVGs or ov
   '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>',
   '<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:alert(1)"></a></svg>',
   '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div>x</div></foreignObject></svg>',
+  '<?xml-stylesheet href="remote"?><svg></svg>',
+  '<svg><style>@import "remote"</style></svg>',
+  '<svg><svg:script/></svg>',
+  '<svg><a href="&#x6a;avascript:noop"/></svg>',
   '<!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg"></svg>',
   '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.test/x.png"/></svg>',
   '<html><body>not an image</body></html>'
@@ -88,8 +99,7 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
  await store.setVisitorFeedback(admin.user, String(project._id), true);
  const invite = await store.createReviewRequest(admin.user, { projectId: String(project._id), pages: ['https://acme.example.test/'], recipients: ['reviewer@example.test'] });
 
- const mailDir = resolve('.private-mail');
- const beforeMail = new Set(existsSync(mailDir) ? readdirSync(mailDir) : []);
+ const mailDir = mkdtempSync(resolve(tmpdir(), 'pindrop-branding-'));
 
  const app = spawn(
   process.execPath,
@@ -100,7 +110,7 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
     APP_ENV: 'development',
     NODE_ENV: 'development',
     MAILPIT_API_URL: '',
-    DEV_FILE_MAIL: 'true',
+    DEV_FILE_MAIL: 'true', DEV_MAIL_DIR: mailDir,
     PRIVATE_DEV_SETUP: 'true',
     AUTH_CODE_SECRET: pepper,
     APP_ORIGIN: origin,
@@ -244,7 +254,7 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
    body: JSON.stringify({ email: 'member@example.test' })
   });
   assert.equal(mailReq.status, 200);
-  const newMailFiles = readdirSync(mailDir).filter(name => !beforeMail.has(name));
+  const newMailFiles = readdirSync(mailDir);
   assert.ok(newMailFiles.length >= 1, 'login email written');
   const mailPayload = JSON.parse(readFileSync(resolve(mailDir, newMailFiles[newMailFiles.length - 1]), 'utf8'));
   assert.equal(mailPayload.subject, 'Sign in to pindrop');
@@ -279,11 +289,7 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
    app.kill('SIGTERM');
    await done;
   }
-  if (existsSync(mailDir)) {
-   for (const name of readdirSync(mailDir)) {
-    if (!beforeMail.has(name)) rmSync(resolve(mailDir, name), { force: true });
-   }
-  }
+  rmSync(mailDir, { recursive: true, force: true });
   await client.close();
   await mongo.stop();
  }
