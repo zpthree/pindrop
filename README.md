@@ -24,7 +24,6 @@ npm ci
   cat > .env <<EOF_LOCAL
 APP_ENV=development
 APP_ORIGIN=http://localhost:5173
-ALLOWED_EMAIL_DOMAINS=example.test
 BOOTSTRAP_ADMIN_EMAIL=admin@example.test
 PRIVATE_DEV_SETUP=true
 DEV_FILE_MAIL=true
@@ -51,6 +50,12 @@ The code expires after 15 minutes. If you request another one, use the newest fi
 3. Select **Create feedback**. The report opens in your inbox. Try adding a comment or assigning it to yourself.
 
 Press Ctrl+C to stop. Run `npm run preview:setup` again to pick up where you left off. Your local database lives in `.data/mongo/`.
+
+## Control access
+
+New organizations require your approval. Sign in with the bootstrap address, open the profile menu and choose **Site settings → Access requests**. Approve a request to let that person verify their email and start a separate organization. You can also decline a request or revoke an unused approval.
+
+To add someone to your own team, use **Organization settings → Members & invitations**. An invitation only grants access to that organization.
 
 ## Collect feedback
 
