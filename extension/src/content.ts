@@ -3,7 +3,7 @@ import {searchSelect} from '../../src/lib/search-select';
 import themeCSS from '../../src/lib/theme.css?raw';
 import neutralSidebarCSS from '../../src/lib/neutral-sidebar.css?raw';
 import {icons} from './icons';
-import {findPinAnchor,pinForPoint,selectorForPin} from './pin-anchor';
+import {findPinAnchor,pinForPoint,selectorForPin} from '../../src/lib/pin-anchor';
 import {mountModalAwareHost} from './modal-host';
 import {pinPopoverPosition} from './pin-popover';
 (()=>{
