@@ -14,10 +14,10 @@
  --fn-body: light-dark(#5e5556, #d6c9ca);
  --fn-muted: light-dark(#736a6b, #b8a9ab);
  --fn-scroll: light-dark(#cdbebe, #6c5759);
- --fn-accent: #fa383f;
+ --fn-accent: #ed020a;
  --fn-accent-ink: light-dark(#c82329, #ff8589);
- --fn-accent-contrast: #141416;
- --fn-focus: light-dark(#fa383f, #ff7075);
+ --fn-accent-contrast: #ffffff;
+ --fn-focus: light-dark(var(--fn-accent), #ff7075);
  --fn-warning-bg: light-dark(#f3eee3, #3c3220);
  --fn-warning-ink: light-dark(#967227, #eac679);
  --fn-info-bg: light-dark(#e9effd, #25354e);

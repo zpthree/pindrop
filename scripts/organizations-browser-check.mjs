@@ -62,10 +62,10 @@ try {
    await Promise.all(element.getAnimations().map(animation => animation.finished));
    return [style.backgroundColor, style.color, style.textDecorationLine, style.gap];
   });
-  const ink = 'rgb(42, 35, 36)', paper = 'rgb(255, 255, 255)', coral = 'rgb(250, 56, 63)';
+  const ink = 'rgb(42, 35, 36)', paper = 'rgb(255, 255, 255)', accent = 'rgb(237, 2, 10)';
   assert.deepEqual(await styles(), [outline ? 'rgba(0, 0, 0, 0)' : ink, outline ? ink : paper, 'none', '6px']);
   await button.hover();
-  assert.deepEqual(await styles(), [outline ? ink : coral, paper, 'none', '6px']);
+  assert.deepEqual(await styles(), [outline ? ink : accent, paper, 'none', '6px']);
  };
  const checkFooter = async () => {
   await checkDivider('footer.marketing-bar');

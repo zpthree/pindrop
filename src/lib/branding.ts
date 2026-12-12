@@ -15,7 +15,7 @@ export const DEFAULT_BRANDING: PublicBranding = {
  workspaceLabel: 'Internal workspace',
  loginHeadline: 'Small observations.\nBetter experiences.',
  loginSubtitle: 'Capture what needs attention. Keep the page, the people, and the conversation together.',
- accentColor: '#fa383f',
+ accentColor: '#ed020a',
  logoIncludesName: false,
  logoUrl: null,
  faviconUrl: null,
@@ -23,7 +23,7 @@ export const DEFAULT_BRANDING: PublicBranding = {
 };
 
 export const BRAND_COLOR_PRESETS = [
- { name: 'Coral (Default)', value: '#fa383f' },
+ { name: 'Red (Default)', value: DEFAULT_BRANDING.accentColor },
  { name: 'Blue', value: '#2563eb' },
  { name: 'Indigo', value: '#4f46e5' },
  { name: 'Violet', value: '#7c3aed' },
