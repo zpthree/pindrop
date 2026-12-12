@@ -21,7 +21,6 @@
   reportId = '';
 
  const action = createFormAction();
- const chatCopy = createFormAction();
 
  function threadSearch(search:string,offset=0) {
   const params=new URLSearchParams(search);
@@ -29,7 +28,6 @@
   return params.toString();
  }
  $: selected = data.detail.report;
- $: chatPrompt = `Use the pindrop MCP tools to review ${$page.url.origin}${inboxUrl(selected._id)} and the team's comments. Check the screenshot if available. What is the likely cause, and how would you fix and test it? Keep your answer in this chat.`;
  $: offset = data.detail.commentOffset;
  $: limit = data.detail.commentLimit;
  $: comments = data.detail.comments;
@@ -38,7 +36,6 @@
   reportId = selected._id;
   comment = '';
   action.clear();
-  chatCopy.clear();
  }
  $: users = data.users;
  $: projects = data.projects;
@@ -230,12 +227,6 @@
       disabled={$action.busy}
       onChange={(assigneeIds) => action.run(() => update({ assigneeIds }))}
      />
-    </div>
-
-    <div class="sidebar-extra">
-     <button type="button" class="secondary" onclick={() => chatCopy.copy(chatPrompt, 'Prompt copied. Paste it into your connected chat.')}>Copy AI review prompt</button>
-     <p class="muted">Copies a question and the issue link for a chat <a href="/settings/mcp-access">connected via MCP</a>.</p>
-     <FormMessages error={$chatCopy.error} notice={$chatCopy.notice} />
     </div>
 
     {#if selected.externalUrl || selected.pdfPin || selected.pin || (selected.metadata && Object.keys(selected.metadata).length)}

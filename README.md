@@ -231,7 +231,7 @@ Each member can have up to 20 active personal keys per organization. They stay a
 ### Use the connection
 
 - “Summarize this chat as a pindrop issue. Include the reproduction steps, what we tried and the question we need the team to answer. Give me the link.”
-- “Find the open checkout issue in pindrop. Read the discussion and screenshot, then suggest a fix and tests. Keep your answer here.” You can also use **Copy AI review prompt** on an issue. It copies a question and the inbox link without sending anything to a chat.
+- “Find the open checkout issue in pindrop. Read the discussion and screenshot, then suggest a fix and tests. Keep your answer here.”
 - “Post a short summary of the fix and test results as a comment on that issue.”
 
 The assistant supplies the summary. pindrop has no background access to the chat. Review the summary before sharing it. Posts appear under the name of the person who connected the app. Anyone with access to that project can read the discussion.
