@@ -1,3 +1,4 @@
+import { approveCreator } from './team-fixture.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawn } from 'node:child_process';
@@ -41,8 +42,9 @@ test('upgrade retains original workspace and sessions once, excluding visitors a
   assert.equal((await store.authenticateApiKey(token))?.store.organizationId, store.organizationId);
   assert.equal((await store.detail(reportId)).comments[0].body, 'Keep this');
   assert.equal((await store.getBranding()).appName, 'Old identity');
-  await assert.rejects(store.organizations.create(member, 'Separate team'), {status:409});
+  await assert.rejects(store.organizations.create(member, 'Separate team'), {status:403});
   await store.organizations.change(store.organizationId, admin, member, null);
+  await approveCreator(store, member);
   const id = await store.organizations.create(member, 'Separate team');
   // An interrupted or malformed later write must never fall back to the original roster.
   await db.collection('projects').insertOne({ name: 'No tenant' });
@@ -106,15 +108,20 @@ test('concurrent creates and invitation acceptance only grant one membership', a
   await store.init();
   const teams = store.organizations;
   const email = 'person@shared.test';
+  await approveCreator(store, admin);
   const id = await teams.create(admin, 'Team');
   await teams.invite(id, admin, email, 'member');
+  await approveCreator(store, email);
+  await assert.rejects(teams.create(email, ''), {status:400});
+  assert.equal(await teams.canCreate(email), true);
   const attempts = await Promise.allSettled([
    teams.accept(id, email), teams.create(email, 'Second'), teams.create(email.toUpperCase(), 'Third')
   ]);
   assert.equal(attempts.filter(result => result.status === 'fulfilled').length, 1);
-  for (const result of attempts) if (result.status === 'rejected') assert.equal(result.reason.status, 409);
+  for (const result of attempts) if (result.status === 'rejected') assert.ok([403,409].includes(result.reason.status));
   const joined = (await teams.list(email)).filter(team => !team.pending);
   assert.equal(joined.length, 1);
+  assert.equal(await teams.canCreate(email), false);
   const auth = await store.consumeLogin(await store.issueLogin(email), admin);
   assert.equal(auth?.needsOrganization, false);
   assert.equal((await store.identity(auth!.token))?.active?.id, joined[0].id);
@@ -128,6 +135,7 @@ test('invites expire, can be revoked, and racing admin removals retain one admin
   const store = new Store(client.db('memberships'));
   await store.init();
   const teams = store.organizations, second = 'second@external.test';
+  await approveCreator(store, admin);
   const id = await teams.create(admin, 'New team');
   await teams.invite(id, admin, second, 'admin');
   assert.equal(await teams.canSignIn(second), true);
@@ -221,7 +229,33 @@ test('church team only sees its website, including direct URLs, API keys and fil
    assert.doesNotMatch(html, /Office secrets|Confidential issue|Private Office Brand|owner@shared.test|Original workspace/);
   }
 
-  const pastor = await login('pastor@shared.test', true);
+  const createRequest = async (email: string) => {
+   await api({}, 'access-requests', 'POST', {email});
+   const list = await api(owner,'access-requests');
+   return list.requests.find((entry:any)=>entry.email===email)._id;
+  };
+  const decide = (id:string,decision:string)=>api(owner,'access-requests/'+id,'PATCH',{decision});
+  const sameDomain = 'pastor@shared.test';
+  const before = mail.length;
+  await api({},'auth/request','POST',{email:sameDomain});
+  assert.equal(mail.length,before,'the legacy domain cannot grant sign-in');
+  const pastorRequest = await createRequest(sameDomain);
+  assert.equal(mail.at(-1).To[0].Email,admin);
+  assert.ok(mail.at(-1).Text.includes(origin+'/settings/access-requests'));
+  assert.equal(await createRequest(sameDomain),pastorRequest);
+  assert.equal(mail.length,before+1,'duplicate requests do not notify twice');
+  await api({},'auth/request','POST',{email:sameDomain});
+  assert.equal(mail.length,before+1,'pending requests do not grant sign-in');
+  await denied({},'/api/access-requests');
+  await denied({},'/api/access-requests/'+pastorRequest,'PATCH',{decision:'approve'});
+  const ownerPage=await request(owner,'/settings/access-requests');
+  assert.equal(ownerPage.status,200);
+  assert.match(await ownerPage.text(),/pastor@shared.test/);
+  assert.equal((await decide(pastorRequest,'approve')).delivered,true);
+  assert.equal(mail.at(-1).To[0].Email,sameDomain);
+  assert.match(mail.at(-1).Text,/verify your email/);
+  assert.equal((await request(owner,'/api/access-requests/'+pastorRequest,'PATCH',{decision:'approve'})).status,409);
+  const pastor = await login(sameDomain, true);
   assert.deepEqual((await api(pastor, 'organizations')).invitations, []);
   const resume = await request(pastor, '/login?next=/projects');
   assert.equal(resume.status, 303);
@@ -231,15 +265,44 @@ test('church team only sees its website, including direct URLs, API keys and fil
   await denied(pastor, '/api/projects');
   await denied(pastor, '/api/organizations/'+office+'/select','POST',{});
   const { id: church } = await api(pastor, 'organizations', 'POST', { name: 'Grace Church' });
+  assert.equal((await api(owner,'access-requests')).total,0);
+  assert.equal((await api(owner,'access-requests')).organizations,2);
+  assert.equal((await api(owner,'access-requests')).members,2);
+  assert.equal((await api(pastor,'me')).siteOwner,false);
+  await denied(pastor,'/api/access-requests');
+  await denied(pastor,'/settings/access-requests');
+  await denied(pastor,'/api/organizations/'+office+'/members','POST',{email:'outsider@shared.test',role:'admin'});
+  await denied(owner,'/api/organizations/'+church+'/members','POST',{email:'outsider@shared.test',role:'admin'});
   const churchSite = await api(pastor, 'projects', 'POST', { name: 'Church website', organizationId: office });
   const note = await api(pastor, 'reports', 'POST', { projectId: churchSite._id, page: 'https://church.test/', title: 'Sunday service time', environment: 'test', organizationId: office });
   const members = 'organizations/'+church+'/members';
   await api(pastor, members, 'POST', { email: 'invited@shared.test', role: 'member' });
+  assert.equal((await api(owner,'access-requests')).members,2,'invitations do not count as members');
+  const independent = await createRequest('invited@shared.test');
+  await denied(pastor,'/api/access-requests/'+independent,'PATCH',{decision:'approve'});
+  await decide(independent,'approve');
   const invited = await login('invited@shared.test');
   const setup = await (await request(invited, '/organizations')).text();
   assert.match(setup, /Grace Church/);
   assert.match(setup, /Create organization/);
   await api(invited, 'organizations', 'POST', { name: 'Independent team' });
+  const revoked = await createRequest('applicant@different.test');
+  await decide(revoked,'approve');
+  const applicant = await login('applicant@different.test');
+  assert.equal((await api(applicant,'organizations')).canCreate,true);
+  await decide(revoked,'revoke');
+  assert.equal((await api(applicant,'organizations')).canCreate,false);
+  await denied(applicant,'/api/organizations','POST',{name:'Revoked'});
+  const declined = await createRequest('declined@different.test');
+  const coadminEmail = 'coadmin@shared.test';
+  await api(owner,'organizations/'+office+'/members','POST',{email:coadminEmail,role:'admin'});
+  const coadmin = await login(coadminEmail);
+  await api(coadmin,'organizations/'+office+'/accept','POST',{});
+  assert.equal((await api(coadmin,'me')).user.role,'admin');
+  await denied(coadmin,'/api/access-requests');
+  await denied(coadmin,'/api/access-requests/'+declined,'PATCH',{decision:'approve'});
+  await decide(declined,'decline');
+  assert.equal((await api(owner,'access-requests')).total,0);
   const volunteer = 'volunteer@external.test';
   await api(pastor, members, 'POST', { email: volunteer, role: 'member' });
   assert.match(mail.at(-1).Text, /Grace Church/);

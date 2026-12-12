@@ -8,7 +8,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { discoverOAuthServerInfo, registerClient, startAuthorization, exchangeAuthorization, refreshAuthorization } from '@modelcontextprotocol/sdk/client/auth.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { Store, hash, oid } from '../src/lib/server/store.js';
-import { addTeammate } from './team-fixture.js';
+import { addTeammate, approveCreator } from './team-fixture.js';
 import { keyPlaceholder, mcpClients, mcpSnippet } from '../src/lib/app/mcp-setup.js';
 import { loginDestination } from '../src/lib/app/api.js';
 
@@ -353,6 +353,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   assert.ok(!JSON.stringify(saved).includes(token));
   assert.deepEqual(await list(), [key]);
   assert.deepEqual(await list(session), []);
+  await approveCreator(store, 'other@example.test');
   const separate = store.forOrganization(await store.organizations.create('other@example.test', 'Other team'));
   assert.deepEqual(await separate.listMcpKeys(member.user), []);
   await assert.rejects(separate.createApiKey(member.user, { name: 'Outside team' }, 'personal'), /membership required/);

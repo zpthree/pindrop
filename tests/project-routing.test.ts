@@ -1,3 +1,4 @@
+import {approveCreator} from './team-fixture.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {MongoMemoryServer} from 'mongodb-memory-server';
@@ -25,6 +26,7 @@ test('browser devices respect team boundaries and removal, and legacy devices re
   const {issueDevice}=await import('../src/lib/server/extension-api.js');
   const browser=await issueDevice(store,admin,store.organizationId);
   assert.equal((await get(browser.token,'projects')).status,200);
+  await approveCreator(store,'another@example.test');
   const otherTeam=await store.organizations.create('another@example.test','Second team');
   const otherStore=store.forOrganization(otherTeam);
   const outsider=(await store.consumeLogin(await store.issueLogin('another@example.test'),''))!.user;

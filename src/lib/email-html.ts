@@ -88,10 +88,18 @@ export function loginHtml(brand: string, link: string, code?: string) {
   'If you didn’t request this email, you can safely ignore it.');
 }
 
-export function accessRequestHtml(email: string) {
+export function accessRequestHtml(email: string, link: string) {
  return layout(DEFAULT_BRANDING.appName, 'A visitor requested access to pindrop.', 'Access request',
-  `<p style="${paragraph}"><strong>${escape(email)}</strong> requested access from the pindrop homepage.</p>`,
-  'This email address is unverified. No invitation has been sent.');
+  `<p style="${paragraph}"><strong>${escape(email)}</strong> requested access to create an organization on pindrop.</p>
+   ${button('Review requests', link)}`,
+  'This email address is unverified. Only the site owner can approve requests.');
+}
+
+export function accessApprovalHtml(email: string, link: string) {
+ return layout(DEFAULT_BRANDING.appName, 'Your pindrop request was approved.', 'You’re approved',
+  `<p style="${paragraph}">Sign in as <strong>${escape(email)}</strong> to verify your email and create your own organization.</p>
+   ${button('Sign in to pindrop', link)}`,
+  'If you didn’t request access, you can ignore this email.');
 }
 
 export function organizationInviteHtml(name: string, email: string, link: string) {

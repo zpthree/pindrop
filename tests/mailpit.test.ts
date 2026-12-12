@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {sendAccessRequest,sendLogin,sendOrganizationInvite,sendReviewRequest} from '../src/lib/server/mail.js';
+import {sendAccessApproval,sendAccessRequest,sendLogin,sendOrganizationInvite,sendReviewRequest} from '../src/lib/server/mail.js';
 
 const production={
  APP_ENV:'production',NODE_ENV:'production',POSTMARK_SERVER_TOKEN:'synthetic-server-token',
@@ -41,11 +41,12 @@ test('homepage access requests go only to the site administrator and contain no 
    payload=JSON.parse(String(init?.body));
    return Response.json({ID:'access-request'});
   };
-  await sendAccessRequest('sam&lee@example.test');
+  await sendAccessRequest('sam&lee@example.test','https://portal.example.test');
   assert.deepEqual(payload.To,[{Email:'requests@example.test'}]);
   assert.match(payload.Text,/sam&lee@example\.test/);
   assert.match(payload.HTML,/sam&amp;lee@example\.test/);
-  assert.doesNotMatch(payload.HTML,/href=|one-time code/i);
+  assert.ok(payload.HTML.includes('href="https://portal.example.test/settings/access-requests"'));
+  assert.doesNotMatch(payload.HTML,/login=|one-time code/i);
  });
 });
 test('access requests default to the configured bootstrap admin when the inbox is blank',async()=>{
@@ -55,17 +56,17 @@ test('access requests default to the configured bootstrap admin when the inbox i
    recipients.push(JSON.parse(String(init?.body)).To);
    return Response.json({ID:'access-request'});
   };
-  await sendAccessRequest('visitor@example.test');
+  await sendAccessRequest('visitor@example.test','https://portal.example.test');
   assert.deepEqual(recipients,[[{Email:'admin@example.test'}]]);
  });
 });
 test('access requests fail before delivery with a missing or invalid destination',async()=>{
  await isolated({APP_ENV:'staging',MAILPIT_API_URL:'http://mailpit:8025'},async()=>{
   globalThis.fetch=async()=>assert.fail('No message should be sent');
-  await assert.rejects(sendAccessRequest('visitor@example.test'),/Invalid email/);
+  await assert.rejects(sendAccessRequest('visitor@example.test','https://portal.example.test'),/Invalid email/);
   process.env.BOOTSTRAP_ADMIN_EMAIL='admin@example.test';
   process.env.ACCESS_REQUEST_EMAIL='one@example.test,two@example.test';
-  await assert.rejects(sendAccessRequest('visitor@example.test'),/Invalid email/);
+  await assert.rejects(sendAccessRequest('visitor@example.test','https://portal.example.test'),/Invalid email/);
  });
 });
 test('staging missing Mailpit configuration fails closed without sending real mail',async()=>{
@@ -98,12 +99,13 @@ test('Postmark sends each transactional email with a text fallback and inline im
   };
   const email='member@example.test',origin='https://prod.example.test';
   assert.deepEqual(await sendLogin(email,'inert',origin,'012345'),{transport:'postmark',id:'accepted-1'});
-  await sendAccessRequest('visitor@example.test');
+  await sendAccessRequest('visitor@example.test',origin);
+  await sendAccessApproval('visitor@example.test',origin);
   await sendOrganizationInvite(email,'Design',origin);
   await sendReviewRequest(email,{
    projectName:'Design',appName:'Studio',pages:[origin],notes:'',reviewUrl:origin+'/join/demo',expiresAt:null
   });
-  assert.deepEqual(messages.map(m=>m.To),[email,'admin@example.test',email,email]);
+  assert.deepEqual(messages.map(m=>m.To),[email,'admin@example.test','visitor@example.test',email,email]);
   for(const message of messages){
    assert.equal(message.From,production.MAIL_FROM);
    assert.ok(message.Subject && message.TextBody && message.HtmlBody);
@@ -116,13 +118,15 @@ test('Postmark sends each transactional email with a text fallback and inline im
     assert.ok(image.Content.startsWith('iVBOR'));
    }
   }
-  const [login,access,invite,review]=messages;
+  const [login,access,approval,invite,review]=messages;
   assert.equal(login.Attachments.length,2);
   assert.equal(review.Attachments.length,1);
   assert.ok(login.TextBody.includes(origin+'/?login=inert'));
   assert.ok(login.HtmlBody.includes('href="'+origin+'/?login=inert"'));
   assert.match(login.HtmlBody,/>012345</);
   assert.match(access.TextBody,/visitor@example.test/);
+  assert.ok(approval.HtmlBody.includes(origin+'/login?next=/organizations'));
+  assert.doesNotMatch(approval.TextBody+approval.HtmlBody,/login=|one-time code/i);
   assert.ok(invite.HtmlBody.includes(origin+'/login?next=/organizations'));
   assert.ok(review.HtmlBody.includes(origin+'/join/demo'));
  });
