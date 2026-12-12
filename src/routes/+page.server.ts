@@ -1,4 +1,7 @@
-import {redirect} from '@sveltejs/kit';
-export function load({url}){
- redirect(303,(url.searchParams.has('login')?'/login':'/inbox')+url.search);
-}
+import { redirect } from '@sveltejs/kit';
+import type { PageServerLoad } from './$types';
+
+export const load: PageServerLoad = ({ url, setHeaders }) => {
+ setHeaders({ 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' });
+ if (url.searchParams.has('login')) redirect(303, '/login' + url.search);
+};
