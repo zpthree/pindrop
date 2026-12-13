@@ -1,9 +1,29 @@
 import {Problem} from './policy.js';
 import {hash,secret,type Store,type User} from './store.js';
 
-export function extensionEnabled(){
+const extensionIdPattern=/^[a-p]{32}$/;
+
+function privateDevExtension(){
  return process.env.NODE_ENV==='development'&&process.env.PRIVATE_DEV_SETUP==='true'&&
   (process.env.APP_ENV?.trim()||'development')==='development';
+}
+
+export function configuredExtensionIds(raw=process.env.CHROME_EXTENSION_IDS||''){
+ return [...new Set(raw.split(',').map(id=>id.trim().toLowerCase()).filter(id=>extensionIdPattern.test(id)))];
+}
+
+export function extensionEnabled(){
+ return privateDevExtension()||configuredExtensionIds().length>0;
+}
+
+export function allowedExtensionOrigins(bundledOrigin:string){
+ const origins=configuredExtensionIds().map(id=>'chrome-extension://'+id);
+ if(privateDevExtension()&&!origins.includes(bundledOrigin))origins.push(bundledOrigin);
+ return origins;
+}
+
+export function primaryExtensionId(bundledOrigin:string){
+ return configuredExtensionIds()[0]||(privateDevExtension()?new URL(bundledOrigin).hostname:undefined);
 }
 
 // Device credentials must never reach session, organization or key management routes.
