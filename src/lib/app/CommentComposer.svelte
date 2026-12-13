@@ -1,15 +1,18 @@
 <script lang="ts">
+ import {mentionMenu,type MenuChoice} from '../mention-menu';
  import { onMount } from 'svelte';
  import { createFormAction } from './action';
  import FormMessages from './FormMessages.svelte';
  import CommentMarkdown from '../CommentMarkdown.svelte';
- import { insertMention, mentionQuery, type Mention } from '../mentions';
+ import type { Participant } from '../mentions';
+ import {api} from './api';
  import UserAvatar from '../UserAvatar.svelte';
 
- type Participant = Mention & { username: string; firstName?: string; lastName?: string };
+ export let reportId: string;
  export let mentionable: Participant[];
  export let submit: (body: string) => Promise<void>;
  export let replyingTo = '';
+ export let editingId: string | undefined = undefined;
  export let initialBody: string | undefined = undefined;
  export let cancel: (() => void) | undefined = undefined;
 
@@ -23,16 +26,20 @@
   if (replyingTo || initialBody !== undefined) input.focus();
  });
 
- let caret = 0;
- function trackCaret() { caret = input.selectionStart; }
- $: query = mentionQuery(comment,caret);
- $: suggestions = query === undefined ? [] : mentionable.filter(person =>
-  [person.username, person.firstName, person.lastName].some(value => value?.toLowerCase().startsWith(query))
- ).slice(0, 6);
-
- function tag(username: string) {
-  comment = insertMention(input,username);
-  trackCaret();
+ let suggestions: MenuChoice[] = [];
+ let previewMentions: Participant[] = [];
+ const search = (query:string,after:string) => api('reports/'+reportId+'/mentions','POST',{query,after});
+ function render(rows:MenuChoice[]) { suggestions = [...rows]; }
+ async function showPreview() {
+  preview = true;
+  // A reclaimed username may refer to someone else in the saved comment.
+  previewMentions = editingId ? [] : mentionable;
+  if (editingId ? !comment.includes('@') : !/@\S+@/.test(comment)) return;
+  const body = comment, id = reportId, commentId = editingId;
+  try {
+   const people = await api('reports/'+id+'/mentions','POST',{preview:body,commentId});
+   if (preview && comment === body && reportId === id && editingId === commentId) previewMentions = people;
+  } catch { /* Keep the local Markdown preview available offline. */ }
  }
 </script>
 
@@ -47,28 +54,28 @@
 }}>
  <div class="editor-bar">
   <button type="button" aria-pressed={!preview} onclick={() => preview = false}>Write</button>
-  <button type="button" aria-pressed={preview} onclick={() => preview = true}>Preview</button>
+  <button type="button" aria-pressed={preview} onclick={showPreview}>Preview</button>
   <small>Markdown supported</small>
  </div>
  <label hidden={preview}>
   {#if initialBody !== undefined}Edit comment{:else if replyingTo}Replying to {replyingTo}{:else}<span class="sr-only">Add a comment</span>{/if}
-  <textarea bind:this={input} bind:value={comment} oninput={trackCaret} onkeyup={trackCaret} onclick={trackCaret} disabled={$action.busy} required maxlength="5000"
+  <textarea bind:this={input} bind:value={comment} disabled={$action.busy} required maxlength="5000"
    rows={replyingTo ? 2 : 3} placeholder={replyingTo ? 'Write a reply…' : 'Add a comment…'}></textarea>
  </label>
  {#if preview}
   <div class="preview">
    {#if comment.trim()}
-    <CommentMarkdown body={comment} mentions={mentionable} docId={previewId} />
+    <CommentMarkdown body={comment} mentions={previewMentions} docId={previewId} />
    {:else}
     <small>Nothing to preview yet.</small>
    {/if}
   </div>
  {/if}
- {#if !preview && suggestions.length}
-  <div class="suggestions" aria-label="Mention suggestions">
-   {#each suggestions as person}
-    <button type="button" class="secondary" onclick={() => tag(person.username)}>
-     <UserAvatar user={person} size={18} /> @{person.username}
+ {#if !preview && input}
+  <div class="suggestions mention-menu" use:mentionMenu={{input,people:mentionable,search,render}} aria-label="Mention suggestions">
+   {#each suggestions as row}
+    <button type="button" class="secondary" onclick={row.choose}>
+     {#if row.person}<UserAvatar user={row.person} size={18} />{/if} <span>{row.label}</span>
     </button>
    {/each}
   </div>
@@ -130,8 +137,10 @@
   flex-wrap: wrap;
  }
  .actions small { margin-right: auto; }
- .suggestions { margin-bottom: 12px; }
+ .suggestions { flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 4px; }
+ .suggestions span { overflow-wrap: anywhere; text-align: left; }
  .suggestions button {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;

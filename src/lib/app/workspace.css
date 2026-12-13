@@ -49,3 +49,21 @@
 .dashboard .notice{background:var(--fn-success-bg);color:var(--fn-success-ink)}
 
 .dashboard :is(a,button):focus-visible{outline:2px solid var(--fn-focus);outline-offset:2px}
+
+.dashboard .mention-menu {
+ position:fixed;
+ inset:auto;
+ margin:0;
+ width:max-content;
+ max-width:calc(100vw - 16px);
+ max-height:220px;
+ overflow-y:auto;
+ overscroll-behavior:contain;
+ padding:5px;
+ border:1px solid var(--fn-border);
+ border-radius:10px;
+ background:var(--fn-surface);
+ color:var(--fn-ink);
+ box-shadow:0 6px 20px rgb(0 0 0 / 16%);
+}
+.dashboard .mention-menu:not(:popover-open) {display:none}

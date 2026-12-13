@@ -257,7 +257,7 @@
           {#if c.added.length}{c.removed.length ? ' and assigned ' : 'Assigned to '}<strong>{c.added.map(person).join(', ')}</strong>{/if}
          </div>
         {:else if editingId === c._id}
-         <CommentComposer {mentionable} initialBody={c.body} cancel={() => editingId = ''}
+         <CommentComposer {reportId} {mentionable} {editingId} initialBody={c.body} cancel={() => editingId = ''}
           submit={(body) => saveComment(c._id, body)} />
         {:else}
          <div class="bubble"><CommentMarkdown linkImages={!!c.apiSubmitted} docId={c._id} body={c.body} mentions={c.mentions || []} /></div>
@@ -282,7 +282,7 @@
          {#if active && replyingTo}
           {@const target = replyingTo}
           {#key target._id}
-           <CommentComposer {mentionable} replyingTo={person(target.authorId)}
+           <CommentComposer {reportId} {mentionable} replyingTo={person(target.authorId)}
             cancel={() => replyingTo = null} submit={(body) => postComment(body, target._id)} />
           {/key}
          {/if}
@@ -295,7 +295,7 @@
      {#if offset>0}
       <a href={inboxUrl(selected._id,threadSearch($pageUrl.search,offset-limit))+'#conversation'}>Newer activity</a>
      {/if}
-     <CommentComposer {mentionable} submit={postComment} />
+     <CommentComposer {reportId} {mentionable} submit={postComment} />
      <FormMessages error={$action.error} />
     </section>
    </div>
