@@ -57,16 +57,19 @@
 .dashboard .feedback-table .report-link{display:block;color:var(--fn-ink);text-decoration:none;overflow-wrap:anywhere}
 .dashboard .feedback-table .report-link b{font-weight:600;font-size:14px;line-height:1.4}
 .dashboard .feedback-table .report-link:hover b{color:var(--fn-accent-ink)}
-.dashboard .feedback-table .report-meta{margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:400px}
+.dashboard .feedback-table .report-meta{display:block;width:fit-content;max-width:min(100%,300px);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dashboard .feedback-table .col-date,.dashboard .feedback-table .report-date-cell{white-space:nowrap;width:1%;font-variant-numeric:tabular-nums}
 .dashboard .feedback-table .report-date-cell{color:var(--fn-muted);font-size:12px}
 .dashboard .feedback-table .col-project,.dashboard .feedback-table .report-project-cell{white-space:nowrap;width:1%}
 .dashboard .feedback-table .report-project-cell{color:var(--fn-body)}
 .dashboard .feedback-table .report-project{display:inline-block;max-width:190px;overflow:hidden;text-overflow:ellipsis;vertical-align:bottom}
+.dashboard .feedback-table .col-environment,.dashboard .feedback-table .report-environment-cell{width:1%;white-space:nowrap}
+.dashboard .feedback-table .badge.environment{display:inline-block;max-width:160px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;vertical-align:middle}
 .dashboard .feedback-table .col-status,.dashboard .feedback-table .report-status-cell{white-space:nowrap;width:1%}
 .dashboard .feedback-table .col-reporter,.dashboard .feedback-table .report-reporter-cell{white-space:nowrap;width:1%;text-align:center}
 .dashboard .feedback-table .col-assignee,.dashboard .feedback-table .report-assignee-cell{white-space:nowrap;width:1%;text-align:center}
 .dashboard .badge{display:inline-block;font-size:11px;font-weight:600;line-height:1.2;padding:4px 9px;border-radius:20px;background:var(--fn-warning-bg);color:var(--fn-warning-ink);white-space:nowrap}
+.dashboard .badge.environment{background:var(--fn-soft);color:var(--fn-body);white-space:normal;overflow-wrap:anywhere;max-width:100%}
 .dashboard .badge.mention{background:var(--fn-info-bg);color:var(--fn-info-ink)}
 .dashboard .card{padding:24px;margin-bottom:18px;overflow-wrap:anywhere}
 .dashboard .card button{margin-top:14px}

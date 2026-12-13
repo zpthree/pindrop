@@ -41,8 +41,8 @@
   padding:clamp(60px,7vw,100px) var(--gutter);
   border-radius:var(--fn-radius);
   color-scheme:light;
-  background:var(--marker);
-  color:var(--fn-ink);
+  background:var(--fn-accent-ink);
+  color:var(--fn-accent-contrast);
   text-align:center;
  }
  h2{margin:0;font:700 clamp(30px,4vw,54px)/1.1 var(--heading);letter-spacing:-.05em}
@@ -50,7 +50,7 @@
  form{display:flex;gap:10px;max-width:500px;margin:26px auto 0}
  input{flex:1;min-width:0;padding:12px 15px;border:1px solid transparent;border-radius:var(--fn-radius);font:inherit}
  input::placeholder{color:var(--fn-muted)}
- input:focus-visible,button.marketing-button:focus-visible{outline:3px solid var(--fn-ink);outline-offset:3px}
+ input:focus-visible,button.marketing-button:focus-visible{outline:3px solid var(--fn-accent-contrast);outline-offset:3px}
  button{justify-content:center;--coral:#47191b;--fn-accent-contrast:var(--paper)}
  button span{font-size:22px;line-height:1}
  button:disabled{opacity:.65;cursor:wait}

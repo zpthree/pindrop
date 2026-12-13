@@ -28,7 +28,11 @@ Use a host with Docker Compose and either [Cloudflare Tunnel](#cloudflare-tunnel
 | `POSTMARK_SERVER_TOKEN` | Copy the [server token](https://postmarkapp.com/developer/api/overview) from the API Tokens tab of your Postmark server. Keep it private. |
 | `MAIL_FROM` | Use a [confirmed Postmark sender](https://postmarkapp.com/developer/user-guide/send-email-with-api/send-a-single-email), such as `pindrop <feedback@example.com>`. Optional with staging Mailpit. |
 
-Production sends sign-in emails, access requests, team invitations and review guides through the [Postmark API](https://postmarkapp.com/developer/api/email-api). Allow outbound HTTPS to `api.postmarkapp.com`. Each recipient receives a separate message on the default transactional stream. The app disables click and open tracking to keep sign-in and review links intact.
+Production sends sign-in emails, access requests, team invitations, notification emails and review guides through the [Postmark API](https://postmarkapp.com/developer/api/email-api). Allow outbound HTTPS to `api.postmarkapp.com`. Each recipient receives a separate message on the default transactional stream. The app disables click and open tracking to keep sign-in and review links intact.
+
+The Node server checks MongoDB for pending notification emails every ten seconds. Keep at least one instance running. The queue survives restarts, and only newly created notifications are eligible. Failed messages retry with exponential backoff for up to ten attempts. A crash after the mail provider accepts a message but before MongoDB records delivery can cause a duplicate.
+
+Admins can set email defaults for mentions and assignments in **Organization settings → General**. Both start with a daily digest at 09:00 UTC. Hourly digests run on the hour. Members can override either setting under **Account settings → Email notifications**, including live delivery and off. Members can also opt into **New issues** for all projects in the current organization, including their own submissions. This personal setting starts off and enables immediate in-app alerts alongside the selected email schedule. Mention and assignment alerts remain immediate in the app. Guests without an active membership are never emailed.
 
 ### Cloudflare Tunnel
 

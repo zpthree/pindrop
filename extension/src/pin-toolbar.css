@@ -17,7 +17,7 @@
 }
 .pindrop-toolbar > div:first-child {display:flex;align-items:center;gap:2px}
 .pindrop-toolbar > div:nth-child(2) {display:grid;grid-template-columns:1fr 1fr;gap:4px}
-.pindrop-toolbar span {
+.pindrop-toolbar > div:first-child span {
  display:flex;
  align-items:center;
  gap:5px;
@@ -35,7 +35,7 @@
  font:inherit;
  cursor:pointer;
 }
-.pindrop-toolbar button[aria-label] {display:grid;place-items:center;width:29px;height:29px;padding:5px;color:#eee}
+.pindrop-toolbar > div button[aria-label] {display:grid;place-items:center;width:29px;height:29px;padding:5px;color:#eee}
 .pindrop-toolbar button svg {width:18px;height:18px}
 .pindrop-toolbar button:hover {background:#ffffff20}
 .pindrop-toolbar button:focus-visible {outline:2px solid white}
@@ -54,5 +54,5 @@
 }
 .toolbar-hint:empty {display:none}
 
-.pindrop-toolbar select {width:100%;min-width:0;padding:4px;color:white;background:#38383c;border:1px solid #ffffff30;border-radius:4px;font:inherit}
-.pindrop-toolbar select[hidden] {display:none}
+.pindrop-toolbar button.fn-select {width:100%;min-width:0;padding:4px;color:white;background:#38383c;border:1px solid #ffffff30;border-radius:4px;font:inherit}
+.pindrop-toolbar button.fn-select svg {color:inherit}

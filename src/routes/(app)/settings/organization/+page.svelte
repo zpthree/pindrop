@@ -1,4 +1,5 @@
 <script lang="ts">
+ import NotificationSettings from '#lib/app/NotificationSettings.svelte';
  import { invalidate } from '$app/navigation';
  import { api } from '#lib/app/api.ts';
  import { createFormAction } from '#lib/app/action.ts';
@@ -34,3 +35,8 @@
  </form>
  <FormMessages error={$action.error} notice={$action.notice} />
 </section>
+
+{#key data.organization.id + data.user._id}
+ <NotificationSettings scope="organization" settings={data.notificationSettings}
+  userId={data.user._id} organizationId={data.organization.id} />
+{/key}

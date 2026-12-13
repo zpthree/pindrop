@@ -43,13 +43,22 @@ import {pinPopoverPosition} from './pin-popover';
  viewProject.setAttribute('aria-label','View pins for project');
  toolbar.insertBefore(viewProject,hint);
  viewProject.onchange=async()=>{
+  const session=toolbarSession;
   pending='project';updateToolbar();
   try{
    const data=await send({type:'view-project',projectId:viewProject.value});
-   if(currentPage()!==activatedPage||currentPage()!==new URL(data.page).href.split('#')[0])return;
+   if(session!==toolbarSession||currentPage()!==activatedPage||currentPage()!==new URL(data.page).href.split('#')[0])return;
    applyPage(data);visible=true;reset();locateLinkedPin();
-  }catch(cause){viewProject.value=projectId;error((cause as Error).message);}
-  finally{pending=null;updateToolbar();}
+  }catch(cause){
+   if(session===toolbarSession&&currentPage()===activatedPage)error((cause as Error).message);
+  }finally{
+   if(session===toolbarSession){
+    pending=null;
+    viewProject.value=projectId;
+    updateToolbar();
+    selects.get(viewProject)?.update();
+   }
+  }
  };
  let pending:'drop'|'toggle'|'project'|null=null;
  let toolbarSession=0;
@@ -99,13 +108,16 @@ import {pinPopoverPosition} from './pin-popover';
  }
  function closeToolbar(){
   toolbarSession++;pending=null;
+  viewProject.value=projectId;
   if(picking)reset();
   toolbarSize.disconnect();toolbar.remove();
   if(!activatedPage){unmount?.();unmount=undefined;host.remove();}
  }
  function toggleToolbar(){
   if(toolbar.isConnected){closeToolbar();return;}
-  mountHost();shadow.append(toolbar);updateToolbar();toolbarSize.observe(toolbar);
+  mountHost();shadow.append(toolbar);updateToolbar();
+  if(!selects.has(viewProject))selects.set(viewProject,searchSelect(viewProject));
+  toolbarSize.observe(toolbar);
  }
  let projects:{_id:string;name:string}[]=[],projectId='',canCreateProjects=false;
  let pinPage='',activatedPage='',reports:any[]=[],picking=false,pin:any=null,pins=new Map<string,HTMLButtonElement>(),visible=true,showResolved=false;

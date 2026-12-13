@@ -1,3 +1,6 @@
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {issueDevice} from '../src/lib/server/extension-api.js';
 import {bundledExtensionOrigin} from '../src/lib/server/bundled-extension.js';
 import {renderComment} from '../src/lib/comment-markdown.js';
@@ -254,6 +257,7 @@ test('notifications track mentions and assignments, skip self-actions and duplic
 });
 
 test('notifications page, header bell, and portal notification API work end to end', async () => {
+ const mailDir = await mkdtemp(join(tmpdir(),'pindrop-live-'));
  const origin = 'http://localhost:5189';
  const pepper = 'synthetic-notifications-http-secret-32-bytes';
  const mongo = await MongoMemoryServer.create({ binary: { downloadDir: '.data/mongodb-binaries' } });
@@ -295,6 +299,7 @@ test('notifications page, header bell, and portal notification API work end to e
     APP_ORIGIN: origin,
     MONGODB_URI: mongo.getUri(),
     MONGODB_DATABASE: 'notifications_http',
+    DEV_FILE_MAIL:'true', DEV_MAIL_DIR:mailDir, MAILPIT_API_URL:'',
     ALLOWED_EMAIL_DOMAINS: 'example.test'
    },
    stdio: 'ignore'
@@ -339,6 +344,32 @@ test('notifications page, header bell, and portal notification API work end to e
    403
   );
 
+  const settings = origin + '/api/notification-settings';
+  assert.equal((await fetch(settings, { headers: deviceHeaders })).status,403);
+  const save = (scope:string, preferences:unknown, admin=false, organizationId=store.organizationId) =>
+   fetch(settings,{method:'PATCH',headers:{...memberMutationHeaders,...(admin?adminHeaders:{})},
+    body:JSON.stringify({scope,preferences,organizationId,userId:String(admin?adminAuth.user._id:member._id)})});
+  const daily = {mention:'daily',assignment:'daily'};
+  const inherit = {mention:'inherit',assignment:'inherit',newIssue:'off'};
+  assert.deepEqual(await (await fetch(settings,{headers:memberHeaders})).json(),{defaults:daily,personal:inherit});
+  assert.equal((await save('organization',daily)).status,403);
+  assert.equal((await save('organization',inherit,true)).status,400);
+  assert.equal((await save('personal',{mention:'invalid',assignment:'daily'})).status,400);
+  assert.equal((await save('personal',daily,false,'a'.repeat(24))).status,409);
+  assert.equal((await save('personal',{...inherit,newIssue:'inherit'})).status,400);
+  assert.equal((await save('organization',{...daily,newIssue:'live'},true)).status,400);
+  const personal = {mention:'off',assignment:'inherit',newIssue:'hourly'};
+  assert.deepEqual(await (await save('personal',personal)).json(),{defaults:daily,personal});
+  const defaults = {mention:'live',assignment:'hourly'};
+  assert.deepEqual(await (await save('organization',defaults,true)).json(),{defaults,personal:inherit});
+  assert.deepEqual(await (await fetch(settings,{headers:memberHeaders})).json(),{defaults,personal});
+  assert.deepEqual(await (await save('personal',inherit)).json(),{defaults,personal:inherit});
+  assert.deepEqual(await (await save('organization',daily,true)).json(),{defaults:daily,personal:inherit});
+
+  const {members}=await (await fetch(origin+'/api/organizations',{headers:adminHeaders})).json();
+  assert.ok(members.length>=2 && members.every((seat:any)=>!('notifications' in seat)));
+  assert.equal((await fetch(origin+'/settings/organization',{headers:memberHeaders})).status,403);
+
   // Header bell renders on /inbox with unread count badge.
   const inboxHtml = await (await fetch(origin + '/inbox', { headers: memberHeaders })).text();
   assert.ok(inboxHtml.includes('href="/notifications"'));
@@ -360,6 +391,7 @@ test('notifications page, header bell, and portal notification API work end to e
   assert.equal(list.unreadCount, 2);
   assert.equal(list.notifications.length, 2);
 
+  assert.ok(list.notifications.every((item:any)=>!('delivery' in item)));
   const firstId = list.notifications[0]._id;
   // Invalid payload rejected.
   const badPatch = await fetch(origin + '/api/notifications/' + firstId, {
@@ -384,7 +416,9 @@ test('notifications page, header bell, and portal notification API work end to e
    body: JSON.stringify({ read: true })
   });
   assert.equal(okPatch.status, 200);
-  assert.equal((await okPatch.json()).unreadCount, 1);
+  const patched=await okPatch.json();
+  assert.equal(patched.unreadCount, 1);
+  assert.ok(!('delivery' in patched.notification));
 
   // Mark all read clears badge.
   const readAllRes = await fetch(origin + '/api/notifications/read-all', {
@@ -398,6 +432,17 @@ test('notifications page, header bell, and portal notification API work end to e
   const afterHtml = await (await fetch(origin + '/inbox', { headers: memberHeaders })).text();
   assert.ok(afterHtml.includes('aria-label="Notifications"'));
   assert.ok(!afterHtml.includes('unread)'));
+
+  assert.equal((await save('personal',{mention:'live',assignment:'inherit'})).status,200);
+  await store.addComment(adminAuth.user,String(report._id),'A new message for @jordan_m');
+  // The running app must deliver a live notification without another HTTP request.
+  for(let i=0; i<150 && !(await readdir(mailDir)).length; i++)await new Promise(resolve=>setTimeout(resolve,100));
+  const messages=await readdir(mailDir);
+  assert.equal(messages.length,1);
+  const message=JSON.parse(await readFile(join(mailDir,messages[0]),'utf8'));
+  assert.equal(message.to,member.email);
+  assert.match(message.subject,/mentioned/);
+  assert.ok(message.text.includes('Pricing table misaligned'));
  } finally {
   if (app.exitCode === null) {
    const done = new Promise((resolve) => app.once('exit', resolve));
@@ -405,6 +450,7 @@ test('notifications page, header bell, and portal notification API work end to e
    await done;
   }
   await client.close();
+  await rm(mailDir,{recursive:true,force:true});
   await mongo.stop();
  }
 });

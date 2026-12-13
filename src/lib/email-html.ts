@@ -130,3 +130,14 @@ export function reviewEmailHtml(review: ReviewEmail, preview = false) {
    </div>`,
   `The review guide is available until ${review.expiresAt ? dateLabel(review.expiresAt) : 'revoked'}.`, preview);
 }
+
+export type NotificationEntry = { label: string; title: string; link: string };
+
+export function notificationHtml(brand: string, title: string, entries: NotificationEntry[], count: number, origin: string) {
+ const rows = entries.map(entry => `<p style="${paragraph};margin-top:16px;text-align:left">
+  ${escape(entry.label)}<br><a style="color:${ink};font-weight:600" href="${href(entry.link)}">${escape(entry.title)}</a></p>`).join('');
+ const summary = count > entries.length ? `<p style="${small};margin-top:16px">Showing the latest ${entries.length} of ${count} notifications.</p>` : '';
+ return layout(brand, title, title, rows + summary + button('View notifications', origin + '/notifications') +
+  `<p style="${small};margin-top:18px"><a style="color:${ink}" href="${href(origin + '/settings/email-notifications')}">Manage email notifications</a></p>`,
+  'You received this email because of your notification settings.');
+}

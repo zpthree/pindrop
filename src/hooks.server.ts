@@ -1,3 +1,5 @@
+import { building } from '$app/env';
+import { getStore } from '#lib/server/db.ts';
 import { mediaType } from '#lib/server/media-type.ts';
 import type { Handle } from '@sveltejs/kit/hooks';
 
@@ -21,3 +23,19 @@ export const handle: Handle = async ({ event, resolve }) => {
  }
  return resolve(event);
 };
+
+// Start the persistent mail queue on Node startup, even before the first request.
+export function init() {
+ if (building || !process.env.MONGODB_URI) return;
+ let stopped = false;
+ let retry: ReturnType<typeof setTimeout>;
+ process.once('sveltekit:shutdown', () => { stopped = true; clearTimeout(retry); });
+ function start() {
+  void getStore().catch(() => {
+   if (stopped) return;
+   console.error('Could not initialize notification worker');
+   retry = setTimeout(start, 15000).unref();
+  });
+ }
+ start();
+}

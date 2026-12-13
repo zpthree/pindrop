@@ -1,7 +1,8 @@
+import type { NotificationRecord } from './store.js';
 import {DEFAULT_BRANDING} from '../branding.js';
 import {normalizeEmail} from './policy.js';
 import {reviewEmailText,type ReviewEmail} from '../review-email.js';
-import {accessRequestHtml,accessApprovalHtml,emailImages,loginHtml,organizationInviteHtml,reviewEmailHtml} from '../email-html.js';
+import {notificationHtml,accessRequestHtml,accessApprovalHtml,emailImages,loginHtml,organizationInviteHtml,reviewEmailHtml} from '../email-html.js';
 import {existsSync} from 'node:fs';
 import {mkdir,writeFile,chmod,readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
@@ -100,4 +101,21 @@ async function deliver(email:string,message:Message) {
  if(result?.ErrorCode!==0||typeof result.MessageID!=='string'||!result.MessageID.trim())
   throw new Error('Postmark did not confirm delivery');
  return {transport:'postmark' as const,id:result.MessageID};
+}
+
+export async function sendNotificationEmail(email:string, appName:string, frequency:'live'|'hourly'|'daily',
+ items:Pick<NotificationRecord,'reportId'|'commentId'|'reportTitle'|'kind'>[], count:number) {
+ const origin = new URL(process.env.APP_ORIGIN || 'http://localhost:5173').origin;
+ const brand = cleanAppName(appName);
+ const entries = items.map(item => ({
+  label: item.kind === 'mention' ? 'You were mentioned in a comment' : item.kind === 'newIssue' ? 'New issue' : 'You were assigned feedback',
+  title: item.reportTitle,
+  link: origin + '/inbox/' + item.reportId + (item.commentId ? '?comment=' + item.commentId + '#comment-' + item.commentId : '')
+ }));
+ const title = frequency === 'live' ? entries[0].label : (frequency === 'hourly' ? 'Hourly' : 'Daily') + ' digest';
+ const subject = brand + ' · ' + title + (frequency === 'live' ? '' : ' (' + count + ')');
+ const text = [title, ...entries.map(entry => entry.label + '\n' + entry.title + '\n' + entry.link),
+  ...(count > entries.length ? [`Showing the latest ${entries.length} of ${count} notifications.`] : []),
+  'View all notifications: ' + origin + '/notifications', 'Manage email notifications: ' + origin + '/settings/email-notifications'].join('\n\n');
+ return deliver(email, {appName: brand, subject, text, html: notificationHtml(brand, title, entries, count, origin)});
 }

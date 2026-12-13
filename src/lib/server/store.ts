@@ -1,3 +1,5 @@
+import type {Kind} from '../notification-settings.js';
+import {emailDueAt,schedules} from './notification-email.js';
 import {mentionParts,mentionTokens,type Participant} from '../mentions.js';
 import {reviewTarget} from '../review-target.js';
 import {commentMentionText} from '../comment-markdown.js';
@@ -38,8 +40,8 @@ export function presentReport<T extends Record<string,any>>(report:T):T&{assigne
  return {...report,assigneeIds,assigneeId:assigneeIds[0]??null};
 }
 export type ApiKey = { mcpSlot?:number; organizationId:string; _id:ObjectId; name:string; prefix:string; hash?:string; projectId:string|null; scopes:ApiKeyScope[]; createdBy:ObjectId; createdAt:Date; expiresAt:Date|null; lastUsedAt:Date|null; revokedAt?:Date };
-export type NotificationKind = 'mention' | 'assignment';
-export type NotificationFilter = 'all' | 'unread' | 'mention' | 'assignment';
+export type NotificationKind = Kind;
+export type NotificationFilter = 'all' | 'unread' | NotificationKind;
 export type NotificationRecord = { organizationId:string; _id:ObjectId; recipientId:string; actorId:string; kind:NotificationKind; reportId:string; projectId:string; reportTitle:string; commentId?:string; commentBody?:string; mentions?:Array<{_id:string;email:string;username?:string;guest?:boolean}>; readAt:Date|null; createdAt:Date };
 type ReviewGuideRecord={
  _id:ObjectId;projectId:string;rules:string[];createdAt?:Date;expiresAt:Date|null;revokedAt?:Date;
@@ -90,6 +92,10 @@ export class Store {
    ...['reporterId','assigneeId','assigneeIds'].map(field=>this.db.collection('reports').createIndex({organizationId:1,[field]:1})),
    this.db.collection('comments').createIndex({reportId:1,createdAt:-1,_id:-1}),
    this.db.collection('comments').createIndex({organizationId:1,reportId:1,parentId:1,createdAt:-1,_id:-1}),
+   this.db.collection('notifications').createIndex({'delivery.dueAt':1,_id:1},{partialFilterExpression:{'delivery.dueAt':{$exists:true}}}),
+   this.db.collection('notifications').createIndex({organizationId:1,recipientId:1,'delivery.dueAt':1},{partialFilterExpression:{'delivery.dueAt':{$exists:true}}}),
+   this.db.collection('notifications').createIndex({'delivery.claim':1},{partialFilterExpression:{'delivery.claim':{$exists:true}}}),
+   this.db.collection('notificationLocks').createIndex({expiresAt:1},{expireAfterSeconds:0}),
    this.db.collection('notifications').createIndex({recipientId:1,createdAt:-1,_id:-1}),
    this.db.collection('notifications').createIndex({recipientId:1,readAt:1}),
    this.db.collection('notifications').createIndex({organizationId:1,reportId:1,commentId:1}),
@@ -785,18 +791,8 @@ export class Store {
    });
   }
   const actorId=String(creator._id);
-  const notifyRecipients=assigneeIds.filter(id=>id!==actorId);
-  if(notifyRecipients.length){
-   await this.createNotifications(notifyRecipients.map(recipientId=>({
-    recipientId,
-    actorId,
-    kind:'assignment' as const,
-    reportId:String(report._id),
-    projectId:report.projectId,
-    reportTitle:report.title,
-    createdAt:report.createdAt
-   })));
-  }
+  await this.notifyAssignments(assigneeIds,actorId,report,report.createdAt);
+  await this.notifyNewIssue(report);
   return {report:presentReport(report),created:true};
  }
  async listExternalIssues(apiKey:ApiKey,params:URLSearchParams){
@@ -865,7 +861,9 @@ export class Store {
   report.reporterId=String(user._id);
   report.feedbackNumber=await this.nextFeedbackNumber(projectId,page);
   // Binary is embedded in the same bounded document: report and screenshot are atomic.
-  await this.db.collection('reports').insertOne({...report,...(shot?{screenshot:new Binary(shot)}:{})});return report;
+  await this.db.collection('reports').insertOne({...report,...(shot?{screenshot:new Binary(shot)}:{})});
+  await this.notifyNewIssue(report);
+  return report;
  }
  async reports(params:URLSearchParams) {
   const offset=Number(params.get('offset')||0);if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid report offset');
@@ -984,7 +982,7 @@ export class Store {
    {$facet:{
     feedback:[
      {$sort:{updatedAt:-1,_id:-1}},{$skip:offset},{$limit:50},
-     {$project:{title:1,page:1,projectId:1,status:1,updatedAt:1,visitorSubmitted:1,involvement:{
+     {$project:{title:1,page:1,projectId:1,status:1,updatedAt:1,createdAt:1,environment:1,source:1,reporterId:1,assigneeId:1,assigneeIds:1,visitorSubmitted:1,involvement:{
       reported:{$eq:['$reporterId',id]},
       assigned:{$or:[{$eq:['$assigneeId',id]},{$in:[id,{$ifNull:['$assigneeIds',[]]}]}]},
       commented:{$in:[{$toString:'$_id'},commented]},
@@ -1146,13 +1144,15 @@ export class Store {
    const recipients=new Set<string>((comment.mentions as Participant[]).filter(person=>!person.guest).map(person=>person._id));
    recipients.delete(comment.authorId);
    await notifications.deleteMany({...filter,recipientId:{$nin:[...recipients]}});
+   const deliveries=await schedules(this,[...recipients],'mention',comment.editedAt??comment.createdAt);
    for(const recipientId of recipients){
+    const delivery=deliveries.get(recipientId);
     const key={...filter,recipientId};
     const existing=await notifications.findOne(key,{projection:{_id:1}});
     const _id=existing?._id??new ObjectId(hash(comment._id+':'+recipientId).slice(0,24));
     await retryUpsert(()=>notifications.updateOne({_id},{
      $set:{commentBody:comment.body,mentions},
-     $setOnInsert:{...key,actorId:comment.authorId,projectId:report.projectId,reportTitle:report.title,
+     $setOnInsert:{...key,...(delivery?{delivery}:{}),actorId:comment.authorId,projectId:report.projectId,reportTitle:report.title,
       readAt:null,createdAt:comment.editedAt??comment.createdAt}
     },{upsert:true}));
    }
@@ -1193,31 +1193,35 @@ export class Store {
   }
   if(changes.length)await this.db.collection('reportActivity').insertMany(changes);
   if(added.length){
-   await this.createNotifications(added.map(recipientId=>({
-    recipientId,actorId,kind:'assignment' as const,reportId:id,
-    projectId:updated.projectId,reportTitle:updated.title,createdAt:now
-   })));
+   await this.notifyAssignments(added,actorId,{_id:updated._id,projectId:updated.projectId,title:updated.title},now);
   }
   return updated;
  }
- private async createNotifications(items:Array<Omit<NotificationRecord,'organizationId'|'_id'|'readAt'|'createdAt'>&{createdAt?:Date}>){
-  const docs:NotificationRecord[]=items
-   .filter(item=>item.recipientId&&item.recipientId!==item.actorId)
-   .map(item=>({
-    _id:new ObjectId(),
-    ...this.scope,recipientId:item.recipientId,
-    actorId:item.actorId,
-    kind:item.kind,
-    reportId:item.reportId,
-    projectId:item.projectId,
-    reportTitle:item.reportTitle,
-    ...(item.commentId?{commentId:item.commentId}:{}),
-    ...(item.commentBody!==undefined?{commentBody:item.commentBody}:{}),
-    ...(item.mentions?{mentions:item.mentions}:{}),
-    readAt:null,
-    createdAt:item.createdAt??new Date()
-   }));
+ private async notifyNewIssue(report:{_id:ObjectId;projectId:string;reporterId:string;title:string;createdAt:Date}){
+  const frequencies=await this.organizations.newIssueSubscribers(this.organizationId);
+  if(!frequencies.size)return;
+  const users=await this.db.collection<User>('users').find({
+   email:{$in:[...frequencies.keys()]},guest:{$ne:true},mergedInto:{$exists:false}
+  },{projection:{email:1}}).toArray();
+  const docs=users.flatMap(user=>{
+   const frequency=frequencies.get(user.email);
+   if(!frequency)return [];
+   return [{...this.scope,_id:new ObjectId(),recipientId:String(user._id),actorId:report.reporterId,
+    kind:'newIssue' as const,reportId:String(report._id),projectId:report.projectId,reportTitle:report.title,
+    createdAt:report.createdAt,readAt:null,delivery:{frequency,dueAt:emailDueAt(frequency,report.createdAt)}}];
+  });
   if(docs.length)await this.db.collection<NotificationRecord>('notifications').insertMany(docs);
+ }
+ private async notifyAssignments(ids:string[],actorId:string,report:{_id:ObjectId;projectId:string;title:string},createdAt:Date){
+  const recipients=ids.filter(id=>id&&id!==actorId);
+  if(!recipients.length)return;
+  const deliveries=await schedules(this,recipients,'assignment',createdAt);
+  const docs:NotificationRecord[]=recipients.map(recipientId=>({
+   _id:new ObjectId(),...this.scope,recipientId,actorId,kind:'assignment',
+   reportId:String(report._id),projectId:report.projectId,reportTitle:report.title,
+   readAt:null,createdAt,...(deliveries.has(recipientId)?{delivery:deliveries.get(recipientId)}:{})
+  }));
+  await this.db.collection<NotificationRecord>('notifications').insertMany(docs);
  }
  async unreadNotificationCount(user:User):Promise<number>{
   return this.db.collection<NotificationRecord>('notifications').countDocuments({...this.scope,recipientId:String(user._id),readAt:null});
@@ -1225,7 +1229,7 @@ export class Store {
  async listNotifications(user:User,params?:URLSearchParams){
   const recipientId=String(user._id);
   const filter=(params?.get('filter')||'all') as NotificationFilter;
-  if(!['all','unread','mention','assignment'].includes(filter))throw new Problem(400,'Invalid notification filter');
+  if(!['all','unread','mention','assignment','newIssue'].includes(filter))throw new Problem(400,'Invalid notification filter');
   const offset=Number(params?.get('offset')||0);
   if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid notification offset');
   const rawLimit=params?.get('limit');
@@ -1233,10 +1237,10 @@ export class Store {
   if(!Number.isSafeInteger(limit)||limit<1||limit>200)throw new Problem(400,'Limit must be between 1 and 200');
   const query:Record<string,unknown>={...this.scope,recipientId};
   if(filter==='unread')query.readAt=null;
-  else if(filter==='mention'||filter==='assignment')query.kind=filter;
+  else if(filter!=='all')query.kind=filter;
   const col=this.db.collection<NotificationRecord>('notifications');
   const [items,total,unreadCount]=await Promise.all([
-   col.find(query).sort({createdAt:-1,_id:-1}).skip(offset).limit(limit).toArray(),
+   col.find(query,{projection:{delivery:0}}).sort({createdAt:-1,_id:-1}).skip(offset).limit(limit).toArray(),
    col.countDocuments(query),
    col.countDocuments({...this.scope,recipientId,readAt:null})
   ]);
@@ -1291,7 +1295,7 @@ export class Store {
   const notification=await this.db.collection<NotificationRecord>('notifications').findOneAndUpdate(
    {...this.scope,_id:oid(id),recipientId:String(user._id)},
    {$set:{readAt}},
-   {returnDocument:'after'}
+   {returnDocument:'after',projection:{delivery:0}}
   );
   if(!notification)throw new Problem(404,'Notification not found');
   const unreadCount=await this.unreadNotificationCount(user);

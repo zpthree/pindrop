@@ -12,7 +12,8 @@ const groups: { title: string; pages: SettingsPage[]; adminOnly?: boolean; owner
   title: 'Account settings',
   pages: [
    { href: '/settings/api-access', title: 'API access' },
-   { href: '/settings/mcp-access', title: 'MCP access' }
+   { href: '/settings/mcp-access', title: 'MCP access' },
+   { href: '/settings/email-notifications', title: 'Email notifications' }
   ]
  },
  {
@@ -49,7 +50,7 @@ const sections: Record<string, PageHeader> = {
   heading: 'All feedback',
   subtitle: 'Track, filter, and respond to feedback across your projects.'
  },
- notifications: { title: 'Notifications', subtitle: 'Mentions and feedback assigned to you.' },
+ notifications: { title: 'Notifications', subtitle: 'Mentions, assignments, and new issues.' },
  projects: { title: 'Projects', subtitle: 'Manage project members and visitor feedback.' },
  users: { title: 'User profile', subtitle: 'Projects and feedback this person participates in.' }
 };

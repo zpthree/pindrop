@@ -51,7 +51,7 @@ try {
   await page.addScriptTag({content:script});
   const toggle=()=>page.evaluate(()=>window.messageHandlers.forEach(fn=>fn({type:'toggle-toolbar'})));
   await toggle();
-  assert.deepEqual(await page.evaluate(()=>Array.from(window.feedbackShadow.querySelectorAll('button'),b=>b.ariaLabel||b.textContent)),['Settings','Close','Drop pin','Show pins']);
+  assert.deepEqual(await page.evaluate(()=>Array.from(window.feedbackShadow.querySelectorAll('button:not([hidden])'),b=>b.ariaLabel||b.textContent)),['Settings','Close','Drop pin','Show pins']);
   assert.equal(await page.evaluate(()=>window.sent.length),0);
   await toggle();
   assert.equal(await page.locator('#fieldnote-extension').count(),0);
@@ -66,6 +66,10 @@ try {
   if(mode==='plain'){
    await clickControl('Show pins');
    assert.equal(await pinCount(),1);
+   await page.evaluate(()=>window.feedbackShadow.querySelector('.pindrop-toolbar .fn-select').click());
+   await page.keyboard.type('oth');
+   assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('[role=option]')?.textContent),'Other');
+   await page.keyboard.press('Escape');
   }
   await clickControl('Drop pin');
   assert.equal(await page.evaluate(()=>window.sent[0].type),'prepare-pins');
@@ -134,9 +138,9 @@ try {
    const root=window.feedbackShadow;
    return root.querySelector('.composer').getBoundingClientRect().top>=root.querySelector('.pindrop-toolbar').getBoundingClientRect().bottom;
   }),'composer clears the multi-project toolbar');
-  await page.evaluate(()=>window.feedbackShadow.querySelector('.fn-select').click());
+  await page.evaluate(()=>window.feedbackShadow.querySelector('.composer .fn-select').click());
   await page.keyboard.type('oth');
-  assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelectorAll('[role=option]').length),1);
+  assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelectorAll('.fn-select-menu:not([hidden]) [role=option]').length),1);
   await page.keyboard.press('Enter');
   assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('input[placeholder="What needs attention?"]').value),'Feedback title',mode+' title focus');
   await page.evaluate(()=>window.feedbackShadow.querySelector('textarea').focus());
@@ -419,6 +423,10 @@ try {
     const linked={...report,projectId:second,_id:'b'.repeat(24),title:'Second project feedback'};
     const previous=chrome.runtime.sendMessage;
     chrome.runtime.sendMessage=async msg=>{
+     if(msg.type==='view-project'&&msg.projectId===first){
+      if(window.rejectProject)return {error:'Project unavailable'};
+      return {page:'http://fixture.test/stale',projects,projectId:first,reports:[report]};
+     }
      if(msg.type==='view-project')return {page:location.href,projects,projectId:second,reports:[linked]};
      if(msg.type==='detail'){window.opened=msg.id;return {report:linked,comments:[]};}
      return previous(msg);
@@ -430,6 +438,17 @@ try {
    assert.equal(await page.evaluate(()=>window.opened),'b'.repeat(24));
    await toggle();
    await clickControl('Hide pins');
+   for(const reject of [false,true]){
+    const state=await page.evaluate(async reject=>{
+     window.rejectProject=reject;
+     const select=window.feedbackShadow.querySelector('select[aria-label="View pins for project"]');
+     select.value='1'.repeat(24);
+     await select.onchange(new Event('change'));
+     return [select.value,select.nextElementSibling.querySelector('.fn-select-label').textContent];
+    },reject);
+    assert.deepEqual(state,['2'.repeat(24),'Second']);
+    if(reject)await page.keyboard.press('Escape');
+   }
    await page.evaluate(()=>{
     window.sent=[];window.opened=null;
     const link=JSON.parse(decodeURIComponent(location.hash.split('=')[1]));

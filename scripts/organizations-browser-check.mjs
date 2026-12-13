@@ -1,4 +1,5 @@
 // Optional end-to-end check. Run with Playwright installed or PLAYWRIGHT_PATH set.
+import { discoverOAuthServerInfo, registerClient, startAuthorization } from '@modelcontextprotocol/sdk/client/auth.js';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -163,7 +164,7 @@ try {
  }
  await checkDarkPalette();
  await checkButton('header .marketing-button', true);
- await checkButton('main a.marketing-button');
+ await checkButton('main a.marketing-button[href="/login"]');
  for (const title of ['Privacy Policy','Terms and Conditions']) {
   await page.locator('footer').getByRole('link',{name:title}).click();
   await page.getByRole('heading',{name:title,exact:true}).waitFor();
@@ -342,15 +343,87 @@ try {
  await editor.getByRole('button',{name:'Cancel'}).click();
  await page.setViewportSize({width:1280,height:900});
  await page.goto(origin+'/inbox',{waitUntil:'networkidle'});
+ const rows=page.locator('.report-row');
+ const tooltip=page.locator('.url-tooltip:popover-open');
+ await rows.nth(1).locator('.report-link').focus();
+ await page.keyboard.press('Shift+Tab');
+ await rows.first().locator('.report-link').focus();
+ await tooltip.waitFor();
+ await page.keyboard.press('Escape');
+ await tooltip.waitFor({state:'hidden'});
+ await rows.first().locator('.report-meta').hover();
+ await tooltip.waitFor();
+ await page.mouse.move(0,0);
+ await tooltip.waitFor({state:'hidden'});
+ await rows.first().locator('.report-meta').hover();
+ await rows.nth(1).locator('.report-meta').hover();
+ assert.equal(await tooltip.count(),1);
+ await rows.nth(1).locator('.url-tooltip').click();
+ assert.equal(page.url(),origin+'/inbox');
+ await page.keyboard.press('Escape');
+ const resource=new URL('/mcp',origin);
+ const {authorizationServerMetadata:metadata}=await discoverOAuthServerInfo(resource);
+ const redirectUrl='https://client.example.test/callback';
+ const clientInformation=await registerClient(origin,{metadata,clientMetadata:{
+  client_name:'Test assistant',redirect_uris:[redirectUrl],token_endpoint_auth_method:'none'
+ }});
+ const {authorizationUrl}=await startAuthorization(origin,{metadata,clientInformation,resource,redirectUrl,state:'test-state',scope:'issues:read'});
+ await page.goto(authorizationUrl.href,{waitUntil:'networkidle'});
+ await page.getByRole('button',{name:'Allow access'}).click();
+ await page.getByRole('combobox',{name:'Search Project',exact:true}).fill('Mention fixture');
+ await page.getByRole('option',{name:'Mention fixture'}).click();
+ assert.equal(await page.locator('select[name=projectId]').inputValue(),project._id);
+ await page.goto(origin+'/inbox',{waitUntil:'networkidle'});
  await page.emulateMedia({colorScheme:'dark'});
  await checkAppHeader();
  await page.emulateMedia({colorScheme:'light'});
  await openSettings('Organization settings');
  await page.waitForURL(origin+'/settings/organization');
  assert.equal(await page.getByLabel('Organization name').inputValue(),'My organization');
+ const chooseFrequency = async (name, option) => {
+  const picker = page.getByRole('combobox',{name,exact:true});
+  await picker.click();
+  await page.getByRole('combobox',{name:'Search '+name,exact:true}).fill(option);
+  await page.getByRole('option',{name:option,exact:true}).click();
+  assert.equal(await picker.innerText(),option);
+ };
+ const issues = page.locator('#frequency-newIssue');
+ assert.equal(await issues.count(),0);
+ const mentions = page.locator('#frequency-mention');
+ assert.equal(await mentions.inputValue(), 'daily');
+ await chooseFrequency('Mentions','Hourly digest');
+ const identity=await (await page.request.get(origin+'/api/me')).json();
+ await write('notification-settings',{organizationId:identity.organization.id,userId:identity.user._id,
+  scope:'organization',preferences:{mention:'daily',assignment:'off'}},'PATCH');
  await page.getByLabel('Organization name').fill('Studio');
  await click('Save name');
  await page.getByText('Organization name saved.').waitFor();
+ assert.equal(await mentions.inputValue(),'hourly','preserves an unsaved change on refresh');
+ assert.equal(await page.locator('#frequency-assignment').inputValue(),'off','refreshes untouched preferences');
+ await click('Save notification defaults');
+ await page.getByText('Organization defaults saved.').waitFor();
+ await page.getByRole('link',{name:'Profile',exact:true}).click();
+ await page.waitForURL(origin+'/settings/profile');
+ assert.equal(await mentions.count(), 0);
+ const accountGroup = page.locator('.nav-group').filter({hasText:'Account settings'});
+ await accountGroup.getByRole('link',{name:'Email notifications',exact:true}).click();
+ await page.waitForURL(origin+'/settings/email-notifications');
+ assert.equal(await mentions.inputValue(), 'inherit');
+ assert.match(await mentions.locator('option:checked').textContent(), /Hourly digest/);
+ assert.equal(await issues.inputValue(),'off');
+ await chooseFrequency('New issues','Daily digest');
+ await chooseFrequency('Mentions','Live');
+ await click('Save email preferences');
+ await page.getByText('Email preferences saved.').waitFor();
+ await page.reload({waitUntil:'networkidle'});
+ assert.equal(await mentions.inputValue(),'live');
+ assert.equal(await issues.inputValue(),'daily');
+ await page.setViewportSize({width:360,height:760});
+ await fits();
+ await page.setViewportSize({width:1280,height:900});
+ await chooseFrequency('Mentions','Organization default (Hourly digest)');
+ await click('Save email preferences');
+ await page.getByText('Email preferences saved.').waitFor();
  await page.getByRole('link',{name:'API access',exact:true}).click();
  const endpoints = page.getByRole('region',{name:'API endpoints'});
  await endpoints.waitFor();
@@ -362,16 +435,15 @@ try {
   });
   const positions = await endpoints.evaluate(async region => {
    const table = region.querySelector('table');
-   const bar = document.querySelector('.app-topbar');
    await new Promise(resolve => requestAnimationFrame(resolve));
-   const head = region.parentElement.querySelector('thead');
+   const head = table.tHead;
    const samples = [];
    // Read immediately after scrolling, before a scroll listener could correct a jump.
    for (const delta of [35, 60, -45, 20]) {
     window.scrollBy(0, delta);
     samples.push({
      scroll: window.scrollY,
-     gap: head.getBoundingClientRect().top - bar.getBoundingClientRect().bottom,
+     documentTop: head.getBoundingClientRect().top + window.scrollY,
      aligned: [...head.rows[0].cells].every((cell, i) =>
       Math.abs(cell.getBoundingClientRect().left - table.tBodies[0].rows[0].cells[i].getBoundingClientRect().left) < 1)
     });
@@ -380,8 +452,8 @@ try {
    return samples;
   });
   assert.ok(positions[1].scroll > positions[0].scroll, 'the page scrolled');
-  assert.ok(positions.every(p => Math.abs(p.gap) < 1 && p.aligned),
-   'column labels stay pinned and aligned during scrolling at ' + width + ' ' + JSON.stringify(positions));
+  assert.ok(positions.every(p => Math.abs(p.documentTop - positions[0].documentTop) < 1 && p.aligned),
+   'column labels scroll with the table and stay aligned at ' + width + ' ' + JSON.stringify(positions));
  }
  await page.setViewportSize({width:1280,height:900});
  await page.getByRole('link',{name:'White-labeling',exact:true}).click();

@@ -7,6 +7,7 @@
  import MountainLandscape from '#lib/MountainLandscape.svelte';
  import StatusBadge from '#lib/app/StatusBadge.svelte';
  import RequestAccess from './RequestAccess.svelte';
+ import extensionPreview from '#lib/extension-preview.svg';
 
  const notes = [
   { name: 'Sam Rivera', initials: 'SR', body: 'Can we show the trail distance right here?', status: 'open' },
@@ -52,6 +53,20 @@
    <article><small>01 / CAPTURE</small><h2>Point to the problem</h2><p>Drop a pin where something feels off. The page address and visual context travel with the note.</p></article>
    <article><small>02 / DISCUSS</small><h2>Bring in your team</h2><p>Tag a teammate, assign the next step and keep replies beside the original feedback.</p></article>
    <article><small>03 / RESOLVE</small><h2>See what’s left</h2><p>Filter open issues by project and mark fixes resolved. Each organization has its own private inbox.</p></article>
+  </section>
+  <hr />
+  <section id="chrome-extension" aria-labelledby="extension-heading">
+   <div>
+    <small>CHROME EXTENSION</small>
+    <h2 id="extension-heading">Leave feedback <span class="highlight">without switching</span> <span class="highlight">tabs.</span></h2>
+    <p>Open pindrop from your Chrome toolbar. Pin a spot or drag to select an area, then send your note and a screenshot to your team’s inbox.</p>
+    <a class="marketing-button" href="https://chromewebstore.google.com/detail/pindrop-%C2%B7-internal-feedba/aopnpokomijaodekmkmgiplpbpablgda?hl=en">
+     Add to Chrome <span aria-hidden="true">→</span>
+    </a>
+   </div>
+   <div class="preview">
+    <img src={extensionPreview} width="600" height="480" loading="lazy" alt="On Grove Records, Sam pins a note to an album: “Love how the vinyl peeks out of the sleeve. Can we try this on our album page?”" />
+   </div>
   </section>
   <RequestAccess />
  </main>
@@ -139,8 +154,23 @@
  .comment p{margin:10px 0;color:var(--ink)}
  .hint{text-align:center;font-size:13px;margin:24px 0}
  #how{max-width:1040px;margin:auto;display:grid;grid-template-columns:repeat(3,1fr);gap:5%;padding:80px 0 100px}
- article small{font:600 12px monospace;color:light-dark(#b0362b,#ff968c);letter-spacing:.09em}
+ article small,#chrome-extension small{font:600 12px monospace;color:light-dark(#b0362b,#ff968c);letter-spacing:.09em}
  h2{font-size:22px;letter-spacing:-.04em;margin:12px 0 8px}
+ hr{max-width:1040px;margin:0 auto}
+ #chrome-extension{
+  max-width:1040px;
+  margin:auto;
+  padding:clamp(48px,7vw,88px) 0;
+  display:grid;
+  grid-template-columns:1fr 1.15fr;
+  align-items:center;
+  gap:6%;
+ }
+ #extension-heading{font-size:clamp(min(30px,9vw),3.5vw,44px);line-height:1.12;text-wrap:balance}
+ #extension-heading span{white-space:nowrap}
+ #chrome-extension p{margin:20px 0 24px}
+ .preview{overflow:hidden;aspect-ratio:1.25;border:1px solid var(--rule);border-radius:var(--fn-radius)}
+ .preview img{display:block;width:100%;height:auto}
  @container (max-width:730px){
   [data-pin="1"]{--x:49%;--y:30%}
   [data-pin="2"]{--x:26%;--y:76%}
@@ -167,6 +197,8 @@
  }
  @media(max-width:850px){
   #how{grid-template-columns:1fr;gap:32px;padding:50px 0 65px}
+  #chrome-extension{grid-template-columns:1fr;gap:32px}
+  .preview{width:min(100%,540px);margin:auto}
  }
  @media(max-width:540px){
   .intro{padding:52px 0 40px}

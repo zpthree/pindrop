@@ -140,6 +140,7 @@
  .suggestions { flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 4px; }
  .suggestions span { overflow-wrap: anywhere; text-align: left; }
  .suggestions button {
+  border: 0;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;

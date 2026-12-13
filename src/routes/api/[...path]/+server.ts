@@ -101,7 +101,7 @@ const handler:RequestHandler=async(event)=>{
   const teams=root.organizations;
   if(path==='organizations'&&method==='GET'){
    const team=organization?.role==='admin'?await teams.team(organization.id):null;
-   const members=team?.members.filter(m=>!m.expiresAt||m.expiresAt>new Date());
+   const members=team?.members.filter(m=>!m.expiresAt||m.expiresAt>new Date()).map(({email,role,expiresAt})=>({email,role,expiresAt}));
    return reply({email:user.email,canCreate:!organization&&await teams.canCreate(user.email),invitations:identity.invitations,active:organization,members});
   }
   if(path==='organizations'&&method==='POST'){
@@ -156,6 +156,16 @@ const handler:RequestHandler=async(event)=>{
    try{await sendAccessApproval(email,portal);}
    catch{return reply({delivered:false});}
    return reply({delivered:true});
+  }
+  if(path==='notification-settings'&&(method==='GET'||method==='PATCH')){
+   if(method==='PATCH'){
+    if(body.organizationId!==organization.id||body.userId!==String(user._id))throw new Problem(409,'Account changed. Refresh and try again.');
+    if(body.scope==='organization')requireAdmin(user);
+    await teams.saveNotificationSettings(organization.id,user.email,body.scope,body.preferences);
+   }
+   const settings=await teams.notificationSettings(organization.id,user.email);
+   if(!settings)throw new Problem(403,'Organization membership required');
+   return reply(settings);
   }
   if(path==='notifications'&&method==='GET'){return reply(await store.listNotifications(user,url.searchParams));}
   if(path==='notifications/unread-count'&&method==='GET'){return reply({unreadCount:await store.unreadNotificationCount(user)});}

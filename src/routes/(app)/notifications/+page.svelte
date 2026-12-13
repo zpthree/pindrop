@@ -41,7 +41,8 @@
   { id: 'all', label: 'All' },
   { id: 'unread', label: 'Unread' },
   { id: 'mention', label: 'Mentions' },
-  { id: 'assignment', label: 'Assignments' }
+  { id: 'assignment', label: 'Assignments' },
+  { id: 'newIssue', label: 'New issues' }
  ] as const;
 
  function notificationUrl(item:Item) {
@@ -73,7 +74,10 @@
   if (currentFilter === 'assignment') {
    return { title: 'No assignments yet', body: 'When a piece of feedback is assigned to you, it will show up here.' };
   }
-  return { title: 'No notifications yet', body: 'Mentions and feedback assigned to you will show up here.' };
+  if (currentFilter === 'newIssue') {
+   return { title: 'No new issues yet', body: 'Turn on New issues under Account settings → Email notifications to follow all projects.' };
+  }
+  return { title: 'No notifications yet', body: 'Mentions, assignments, and new issue alerts will show up here.' };
  }
 
  async function toggleRead(item: Item) {
@@ -138,6 +142,7 @@
   {/each}
  </nav>
 
+ <a class="preferences" href="/settings/email-notifications">Email preferences</a>
  <button
   type="button"
   class="secondary mark-all-btn"
@@ -175,7 +180,7 @@
     <div class="notification-body">
      <div class="notification-headline">
       <span class="badge" class:mention={item.kind === 'mention'}>
-       {item.kind === 'mention' ? 'Mentioned' : 'Assigned'}
+       {item.kind === 'mention' ? 'Mentioned' : item.kind === 'newIssue' ? 'New issue' : 'Assigned'}
       </span>
       <p class="notification-summary">
        {#if item.actorId}
@@ -183,9 +188,9 @@
        {:else}
         <strong>{actorName(item)}</strong>
        {/if}
-       {item.kind === 'mention' ? ' mentioned you on ' : ' assigned '}
+       {item.kind === 'mention' ? ' mentioned you on ' : item.kind === 'newIssue' ? ' submitted ' : ' assigned '}
        <a class="report-link" href={notificationUrl(item)} onclick={(e) => openNotification(e, item)}>{item.reportTitle}</a>
-       {#if item.kind !== 'mention'}{' '}to you{/if}
+       {#if item.kind === 'assignment'}{' '}to you{/if}
       </p>
      </div>
 
@@ -282,6 +287,8 @@
   background: var(--fn-accent);
   color: var(--fn-accent-contrast, #ffffff);
  }
+
+ .preferences { margin-left:auto; font-size:13px }
 
  .mark-all-btn {
   padding: 8px 14px;
