@@ -1,5 +1,6 @@
 <script lang="ts">
- import {insertMention,mentionQuery as queryAtCaret} from '../../src/lib/mentions';
+ import {mentionMenu} from '../../src/lib/mention-menu';
+ import type {Participant} from '../../src/lib/mentions';
  import {statusLabels} from '../../src/lib/app/feedback';
  import PinRectangle from '../../src/lib/PinRectangle.svelte';
  import type {PinPosition} from '../../src/lib/pin-selection';
@@ -31,11 +32,9 @@
  let pageNumber=1,zoom=1,loading=true,busy=false,error='',notice='',documentId='';
  let title='',description='',placing=false,draft:(PinPosition & {pageNumber:number})|null=null,selected:Record<string,any>|null=null,comments:Record<string,any>[]=[],comment='';
  let profileBase='',connector='';
- let mentionable:Record<string,any>[]=[];
- let replyInput:HTMLTextAreaElement,caret=0;
- function trackCaret(){caret=replyInput.selectionStart;}
- $: mentionQuery=queryAtCaret(comment,caret);
- $: mentionSuggestions=mentionQuery===undefined?[]:mentionable.filter(person=>[person.username,person.firstName,person.lastName].some(value=>value?.toLowerCase().startsWith(mentionQuery!.toLowerCase()))).slice(0,6);
+ let mentionable:Participant[]=[];
+ let replyInput:HTMLTextAreaElement;
+ const searchGuests=(query:string,after:string)=>request('pdf-mentions',{id:selected?._id,query,after});
  let frame=0,peekUntil=0;
  function peek(){peekUntil=performance.now()+300;scheduleConnector();}
  function feedbackNumber(report:Record<string,any>){return report.feedbackNumber??'–';}
@@ -300,7 +299,11 @@
   {#if placing}<p class="info" role="status">Click to drop a pin or drag to select an area.</p>{/if}
   {#if draft}<small>The PDF stays local. Saved pins include a screenshot of the page.</small>{/if}
   {#if draft}<form onsubmit={(event)=>{event.preventDefault();save();}}><h3>New pin · Page {draft.pageNumber}</h3><label>Title<input bind:value={title} required maxlength="200"/></label><label>Details<textarea bind:value={description} rows="4" maxlength="10000"></textarea></label><div class="form-actions"><button disabled={busy||creating||!projectId||!canvases[draft.pageNumber]}>Save feedback</button><button type="button" class="secondary" disabled={busy} onclick={()=>draft=null}>Cancel</button></div></form>{/if}
-  {#if selected}<section class="selected-feedback"><h3><span class="feedback-number">{feedbackNumber(selected)}</span> {selected.title}</h3><p class="description">{selected.description}</p>{#each comments as entry}<div class="comment"><CommentMarkdown linkImages={!!entry.apiSubmitted} docId={entry._id} body={entry.body} mentions={entry.mentions||[]} {profileBase} /></div>{/each}<form onsubmit={(event)=>{event.preventDefault();reply();}}><label>Reply<textarea bind:this={replyInput} bind:value={comment} oninput={trackCaret} onkeyup={trackCaret} onclick={trackCaret} required maxlength="5000"></textarea></label>{#if mentionSuggestions.length}<div aria-label="Mention suggestions">{#each mentionSuggestions as person}<button type="button" onclick={()=>{comment=insertMention(replyInput,person.username);trackCaret();}}>@{person.username}</button>{/each}</div>{/if}<small>Type @ to tag a project participant.</small><button disabled={busy||creating||!projectId}>Post reply</button></form></section>{/if}
+  {#if selected}<section class="selected-feedback"><h3><span class="feedback-number">{feedbackNumber(selected)}</span> {selected.title}</h3><p class="description">{selected.description}</p>{#each comments as entry}<div class="comment"><CommentMarkdown linkImages={!!entry.apiSubmitted} docId={entry._id} body={entry.body} mentions={entry.mentions||[]} {profileBase} /></div>{/each}<form onsubmit={(event)=>{event.preventDefault();reply();}}><label>Reply<textarea bind:this={replyInput} bind:value={comment} required maxlength="5000"></textarea></label>
+   {#if replyInput}
+    <div class="mention-menu" use:mentionMenu={{input:replyInput,people:mentionable,search:searchGuests}} aria-label="Mention suggestions"></div>
+   {/if}
+   <small>Type @ to tag a project participant.</small><button disabled={busy||creating||!projectId}>Post reply</button></form></section>{/if}
   {#if resolvedCount}
    <label class="toggle">
     <input type="checkbox" checked={showResolved} onchange={event=>{

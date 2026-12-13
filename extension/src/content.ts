@@ -1,5 +1,5 @@
+import {mentionMenu} from '../../src/lib/mention-menu';
 import {pinBounds,scrollToPin,selectArea,positionMarker,viewportPin,type PinPosition} from '../../src/lib/pin-selection';
-import {insertMention,mentionQuery} from '../../src/lib/mentions';
 import {readIssueLocation} from '../../src/lib/issue-location';
 import {pinToolbar} from './pin-toolbar';
 import toolbarCSS from './pin-toolbar.css?raw';
@@ -239,16 +239,18 @@ import {pinPopoverPosition} from './pin-popover';
  }
 
  let popover:HTMLElement|null=null,popoverId='',detailRequest=0;
- function closePopover(returnFocus=false){const id=popoverId;popover?.remove();popover=null;popoverId='';detailRequest++;pins.forEach(p=>p.classList.remove('selected'));if(id&&!showResolved&&reports.some(r=>r._id===id&&r.status==='resolved'))renderPins();if(returnFocus)pins.get(id)?.focus();}
+ let picker:ReturnType<typeof mentionMenu>|undefined;
+ function closePopover(returnFocus=false){picker?.destroy();picker=undefined;const id=popoverId;popover?.remove();popover=null;popoverId='';detailRequest++;pins.forEach(p=>p.classList.remove('selected'));if(id&&!showResolved&&reports.some(r=>r._id===id&&r.status==='resolved'))renderPins();if(returnFocus)pins.get(id)?.focus();}
  function positionPopover(){
   if(!popover||!popoverId)return;
   const report=reports.find(r=>r._id===popoverId),target=report&&anchor(report);
   if(!target){closePopover();return;}
   const rect=pinBounds(target,report.pin),x=rect.left+rect.width*report.pin.x,y=rect.top+rect.height*report.pin.y;
-  if(rect.clipped||x<0||x>innerWidth||y<0||y>innerHeight){popover.style.visibility='hidden';return;}
+  if(rect.clipped||x<0||x>innerWidth||y<0||y>innerHeight){popover.style.visibility='hidden';picker?.place();return;}
   popover.style.visibility='visible';const box=popover.getBoundingClientRect();
   const position=pinPopoverPosition(x,y,box.width,box.height,innerWidth,innerHeight);
   popover.style.left=position.left+'px';popover.style.top=position.top+'px';
+  picker?.place();
  }
  async function detail(id:string,nearPin=false){
   closePopover();const request=++detailRequest;let destination:HTMLElement;
@@ -294,27 +296,15 @@ import {pinPopoverPosition} from './pin-popover';
    }
    if(!data.comments.length)destination.append(el('p','No comments yet.'));
    const input=el('textarea');input.placeholder='Add a comment';input.setAttribute('aria-label','Add a comment');input.maxLength=5000;
-   const suggestions=el('div');suggestions.setAttribute('aria-label','Mention suggestions');
-   function suggestMentions(){
-    suggestions.replaceChildren();
-    const query=mentionQuery(input.value,input.selectionStart);
-    if(query===undefined)return;
-    for(const person of (data.mentionable||[]).filter((p:{username?:string;firstName?:string;lastName?:string})=>
-     [p.username,p.firstName,p.lastName].some(value=>value?.toLowerCase().startsWith(query))
-    ).slice(0,6)){
-     suggestions.append(button('@'+person.username,()=>{
-      insertMention(input,person.username);
-      suggestions.replaceChildren();
-     }));
-    }
-   }
-   for(const event of ['input','keyup','click'])input.addEventListener(event,suggestMentions);
+   const suggestions=el('div');suggestions.className='mention-menu';suggestions.setAttribute('aria-label','Mention suggestions');
    const post=button('Post comment',()=>{if(!input.value.trim())return;post.disabled=true;void send({type:'comment',id,body:input.value}).then(()=>{if(current())return detail(id,nearPin);}).catch(e=>{if(current()){error(e.message,destination);post.disabled=false;}});});destination.append(input,suggestions,el('small','Type @ to tag a project participant.'),post);
+   picker=mentionMenu(suggestions,{input,people:data.mentionable||[],search:(query,after)=>send({type:'mentions',id,query,after})});
    if(nearPin)positionPopover();
   }catch(e){if(current()){error((e as Error).message,destination);if(nearPin)positionPopover();}}
  }
  document.addEventListener('keydown',event=>{
   if(event.key!=='Escape'||shadow.querySelector('.fn-select-menu:not([hidden])'))return;
+  if(picker?.dismiss()){event.preventDefault();event.stopPropagation();return;}
   if(popover){event.preventDefault();closePopover(true);}
   else if(picking||composer.isConnected){event.preventDefault();reset();}
   else if(toolbar.isConnected){event.preventDefault();closeToolbar();}

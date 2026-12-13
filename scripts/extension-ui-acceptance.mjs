@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {pathToFileURL} from 'node:url';
 const {chromium}=await import(process.env.PLAYWRIGHT_PATH?pathToFileURL(process.env.PLAYWRIGHT_PATH).href:'playwright');
-const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+const browser=await chromium.launch({headless:true,ignoreDefaultArgs:['--hide-scrollbars'],args:['--no-sandbox']});
 const script=await readFile('extension/dist/content.js','utf8');
 try {
  for(const mode of ['plain','native','custom','native-later']){
@@ -31,7 +31,18 @@ try {
      return {ok:true};
     }
     if(message.type==='status')return {error:'Status unavailable'};
-    if(message.type==='detail')return {report:window.fixtureReport,comments:[],mentionable:[{_id:'u1',username:'alex',email:'alex@example.test'}]};
+    if(message.type==='mentions'){
+     if(window.failSearch){window.failSearch=false;return {error:'Temporary failure'};}
+     if(window.searchGate)await window.searchGate;
+     const guests=Array.from({length:43},(_,i)=>({email:'guest'+String(i).padStart(2,'0')+'@example.test',guest:true}))
+      .filter(p=>p.email>message.after&&p.email.startsWith(message.query));
+     return {guests:guests.slice(0,40),next:guests.length>40?guests[39].email:undefined};
+    }
+    if(message.type==='detail'){
+     const mentionable=[{_id:'u1',username:'alex',email:'alex@example.test'}];
+     if(mode==='plain')for(let i=0;i<40;i++)mentionable.push({_id:'z'+i,username:'zed'+i,email:'zed'+i+'@example.test'});
+     return {report:window.fixtureReport,comments:[],mentionable};
+    }
     if(message.type==='refresh'&&window.failRefresh)throw Error('Refresh unavailable');
     if(message.type==='refresh')return {page:location.href,reports:[window.fixtureReport],projectName:'Fixture',projects:[{_id:'p1',name:'Fixture'},{_id:'p2',name:'Other'}],projectId:'p1',environment:'test'};
     return {ok:true};
@@ -163,7 +174,30 @@ try {
   assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('.popover textarea').value),'Reply inside the modal',mode+' reply focus');
   await page.keyboard.type(' @al');
   await page.waitForFunction(()=>window.feedbackShadow.querySelector('[aria-label="Mention suggestions"] button'));
-  await page.evaluate(()=>window.feedbackShadow.querySelector('[aria-label="Mention suggestions"] button').click());
+  const position=await page.evaluate(async()=>{
+   const root=window.feedbackShadow,input=root.querySelector('.popover textarea');
+   const menu=root.querySelector('[aria-label="Mention suggestions"]');
+   const original=input.value,first=menu.getBoundingClientRect();
+   input.value='Line one\n@al';input.dispatchEvent(new Event('input'));
+   const second=menu.getBoundingClientRect();
+   input.value='wrapped text '.repeat(50)+'@al';input.dispatchEvent(new Event('input'));
+   input.scrollTop=input.scrollHeight;input.dispatchEvent(new Event('scroll'));
+   if(!menu.matches(':popover-open'))throw Error('Missing picker at wrapped trigger');
+   input.scrollTop=0;input.dispatchEvent(new Event('scroll'));
+   if(menu.matches(':popover-open'))throw Error('Picker stayed open for scrolled-out trigger');
+   input.value=original;input.dispatchEvent(new Event('input'));
+   input.blur();window.dispatchEvent(new Event('resize'));
+   if(menu.matches(':popover-open'))throw Error('Picker reopened after blur');
+   input.focus();
+   // The resize also moves the pinned card on the next frame.
+   await new Promise(requestAnimationFrame);
+   const moved=menu.getBoundingClientRect(),box=input.getBoundingClientRect();
+   if(moved.top<box.top||moved.top>box.bottom)throw Error('Picker did not follow the moved card');
+   const button=menu.querySelector('button').getBoundingClientRect();
+   return {dx:first.left-second.left,dy:second.top-first.top,x:button.left+button.width/2,y:button.top+button.height/2};
+  });
+  assert.ok(position.dx>50&&position.dy>10,mode+' picker follows the @ across lines '+JSON.stringify(position));
+  await page.mouse.click(position.x,position.y);
   assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('.popover textarea').value),'Reply inside the modal @alex ',mode+' mention insertion');
   assert.equal(await page.evaluate(()=>{
    const root=window.feedbackShadow,input=root.querySelector('.popover textarea');
@@ -175,8 +209,122 @@ try {
    if(root.querySelector('[aria-label="Mention suggestions"] button'))throw Error('Stale suggestion');
    input.setSelectionRange(9,9);input.click();
    root.querySelector('[aria-label="Mention suggestions"] button').click();
+   input.dispatchEvent(new KeyboardEvent('keyup',{key:'Enter'}));
+   if(root.querySelector('.mention-menu:popover-open'))throw Error('Picker reopened before whitespace');
    return input.value;
   }),'Hello @alex world');
+  if(mode==='native'){
+   const press=await page.evaluate(()=>{
+    const root=window.feedbackShadow,input=root.querySelector('.popover textarea');
+    window.searchGate=new Promise(resolve=>window.resumeSearch=resolve);
+    input.value='Held @';input.dispatchEvent(new Event('input'));
+    const box=root.querySelector('.mention-menu button').getBoundingClientRect();
+    return {x:box.left+10,y:box.top+10};
+   });
+   await page.mouse.move(press.x,press.y);
+   await page.mouse.down();
+   await page.evaluate(()=>{window.resumeSearch();window.searchGate=null;});
+   await page.waitForFunction(()=>window.feedbackShadow.querySelector('.mention-menu:popover-open')?.lastElementChild?.textContent==='More');
+   await page.mouse.up();
+   assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('.popover textarea').value),'Held @alex ');
+   // A context menu or a lost pointerup must not hold back results. An
+   // eventual cancel/release must leave focus wherever the user moved it.
+   for(const button of [2,0]){
+    await page.evaluate(button=>{
+     const root=window.feedbackShadow,input=root.querySelector('.popover textarea');
+     input.value='Lost '+button+' @';input.dispatchEvent(new Event('input'));
+     const target=root.querySelector('.mention-menu button');
+     target.dispatchEvent(new PointerEvent('pointerdown',{button,bubbles:true,isPrimary:true}));
+     if(button===2)target.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true}));
+    },button);
+    await page.waitForFunction(()=>window.feedbackShadow.querySelector('.mention-menu:popover-open')?.lastElementChild?.textContent==='More');
+    await page.evaluate(button=>{
+     const root=window.feedbackShadow,close=root.querySelector('.popover-close');
+     close.focus();
+     if(root.querySelector('.mention-menu:popover-open'))throw Error('Menu stuck open after blur');
+     window.dispatchEvent(new PointerEvent(button?'pointerup':'pointercancel',{button}));
+     if(root.activeElement!==close)throw Error('Release stole focus');
+     root.querySelector('.popover textarea').focus();
+    },button);
+   }
+   await page.evaluate(()=>{
+    const root=window.feedbackShadow,input=root.querySelector('.popover textarea');
+    input.value='Hello @alex world';input.dispatchEvent(new Event('input'));
+    window.failSearch=true;
+   });
+  }
+  await page.keyboard.press('End');
+  await page.keyboard.type(' @');
+  if(mode==='native'){
+   await page.waitForFunction(()=>window.feedbackShadow.querySelector('.mention-menu')?.lastElementChild?.textContent==='Retry guest search');
+   await page.evaluate(()=>window.feedbackShadow.querySelector('.mention-menu').lastElementChild.click());
+  }
+  await page.waitForFunction(()=>window.feedbackShadow.querySelector('.mention-menu')?.lastElementChild?.textContent==='More');
+  if(mode==='plain'){
+   await page.evaluate(()=>{
+    const menu=window.feedbackShadow.querySelector('.mention-menu');
+    if(menu.children.length!==41||menu.children[39].textContent!=='@zed38')throw Error('Expected 40 accounts before More');
+    menu.lastElementChild.click();
+   });
+   await page.waitForFunction(()=>window.feedbackShadow.querySelector('.mention-menu')?.lastElementChild?.textContent==='More');
+  }
+  const padding=await page.evaluate(()=>{
+   const root=window.feedbackShadow,menu=root.querySelector('.mention-menu');
+   const offset=menu.firstElementChild.textContent==='Previous'?1:0;
+   if(menu.children[offset].textContent!==(offset?'@zed39':'@alex')||menu.children[offset+1].textContent!=='@guest00@example.test')throw Error('Expected accounts before guests');
+   const bounds=menu.getBoundingClientRect();
+   if(bounds.height>221||menu.scrollHeight<=menu.clientHeight)throw Error('Picker should scroll');
+   const gutter=menu.offsetWidth-menu.clientWidth-2;
+   return {x:bounds.left+3,y:bounds.top+20,thumb:gutter?bounds.right-1-gutter/2:null};
+  });
+  if(padding.thumb!==null){
+   await page.mouse.move(padding.thumb,padding.y);
+   await page.mouse.down();
+   await page.mouse.move(padding.thumb,padding.y+70,{steps:10});
+   await page.mouse.up();
+   await page.waitForFunction(()=>window.feedbackShadow.querySelector('.mention-menu:popover-open')?.scrollTop>0);
+   await page.evaluate(()=>window.feedbackShadow.querySelector('.mention-menu').scrollTop=0);
+  }
+  await page.mouse.click(padding.x,padding.y);
+  await page.mouse.wheel(0,200);
+  await page.waitForFunction(()=>window.feedbackShadow.querySelector('.mention-menu:popover-open')?.scrollTop>0);
+  await page.evaluate(()=>{
+   const root=window.feedbackShadow,menu=root.querySelector('.mention-menu'),input=root.querySelector('.popover textarea');
+   if(root.activeElement!==input)throw Error('Padding click lost the caret');
+   const scroller=root.querySelector('.popover-content');
+   scroller.style.maxHeight='160px';scroller.scrollTop=0;scroller.dispatchEvent(new Event('scroll'));
+   if(menu.matches(':popover-open'))throw Error('Clipped picker still visible');
+   scroller.style.maxHeight='';scroller.dispatchEvent(new Event('scroll'));
+   if(!menu.matches(':popover-open'))throw Error('Picker did not return');
+   menu.lastElementChild.click();
+  });
+  await page.waitForFunction(()=>window.feedbackShadow.querySelector('.mention-menu')?.lastElementChild?.textContent==='@guest42@example.test');
+  if(mode==='plain'){
+   await page.evaluate(()=>window.feedbackShadow.querySelector('.mention-menu button').click());
+   await page.waitForFunction(()=>window.feedbackShadow.querySelector('.mention-menu')?.lastElementChild?.textContent==='More');
+   await page.evaluate(()=>{
+    const menu=window.feedbackShadow.querySelector('.mention-menu');
+    if(menu.children[1].textContent!=='@zed39')throw Error('Previous skipped last account page');
+    menu.firstElementChild.click();
+    if(menu.firstElementChild.textContent!=='@alex')throw Error('Previous skipped first account page');
+   });
+  }
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Shift');
+  assert.equal(await page.evaluate(()=>{
+   const root=window.feedbackShadow;
+   window.dispatchEvent(new Event('resize'));
+   if(root.querySelector('.mention-menu:popover-open'))throw Error('Escape did not persist');
+   return root.querySelector('.popover textarea')?.value;
+  }),'Hello @alex world @');
+  // A guest-only query has a short debounce with no visible rows.
+  await page.keyboard.type('G');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('.popover textarea')?.value),'Hello @alex world @G');
+  await page.keyboard.type('UEST42');
+  await page.waitForFunction(()=>window.feedbackShadow.querySelector('.mention-menu:popover-open button')?.textContent==='@guest42@example.test');
+  await page.evaluate(()=>window.feedbackShadow.querySelector('.mention-menu button').click());
+  assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('.popover textarea').value),'Hello @alex world @guest42@example.test ');
   await clickControl('Hide pins');
   assert.equal(await pinCount(),0);
   assert.equal(await page.evaluate(()=>window.feedbackShadow.querySelector('.popover')),null);
@@ -393,6 +541,7 @@ try {
     return {page:'file:///fixture/'+encodeURIComponent(filename),projects,projectId,projectName:projects.find(p=>p._id===projectId).name,canCreateProjects:true,reports};
    }
    if(message.type==='pdf-create-project')return window.created={_id:'p3',name:message.name};
+   if(message.type==='pdf-mentions')return {guests:[{guest:true,email:'alice@example.test'}].filter(p=>p.email.startsWith(message.query))};
    if(message.type==='pdf-detail')return {report:reports.find(item=>item._id===message.id),comments:[{body:'Review this section.'}],mentionable:[{username:'alex'}]};
    if(message.type==='pdf-create'){
     reports.push({...message,_id:'2',title:'Second page note',feedbackNumber:2,status:'in_progress',pdfPin:{...message.pdfPin,pageNumber:2,y:.5}});
@@ -497,8 +646,12 @@ try {
  await reply.fill('See \nexisting text');
  await reply.evaluate(input=>input.setSelectionRange(4,4));
  await file.keyboard.type('@al');
+ await control('@alice@example.test').waitFor();
+ assert.deepEqual(await sidebar.locator('.mention-menu button').allTextContents(),['@alex','@alice@example.test']);
  await control('@alex').click();
  assert.equal(await reply.inputValue(),'See @alex\nexisting text');
+ await reply.press('Shift');
+ assert.equal(await sidebar.locator('.mention-menu:popover-open').count(),0);
  await control('Close details').click();
  await checkHeader(980);
  await control('Settings').waitFor();

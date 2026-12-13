@@ -15,7 +15,7 @@ async function worker(reportData:any[]=[],pairing:{restoreDelays?:number[];unpai
  const tabs:any={1:{id:1,windowId:10,url:'https://project.test/a'},2:{id:2,windowId:10,url:'https://project.test/b'}};
  const storage=(data:any)=>({get:async(keys:any)=>keys===null?{...data}:typeof keys==='string'?{[keys]:data[keys]}:Object.fromEntries(keys.map((key:string)=>[key,data[key]])),set:async(values:any)=>Object.assign(data,JSON.parse(JSON.stringify(values))),remove:async(key:string|string[])=>{for(const item of Array.isArray(key)?key:[key])delete data[item];},clear:async()=>{for(const key of Object.keys(data))delete data[key];},setAccessLevel:async()=>{}});
  const chrome:any={permissions:{contains:async()=>pairing.hasPermission!==false,request:(value:any)=>{permissions.push(value);return pairing.permission?pairing.permission():Promise.resolve(true);}},commands:{onCommand:{addListener:(fn:any)=>{commandHandler=fn;}}},action:{setPopup:async(value:any)=>{popups.push(value.popup);},openPopup:async()=>{},onClicked:{addListener:(fn:any)=>{toolbarClick=fn;}}},runtime:{id:'extension',getURL:(path='')=> 'chrome-extension://extension/'+path,onStartup:{addListener:(fn:any)=>{startupHandler=fn;}},openOptionsPage:async()=>{},onMessage:{addListener:(fn:any)=>handler=fn},onMessageExternal:{addListener:(fn:any)=>externalHandler=fn}},storage:{local:storage(saved),session:storage(session)},scripting:{executeScript:async()=>{}},windows:{onFocusChanged:focused},tabs:{remove:async(id:number)=>{delete tabs[id];removed.fire(id);},create:async(values:any)=>{tabs[3]={id:3,windowId:10,...values};return tabs[3];},onUpdated:{addListener:(fn:any)=>{updatedHandler=fn;}},update:async(id:number,values:any)=>{if(values.url?.includes('/auth/extension-callback?')){assert.equal(tabs[id].url,'about:blank');assert.equal(session.pendingSignIn.tabId,id);assert.equal(session.pendingSignIn.state,new URL(values.url).searchParams.get('state'));}Object.assign(tabs[id],values);return tabs[id];},onActivated:activated,onRemoved:removed,query:async(query:any)=>query.active?[tabs[active]]:Object.values(tabs),get:async(id:number)=>({...tabs[id]}),sendMessage:async(id:number,message:any)=>{if(message.type==='resume-draft')return draft;if(message.type==='check-capture')return stable;messages.push({id,message});},captureVisibleTab:async()=>{captureHook();return 'data:image/png;base64,OTHER_TAB';}}};
- const fetch=async(url:string,options:any={})=>{requests.push({url,options});if(requestGate){requestStarted?.();await requestGate;}if(expired)return {ok:false,status:401,headers:new Headers({'content-type':'application/json'}),json:async()=>({error:'Authentication required'})};return {ok:true,headers:new Headers({'content-type':'application/json'}),json:async()=>{if(url.endsWith('/me'))return {user:{role:pairing.role||'member'}};if(options.method==='POST'&&url.endsWith('/projects')){const project={_id:'new-project',...JSON.parse(options.body)};pairing.projects=[...(pairing.projects||[{_id:'p1',name:'Project'}]),project];return project;}if(url.endsWith('/projects'))return pairing.projects||[{_id:'p1',name:'Project'}];if(url.includes('/reports?')){const params=new URL(url).searchParams;const offset=Number(params.get('offset')||0);return reportData.filter(r=>!r.projectId||r.projectId===params.get('projectId')).filter(r=>params.has('page')?r.page===params.get('page'):new URL(r.page).origin===params.get('origin')).slice(offset,offset+200);}if(/\/reports\/[^/?]+$/.test(url))return {report:reportData.find(r=>url.endsWith('/'+r._id)),comments:[]};if(options.method==='POST'&&url.endsWith('/reports')){const body=JSON.parse(options.body);posted.push(body);return body;}return [];}};};
+ const fetch=async(url:string,options:any={})=>{requests.push({url,options});if(requestGate){requestStarted?.();await requestGate;}if(expired)return {ok:false,status:401,headers:new Headers({'content-type':'application/json'}),json:async()=>({error:'Authentication required'})};return {ok:true,headers:new Headers({'content-type':'application/json'}),json:async()=>{if(url.endsWith('/me'))return {user:{role:pairing.role||'member'}};if(options.method==='POST'&&url.endsWith('/projects')){const project={_id:'new-project',...JSON.parse(options.body)};pairing.projects=[...(pairing.projects||[{_id:'p1',name:'Project'}]),project];return project;}if(url.endsWith('/projects'))return pairing.projects||[{_id:'p1',name:'Project'}];if(url.includes('/reports?')){const params=new URL(url).searchParams;const offset=Number(params.get('offset')||0);return reportData.filter(r=>!r.projectId||r.projectId===params.get('projectId')).filter(r=>params.has('page')?r.page===params.get('page'):new URL(r.page).origin===params.get('origin')).slice(offset,offset+200);}if(options.method==='POST'&&url.endsWith('/mentions'))return {report:reportData.find(r=>url.endsWith('/'+r._id+'/mentions')),guests:[]};if(/\/reports\/[^/?]+$/.test(url))return {report:reportData.find(r=>url.endsWith('/'+r._id)),comments:[]};if(options.method==='POST'&&url.endsWith('/reports')){const body=JSON.parse(options.body);posted.push(body);return body;}return [];}};};
  const source=await readFile(new URL('../extension/src/background.ts',import.meta.url),'utf8');
  vm.runInNewContext(ts.transpileModule(source.replace('import.meta.env.VITE_PORTAL_ORIGIN',JSON.stringify('https://portal.test')),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{chrome,crypto,fetch,URL,URLSearchParams,Headers,console,setTimeout:pairing.restoreDelays?((resume:()=>void,ms:number)=>{pairing.restoreDelays!.push(ms);resume();}):setTimeout,exports:{}});
  const send=(message:any,id?:number)=>new Promise<any>(resolve=>handler(message,id?{id:'extension',tab:tabs[id],frameId:0}:{id:'extension'},resolve));
@@ -159,6 +159,20 @@ test('navigation restores pin visibility, without activating unrelated sites or 
  assert.equal(w.messages.at(-1).message.pinsVisible,false);
  let count=w.messages.length;w.navigate('https://other.test/');await w.complete();assert.equal(w.messages.length,count);
  w.setActive(2);await w.complete();assert.equal(w.messages.length,count);
+});
+test('mention searches stay on the active site and project and use the report endpoint',async()=>{
+ const w=await worker([
+  {_id:'a',page:'https://project.test/a',projectId:'p1'},
+  {_id:'b',page:'https://project.test/a',projectId:'p2'},
+  {_id:'c',page:'https://other.test/a',projectId:'p1'}
+ ]);
+ await w.activate();
+ const search=(id:string)=>w.send({type:'mentions',id,query:'ali',after:''},1);
+ assert.deepEqual((await search('a')).guests,[]);
+ assert.equal(w.requests.at(-1).url,'https://portal.test/api/reports/a/mentions');
+ assert.deepEqual(JSON.parse(w.requests.at(-1).options.body),{query:'ali',after:''});
+ assert.match((await search('b')).error,/another project/);
+ assert.match((await search('c')).error,/not on this website/);
 });
 test('clicking other-page feedback navigates and focuses that report after loading',async()=>{
  const report={_id:'r2',page:'https://project.test/b',environment:'production'};
@@ -385,6 +399,26 @@ test('file viewer only accepts accessible projects',async()=>{
  assert.equal((await w.sendViewer({type:'pdf-context',projectId:'p2'})).projectName,'Two');
  await w.sendViewer({type:'pdf-note',title:'File note',page:'file:///other.pdf'});
  assert.equal(w.posted[0].page,page);assert.equal(w.posted[0].projectId,'p2');
+});
+
+test('PDF mention searches verify the viewer, pairing, file and selected project in a single request',async()=>{
+ const page='file:///D:/Shared/Book.pdf';
+ const w=await worker([{_id:'ok',page,projectId:'p1'},{_id:'other',page:'file:///D:/Other.pdf',projectId:'p1'},{_id:'wrong',page,projectId:'p2'}]);
+ w.navigate(page);
+ await w.send({type:'pdf-open',expectedPage:page});
+ const message={type:'pdf-mentions',id:'ok',query:'al',after:'alex@example.org'};
+ const start=w.requests.length;
+ assert.match((await w.send(message,1)).error,/PDF viewer required/);
+ assert.match((await w.sendViewer({...message,projectId:'p2'})).error,/Choose a project/);
+ assert.deepEqual((await w.sendViewer(message)).guests,[]);
+ assert.equal(w.requests.length,start+1);
+ const {url,options}=w.requests.at(-1);
+ assert.equal(url,'https://portal.test/api/reports/ok/mentions');
+ assert.equal(options.method,'POST');
+ assert.deepEqual(JSON.parse(options.body),{query:message.query,after:message.after});
+ for(const id of ['wrong','other'])assert.match((await w.sendViewer({...message,id})).error,/another file/);
+ w.saved.token='changed';
+ assert.match((await w.sendViewer(message)).error,/Pairing changed/);
 });
 
 test('PDF viewer is bound to its source file and pairing, not arbitrary message URLs',async()=>{

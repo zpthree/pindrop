@@ -357,6 +357,14 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
    const s=(await chrome.storage.session.get('pdf:'+sender.tab.id))['pdf:'+sender.tab.id] as Activation|undefined;
    if(!s)throw new Error('Reopen Review PDF from the file tab.');
    await verifyPairing(s);
+   if(message.type==='pdf-mentions'){
+    // The authenticated search already checks the report and project in
+    // this organization. Bind its response to the viewer's exact file.
+    if(!s.projectId||message.projectId&&message.projectId!==s.projectId)throw new Error('Choose a project you can access.');
+    const result=await api('reports/'+encodeURIComponent(message.id)+'/mentions','POST',{query:message.query,after:message.after},s);
+    if(result.report.page!==s.page||result.report.projectId!==s.projectId)throw new Error('Feedback belongs to another file.');
+    return result;
+   }
    const projects=await api('projects','GET',undefined,s);
    if(message.type==='pdf-create-project'){
     const account=await api('me','GET',undefined,s);
@@ -392,7 +400,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     const path='reports/'+encodeURIComponent(message.id);
     const detail=await api(path,'GET',undefined,s);
     if(detail.report.page!==s.page||detail.report.projectId!==s.projectId)throw new Error('Feedback belongs to another file.');
-    return message.type==='pdf-detail'?detail:api(path+'/comments','POST',{body:message.body},s);
+    return message.type==='pdf-comment'?api(path+'/comments','POST',{body:message.body},s):detail;
    }
    throw new Error('Unknown PDF request');
   }
@@ -534,12 +542,14 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
    if(latest?.page===s.page&&latest.token===s.token)await chrome.storage.session.set({[contextKey(tab.id!)]:{...latest,reportProjectId:projectId}});
    return report;
   }
-  if(['detail','comment','status','navigate'].includes(message.type)){
+  if(['detail','comment','status','navigate','mentions'].includes(message.type)){
    // activation() already verified this tab and its current pairing.
-   const detail=await api('reports/'+encodeURIComponent(message.id),'GET',undefined,s);
+   const path='reports/'+encodeURIComponent(message.id);
+   const detail=message.type==='mentions'?await api(path+'/mentions','POST',{query:message.query,after:message.after},s):await api(path,'GET',undefined,s);
    if(new URL(detail.report.page).origin!==new URL(tab.url!).origin)throw new Error('Feedback is not on this website');
    if(message.type==='navigate'){await chrome.storage.session.set({[contextKey(tab.id!)]:{...s,pendingReport:message.id}});await chrome.tabs.update(tab.id!,{url:detail.report.page});return {ok:true};}
-   if(message.type==='detail')return detail;
+   if(message.type==='mentions'&&detail.report.projectId!==(s.reportProjectId||s.projectId))throw new Error('Feedback belongs to another project.');
+   if(message.type==='detail'||message.type==='mentions')return detail;
    if(message.type==='comment')return api('reports/'+encodeURIComponent(message.id)+'/comments','POST',{body:message.body},s);
    return api('reports/'+encodeURIComponent(message.id),'PATCH',{status:message.status},s);
   }

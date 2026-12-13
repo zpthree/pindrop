@@ -274,6 +274,74 @@ try {
   await checkAppHeader();
   await fits();
  }
+ // Use the real report-scoped guest search, including mobile edge clamping.
+ const write = async (path,data,method='POST') => {
+  const response=await page.request.fetch(origin+'/api/'+path,{method,headers:{Origin:origin},data});
+  assert.ok(response.ok(),path+' '+response.status());
+  return response.json();
+ };
+ const project=await write('projects',{name:'Mention fixture'});
+ await write('projects/'+project._id,{visitorFeedback:true},'PATCH');
+ await write('visitor-feedback/'+project._id,{title:'Guest note',page:'https://fixture.test/',email:'guest@example.test'});
+ const issue=await write('reports',{projectId:project._id,title:'Test mentions',page:'https://fixture.test/',environment:'production'});
+ await page.setViewportSize({width:390,height:800});
+ await page.goto(origin+'/inbox/'+issue._id,{waitUntil:'networkidle'});
+ const composer=page.getByPlaceholder('Add a comment…');
+ await composer.fill('Please check the comments @');
+ const menu=page.locator('.mention-menu:popover-open');
+ await menu.getByText('@guest@example.test',{exact:true}).waitFor();
+ const labels=await menu.locator('button > span:last-child').allTextContents();
+ assert.equal(labels.length,2);
+ assert.equal(labels[1],'@guest@example.test');
+ const bounds=await menu.boundingBox();
+ assert.ok(bounds.x>=7&&bounds.x+bounds.width<=383);
+ // Scroll the page while the trigger stays visible. The menu should
+ // remain just beyond the first line of the textarea in viewport space.
+ await composer.evaluate(input=>{
+  document.body.style.paddingBottom='100vh';
+  input.scrollIntoView({block:'center'});
+ });
+ for(const delta of [75,-40]){
+  const distance=await composer.evaluate(async(input,delta)=>{
+   window.scrollBy(0,delta);
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   if(scrollY<=0)throw Error('Expected a scrolled page');
+   const box=input.getBoundingClientRect(),style=getComputedStyle(input);
+   const lineTop=box.top+input.clientTop+parseFloat(style.paddingTop)-input.scrollTop;
+   const picker=document.querySelector('.mention-menu:popover-open').getBoundingClientRect();
+   return picker.top-lineTop-parseFloat(style.lineHeight);
+  },delta);
+  assert.ok(Math.abs(distance-6)<6,'picker gap from scrolled line '+distance);
+ }
+ await page.evaluate(()=>document.body.style.paddingBottom='');
+ await composer.press('Escape');
+ await composer.press('Shift');
+ assert.equal(await menu.count(),0);
+ assert.equal(await composer.inputValue(),'Please check the comments @');
+ await composer.fill('Hello @GUE world');
+ await composer.evaluate(input=>input.setSelectionRange(10,10));
+ await composer.press('Shift');
+ await menu.getByText('@guest@example.test',{exact:true}).click();
+ assert.equal(await composer.inputValue(),'Hello @guest@example.test world');
+ assert.equal(await menu.count(),0);
+ await click('Preview');
+ await page.locator('.preview a.mention').filter({hasText:'@guest@example.test'}).waitFor();
+ await click('Post comment');
+ await composer.waitFor();
+ await page.locator('a.mention').filter({hasText:'@guest@example.test'}).waitFor();
+ const edit=page.getByRole('button',{name:'Edit comment'});
+ await edit.waitFor();
+ const commentId=await edit.evaluate(button=>button.closest('[id^="comment-"]').id.slice('comment-'.length));
+ await edit.click();
+ const editor=page.locator('form').filter({has:page.getByRole('button',{name:'Save changes'})});
+ await editor.locator('textarea').fill('Check '+labels[0]);
+ const previewRequest=page.waitForRequest(req=>req.url().endsWith('/reports/'+issue._id+'/mentions')&&req.postDataJSON()?.preview);
+ await editor.getByRole('button',{name:'Preview'}).click();
+ assert.equal((await previewRequest).postDataJSON().commentId,commentId);
+ await editor.locator('.preview a.mention').filter({hasText:labels[0]}).waitFor();
+ await editor.getByRole('button',{name:'Cancel'}).click();
+ await page.setViewportSize({width:1280,height:900});
+ await page.goto(origin+'/inbox',{waitUntil:'networkidle'});
  await page.emulateMedia({colorScheme:'dark'});
  await checkAppHeader();
  await page.emulateMedia({colorScheme:'light'});
