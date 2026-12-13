@@ -85,6 +85,13 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.equal((await mint({...web,Cookie:''})).status,401);
   const page=await fetch(origin+callback,{headers:web});
   assert.equal(page.status,200);
+  const html=await page.text();
+  assert.match(html,/class="wordmark".*pindrop/s);
+  assert.match(html,/class="mountain-landscape"/);
+  assert.match(html,/Connect extension/);
+  assert.match(html,/admin\\u0040example\.test/);
+  assert.ok(!html.includes('admin@example.test'));
+  assert.match(page.headers.get('content-security-policy')!,/default-src 'none'/);
   assert.equal(page.headers.get('referrer-policy'),'no-referrer');
   assert.match(page.headers.get('cache-control')!,/no-store/);
   assert.equal((await mint(web,{...binding,userId:'bad'})).status,409);
