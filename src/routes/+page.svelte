@@ -93,31 +93,11 @@
   border:2px solid var(--rule);
   border-radius:calc(var(--fn-radius) + var(--bezel) + 2px);
  }
- @keyframes grow-monitor{
-  from{scale:var(--start-scale,.86)}
-  to{scale:var(--end-scale,1.05)}
+ @media (width < 1160px){
+  .example{scale:1.05}
  }
- @media (prefers-reduced-motion:no-preference){
-  @supports (animation-timeline:scroll(root block)) and (animation-range:0px 420px){
-   .example{
-    animation:grow-monitor auto linear both;
-    animation-timeline:scroll(root block);
-    animation-range:0px clamp(220px,35vw,420px);
-   }
-   @media (min-width:1160px){
-    .example{
-     /* Reserve the full height so scrolling doesn't move the sections below. */
-     --monitor-width:min(var(--shell-max-width),clamp(80vw,1152px,90vw));
-     max-width:var(--monitor-width);
-     transform-origin:top center;
-     --start-scale:.75;
-     --end-scale:1;
-    }
-    @supports (scale:calc(1px / 1px)){
-     .example{--start-scale:calc(857px / var(--monitor-width))}
-    }
-   }
-  }
+ @media (min-width:1160px){
+  .example{max-width:min(var(--shell-max-width),clamp(80vw,1152px,90vw))}
  }
  .browser{
   container-type:inline-size;
