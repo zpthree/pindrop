@@ -13,9 +13,10 @@ export const load:PageLoad=async({fetch,url,parent,depends})=>{
  const params=new URLSearchParams(Object.entries(filters).filter(([,value])=>value));
  if(!filters.status)params.set('status','unresolved');
  const pageNumber=requestedPage(url);
+ const pageSize=20;
  params.set('paginated','1');
- params.set('offset',String((pageNumber-1)*50));
- params.set('limit','50');
+ params.set('offset',String((pageNumber-1)*pageSize));
+ params.set('limit',String(pageSize));
  const {reports,total,limit}=await loadApi(fetch,'reports?'+params,url);
  checkLastPage(url,pageNumber,total,limit);
  return {users:await withPeople(fetch,url,users,reports.map((report:{reporterId:string})=>report.reporterId)),reports,total,limit,pageNumber,filters};
