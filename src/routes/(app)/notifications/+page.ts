@@ -1,7 +1,7 @@
 import { checkLastPage, loadApi, requestedPage } from '#lib/app/api.ts';
 import type { PageLoad } from './$types';
 
-const VALID_FILTERS = new Set(['all', 'unread', 'mention', 'assignment']);
+const VALID_FILTERS = new Set(['all', 'unread', 'mention', 'assignment', 'newIssue']);
 
 export const load: PageLoad = async ({ fetch, url, parent, depends }) => {
  await parent();

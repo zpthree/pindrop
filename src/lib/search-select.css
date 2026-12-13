@@ -5,7 +5,7 @@ button.fn-select{display:flex;align-items:center;justify-content:space-between;g
 .fn-select:focus-visible,.fn-select[aria-expanded=true]{outline:2px solid var(--fn-focus);outline-offset:1px}
 .fn-select:disabled{opacity:.5;cursor:default}
 .fn-select-menu{position:fixed;inset:auto;margin:0;box-sizing:border-box;padding:6px;border:1px solid var(--fn-border);border-radius:var(--fn-radius);background:var(--fn-surface);color:var(--fn-ink);box-shadow:0 12px 36px #2b12142b;z-index:2147483647;overflow:hidden;font:14px/1.5 system-ui;pointer-events:auto}
-.fn-select-menu[hidden]{display:none!important}
+button.fn-select[hidden],.fn-select-menu[hidden]{display:none!important}
 .fn-select-menu::backdrop{background:transparent;pointer-events:none}
 .fn-select-menu input{box-sizing:border-box;display:block;width:100%;min-width:0;height:auto;margin:0 0 6px;padding:9px 10px;border:1px solid var(--fn-border);border-radius:6px;background:var(--fn-canvas);color:var(--fn-ink);font:inherit}
 .fn-select-menu input:focus{outline:2px solid var(--fn-focus);outline-offset:-2px}

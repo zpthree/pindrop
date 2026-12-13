@@ -1,10 +1,12 @@
+import { reschedule } from './notification-email.js';
+import { events, personalEvents, effectiveFrequency, frequencies, inherited, initialDefaults, type NotificationSettings, type Overrides, type Preferences } from '../notification-settings.js';
 import { MongoServerError, ObjectId, type Db } from 'mongodb';
 import { allowedEmail, normalizeEmail, Problem, textInput } from './policy.js';
 
 export const ORIGINAL_ORG = '000000000000000000000001';
 type Role = 'admin' | 'member';
-type Seat = { email: string; role: Role; expiresAt?: Date };
-type Organization = { _id: string; name: string; members: Seat[]; bootstrapped: boolean };
+type Seat = { email: string; role: Role; expiresAt?: Date; notifications?: Overrides };
+type Organization = { _id: string; name: string; members: Seat[]; bootstrapped: boolean; notifications?: Preferences };
 type AccessRequest = { email: string; requestedAt: Date; approvedAt?: Date };
 
 export function isSiteOwner(email: string, team?: {id: string; role: string}) {
@@ -176,6 +178,61 @@ export class Organizations {
   return team?.members[0].role;
  }
 
+ async newIssueSubscribers(id: string) {
+  const team = await this.teams.findOne({ _id: id, 'members.notifications.newIssue': { $in: ['live','hourly','daily'] } },
+   { projection: { 'members.email': 1, 'members.notifications.newIssue': 1, 'members.expiresAt': 1 } });
+  const subscribers = new Map<string, Exclude<typeof frequencies[number], 'off'>>();
+  for (const member of team?.members ?? []) {
+   const frequency = member.notifications?.newIssue;
+   if (!member.expiresAt && frequency && frequency !== 'off') subscribers.set(member.email, frequency);
+  }
+  return subscribers;
+ }
+
+ async notificationSettings(id: string, email: string): Promise<NotificationSettings | null> {
+  const team = await this.teams.findOne({ _id: id, members: { $elemMatch: { email, expiresAt: { $exists: false } } } },
+   { projection: { notifications: 1, 'members.$': 1 } });
+  if (!team) return null;
+  return { defaults: team.notifications ?? initialDefaults, personal: { ...inherited, ...team.members[0].notifications } };
+ }
+
+ async saveNotificationSettings(id: string, email: string, scope: unknown, input: unknown) {
+  if (scope !== 'organization' && scope !== 'personal') throw new Problem(400, 'Invalid notification scope');
+  const allowed: readonly unknown[] = scope === 'personal' ? [...frequencies, 'inherit'] : frequencies;
+  if (!input || typeof input !== 'object' || !('mention' in input) || !('assignment' in input)
+   || !allowed.includes(input.mention) || !allowed.includes(input.assignment)) {
+   throw new Problem(400, 'Choose a frequency for mentions and assignments');
+  }
+  if ('newIssue' in input && (scope !== 'personal' || !(frequencies as readonly unknown[]).includes(input.newIssue))) {
+   throw new Problem(400, 'Choose a personal frequency for new issues');
+  }
+  const values = { mention: input.mention, assignment: input.assignment };
+  const result = scope === 'organization'
+   ? await this.teams.updateOne({ _id: id, members: { $elemMatch: adminSeat(email) } },
+      { $set: { notifications: values as Preferences } })
+   : await this.teams.updateOne({ _id: id, members: { $elemMatch: { email, expiresAt: { $exists: false } } } },
+      { $set: { 'members.$.notifications.mention': values.mention,
+       'members.$.notifications.assignment': values.assignment,
+       ...('newIssue' in input ? { 'members.$.notifications.newIssue': input.newIssue } : {}) } });
+  if (!result.matchedCount) throw new Problem(403, 'Your organization access has changed');
+  const team = await this.team(id);
+  const members = team.members.filter(m => !m.expiresAt && (scope === 'organization' || m.email === email));
+  const users = await this.db.collection('users').find({ email: { $in: members.map(m => m.email) }, guest: { $ne: true },
+   mergedInto: { $exists: false } }, { projection: { email: 1 } }).toArray();
+  const ids = new Map(users.map(user => [user.email, String(user._id)]));
+  const defaults = team.notifications ?? initialDefaults;
+  const changedAt = new Date();
+  for (const {kind} of scope === 'personal' ? personalEvents : events) {
+   const targets = members.filter(m => scope === 'personal' || (m.notifications ?? inherited)[kind] === 'inherit');
+   const recipients = targets.flatMap(m => ids.has(m.email) ? [ids.get(m.email)!] : []);
+   if (!recipients.length) continue;
+   const frequency = effectiveFrequency({ defaults, personal: targets[0].notifications ?? inherited }, kind);
+   await reschedule(this.db, { organizationId: id, recipientId: { $in: recipients }, kind,
+    'delivery.dueAt': { $exists: true }, 'delivery.claim': { $exists: false },
+    'delivery.frequency': { $ne: frequency } }, frequency, changedAt);
+  }
+ }
+
  async rename(id: string, actor: string, name: unknown) {
   const result = await this.teams.updateOne({ _id: id, members: { $elemMatch: adminSeat(actor) } }, { $set: { name: nameInput(name) } });
   if (!result.matchedCount) throw new Problem(403, 'Admin role required');
@@ -219,7 +276,10 @@ export class Organizations {
   // come back to life if the person rejoins or becomes an admin again.
   if (role !== 'admin') {
    const account = await this.db.collection('users').findOne({ email }, { projection: { _id: 1 } });
-   if (account && role === null) await this.db.collection('sessions').deleteMany({ userId: account._id });
+   if (account && role === null) {
+    await this.db.collection('sessions').deleteMany({ userId: account._id });
+    await this.db.collection('notifications').updateMany({ organizationId: id, recipientId: String(account._id), 'delivery.dueAt': { $exists: true } }, { $unset: { delivery: '' } });
+   }
    if (account) await this.db.collection('apiKeys').updateMany(
     { organizationId: id, createdBy: account._id, revokedAt: { $exists: false } }, { $set: { revokedAt: new Date() }, $unset: { mcpSlot: '' } });
   }

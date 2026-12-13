@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 480" font-family="system-ui, sans-serif" fill="#222126">
+ <defs>
+  <linearGradient id="vinyl" x2="1" y2="1">
+   <stop stop-color="#111019"/><stop offset=".42" stop-color="#46434b"/><stop offset=".6" stop-color="#18171b"/><stop offset="1" stop-color="#353339"/>
+  </linearGradient>
+  <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%">
+   <feDropShadow dx="0" dy="6" stdDeviation="8" flood-color="#362019" flood-opacity=".19"/>
+  </filter>
+ </defs>
+ <rect width="600" height="480" fill="#f6f2e8"/>
+ <rect width="600" height="50" fill="#fff"/>
+ <g fill="#d0ccd0"><circle cx="21" cy="25" r="5"/><circle cx="38" cy="25" r="5"/><circle cx="55" cy="25" r="5"/></g>
+ <rect x="86" y="9" width="425" height="32" rx="9" fill="#f4f3f5"/>
+ <text x="299" y="30" font-size="15" text-anchor="middle">grove.records.example / new</text>
+ <path d="M544 17v16m-8-8h16m14-8h16m-16 8h16m-16 8h16" fill="none" stroke="#666" stroke-width="2"/>
+ <text x="30" y="98" font-family="Georgia, serif" font-weight="bold" font-size="37" letter-spacing="-2">Grove Records</text>
+ <path d="M30 118H570" stroke="#222126"/>
+ <text x="32" y="155" font-size="14" font-weight="700" letter-spacing="2">NEW RELEASES</text>
+ <!-- Record and printed sleeve -->
+ <g filter="url(#shadow)">
+  <circle cx="240" cy="271" r="99" fill="url(#vinyl)"/>
+  <path d="M240 179a92 92 0 1 1 0 184a92 92 0 1 1 0-184M240 190a81 81 0 1 1 0 162a81 81 0 1 1 0-162M240 204a67 67 0 1 1 0 134a67 67 0 1 1 0-134M240 218a53 53 0 1 1 0 106a53 53 0 1 1 0-106" stroke="#ffffff" stroke-opacity=".19" fill="none"/>
+  <circle cx="240" cy="271" r="35" fill="#ff7847"/>
+  <circle cx="240" cy="271" r="5" fill="#f6f2e8"/>
+  <rect x="32" y="170" width="202" height="202" fill="#ff7646"/>
+  <circle cx="133" cy="271" r="65" fill="#ffeab3"/>
+  <path fill="#413584" d="M32 260Q74 223 133 268T234 260V372H32Z"/>
+  <path fill="#afa5ff" d="M32 291Q79 259 133 297T234 288V372H32Z"/>
+  <path fill="#27224a" d="M32 328Q77 285 138 325T234 319V372H32Z"/>
+  <text x="133" y="203" text-anchor="middle" font-family="Georgia, serif" font-style="italic" font-size="26">Low Tide</text>
+  <text x="133" y="358" fill="#fff" font-size="10" text-anchor="middle" letter-spacing="4">MIRA VALE</text>
+ </g>
+ <text x="32" y="413" font-weight="700" font-size="23">Low Tide</text>
+ <text x="32" y="441" font-size="18">Mira Vale · 12″ LP</text>
+ <!-- Extension toolbar and pinned comment -->
+ <g filter="url(#shadow)">
+  <!-- Match the two rows in extension/src/pin-toolbar.css. -->
+  <g transform="translate(360 65) scale(1.09)" fill="white">
+   <rect width="202" height="78" rx="9" fill="#2b2b2e" fill-opacity=".94" stroke="white" stroke-opacity=".125"/>
+   <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" x="12" y="11.5" width="20" height="20" fill="#ed020a" aria-hidden="true">
+ <path d="M1 16a15 15 0 1 1 15 15h-3.5v-6.708A9 9 0 1 0 7 16v10l-3.95 3.95A1.2 1.2 0 0 1 1 29.1Z M12.5 16a3.5 3.5 0 1 1 7 0 3.5 3.5 0 1 1-7 0Z"/>
+</svg>
+   <text x="37" y="27" font-size="16" font-weight="750" letter-spacing="-.03em">pindrop</text>
+   <svg x="140.5" y="12.5" width="18" height="18" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="#eee" aria-hidden="true" data-slot="icon">  <path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28Z"/>  <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/></svg>
+   <svg x="171.5" y="12.5" width="18" height="18" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#eee" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+   <rect x="7" y="41" width="92" height="30" rx="5" fill-opacity=".11"/>
+   <g text-anchor="middle" font-size="13">
+    <text x="53" y="61" font-weight="650">Drop pin</text>
+    <text x="149" y="61" font-weight="500">Hide pins</text>
+   </g>
+  </g>
+  <circle cx="303" cy="252" r="20" fill="#ed4437" stroke="white" stroke-width="3"/>
+  <text x="303" y="259" font-size="20" text-anchor="middle" fill="white" font-weight="bold">1</text>
+  <rect x="344" y="164" width="236" height="232" rx="14" fill="white"/>
+  <path d="M345 240L333 252L345 264Z" fill="white"/>
+ </g>
+ <circle cx="381" cy="201" r="18" fill="#ffe1d6"/>
+ <text x="381" y="206" font-weight="700" font-size="13" text-anchor="middle">SR</text>
+ <text x="409" y="207" font-weight="700" font-size="17">Sam Rivera</text>
+ <text x="364" y="250" font-size="18">
+  <tspan>Love how the vinyl</tspan>
+  <tspan x="364" dy="25">peeks out of the</tspan>
+  <tspan x="364" dy="25">sleeve. Can we try</tspan>
+  <tspan x="364" dy="25">this on our album</tspan>
+  <tspan x="364" dy="25">page?</tspan>
+ </text>
+</svg>

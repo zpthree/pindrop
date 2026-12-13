@@ -68,16 +68,19 @@ export function searchSelect(select:HTMLSelectElement,_value?:unknown){
   if(focus&&button.isConnected)button.focus({preventScroll:true});
  }
  function show(){
-  if(button.disabled||open)return;
+  if(button.disabled||button.hidden||open)return;
   open=true;menu.hidden=false;button.setAttribute('aria-expanded','true');search.value='';render();
   if(typeof menu.showPopover==='function')menu.showPopover();place();search.focus({preventScroll:true});
  }
  function sync(){
   if(destroyed)return;
+  button.hidden=select.hidden;
+  const description=select.getAttribute('aria-describedby');
+  if(description)button.setAttribute('aria-describedby',description);else button.removeAttribute('aria-describedby');
   button.disabled=select.disabled;button.setAttribute('aria-label',name());search.setAttribute('aria-label','Search '+name());
   list.setAttribute('aria-label',name());button.setAttribute('aria-required',String(select.required));
   label.textContent=select.selectedOptions[0]?.text||'Choose an option';
-  if(select.disabled)close();else if(open)render();
+  if(select.disabled||select.hidden)close();else if(open)render();
  }
  function key(event:KeyboardEvent){
   if(event.key==='Escape'&&open){event.preventDefault();event.stopPropagation();close(true);return;}
@@ -107,7 +110,7 @@ export function searchSelect(select:HTMLSelectElement,_value?:unknown){
  if(root instanceof ShadowRoot){root.addEventListener('pointerdown',outside,true);root.addEventListener('focusin',outside,true);}
  window.addEventListener('resize',place);document.addEventListener('scroll',place,true);
  window.visualViewport?.addEventListener('resize',place);window.visualViewport?.addEventListener('scroll',place);
- const observer=new MutationObserver(sync);observer.observe(select,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['disabled','label','selected','required']});
+ const observer=new MutationObserver(sync);observer.observe(select,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['hidden','aria-describedby','aria-label','disabled','label','selected','required']});
  function reset(){queueMicrotask(sync);}select.form?.addEventListener('reset',reset);
  function dialogClosed(){close();}dialog?.addEventListener('close',dialogClosed);
  sync();

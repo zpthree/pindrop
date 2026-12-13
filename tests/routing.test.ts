@@ -121,7 +121,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   assert.doesNotMatch(directory,/Original workspace|Switch or manage organizations|href="\/organizations"/);
   response=await fetch(origin+detail,{redirect:'manual'});assert.equal(response.status,303);
   assert.equal(new URL(response.headers.get('location')!,origin).searchParams.get('next'),detail);
-  for(const [path,title] of [['/projects','Routing website'],['/notifications','No notifications yet'],['/settings/profile','Update your profile info'],['/settings/appearance','Choose light, dark, or follow your system'],['/settings/white-labeling','White-labeling'],['/settings/api-access','Quick start and API reference'],['/settings/mcp-access','Connect a chat app'],['/settings/reviews','Review guides'],['/users/'+auth.user._id,'Reported, assigned, commented on, or tagged in.'],['/inbox','A linked observation'],[detail,'A linked observation']]){
+  for(const [path,title] of [['/projects','Routing website'],['/notifications','No notifications yet'],['/settings/profile','Update your profile info'],['/settings/email-notifications','Save email preferences'],['/settings/appearance','Choose light, dark, or follow your system'],['/settings/white-labeling','White-labeling'],['/settings/api-access','Quick start and API reference'],['/settings/mcp-access','Connect a chat app'],['/settings/reviews','Review guides'],['/users/'+auth.user._id,'Reported, assigned, commented on, or tagged in.'],['/inbox','A linked observation'],[detail,'A linked observation']]){
    response=await fetch(origin+path,{headers});assert.equal(response.status,200,path);assert.equal(response.headers.get('cache-control'),'no-store');
    const html=await response.text();
    assert.ok(html.includes(title),path);
@@ -137,6 +137,23 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    if(path==='/inbox'||path==='/projects'){
     assert.match(html,/<main[^>]*class="[^"]*\blist-content\b/,path+' uses the shared list width');
    }
+   if(path==='/inbox'||path.startsWith('/users/')){
+    assert.doesNotMatch(html,/<small class="report-meta[^>]* title=/);
+    assert.ok(html.includes('aria-describedby="url-'+reportId+'"'));
+    assert.match(html,/<span [^>]*role="tooltip"[^>]*>https:\/\/website\.test\/home<\/span>/);
+    assert.match(html,/<th[^>]*>Environment<\/th>/);
+    assert.match(html,/<td class="report-environment-cell[^"]*">(?:\s|<!--.*?-->)*<span [^>]*class="badge environment[^"]*">production<\/span>/);
+   }
+   if(path==='/inbox'||path.startsWith('/users/')||path===detail){
+    assert.match(html,/<span [^>]*class="badge environment[^"]*">production<\/span>/,path+' shows the environment pill');
+   }
+   if(path.startsWith('/users/')){
+    const table=html.match(/<table class="feedback-table[^>]*>[\s\S]*?<\/table>/)?.[0]??'';
+    assert.match(table,/Reported by[\s\S]*Assignees/);
+    assert.ok(table.includes('href="/inbox/'+report._id+'"'));
+    assert.match(table,/A linked observation[\s\S]*Reported/);
+    assert.doesNotMatch(table,/Invalid Date/);
+   }
    if(path==='/projects'){
     assert.match(html,/<header[^>]*class="[^"]*app-topbar[^>]*>[\s\S]*?>New project<\/button>/);
     const table=html.match(/<table\b[\s\S]*?<\/table>/)?.[0]??'';
@@ -148,7 +165,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    }
    if(path==='/inbox'){
     assert.match(html,/<header[^>]*class="[^"]*\bpage-header\b[\s\S]*?<h1>All feedback<\/h1>[\s\S]*?<form[^>]*class="[^"]*\bfilters\b[\s\S]*?<table[^>]*class="[^"]*\bfeedback-table\b/,'page title precedes filters which precede the feedback table');
-    assert.match(html,/<th[^>]*>Title<\/th>[\s\S]*?<th[^>]*>Date<\/th>[\s\S]*?<th[^>]*>Project<\/th>[\s\S]*?<th[^>]*>Status<\/th>[\s\S]*?<th[^>]*>Reported by<\/th>[\s\S]*?<th[^>]*>Assignees<\/th>/,'feedback table has expected columns in order');
+    assert.match(html,/<th[^>]*>Title<\/th>[\s\S]*?<th[^>]*>Date<\/th>[\s\S]*?<th[^>]*>Project<\/th>[\s\S]*?<th[^>]*>Environment<\/th>[\s\S]*?<th[^>]*>Status<\/th>[\s\S]*?<th[^>]*>Reported by<\/th>[\s\S]*?<th[^>]*>Assignees<\/th>/,'feedback table has expected columns in order');
     assert.ok(userWithAvatar.avatarUrl,'avatarUrl created');
     const escapedAvatar=userWithAvatar.avatarUrl.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
     const expectedName=(auth.user.name||auth.user.username||auth.user.email).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');

@@ -48,6 +48,9 @@
          <circle cx="8.5" cy="10.5" r="1" fill="currentColor" stroke="none" />
          <circle cx="12" cy="7.5" r="1" fill="currentColor" stroke="none" />
          <circle cx="7.5" cy="14.5" r="1" fill="currentColor" stroke="none" />
+        {:else if link.href === '/settings/email-notifications'}
+         <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+         <path d="M13.73 21a2 2 0 0 1-3.46 0" />
         {:else if link.href === '/settings/api-access'}
          <circle cx="7.5" cy="15.5" r="4.5" />
          <path d="m11 12 9-9m-3 3 2.5 2.5M14.5 8.5 17 11" />

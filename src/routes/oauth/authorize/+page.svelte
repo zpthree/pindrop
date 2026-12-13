@@ -1,4 +1,5 @@
 <script lang="ts">
+ import { searchSelect } from '#lib/search-select.ts';
  import SiteFooter from '#lib/SiteFooter.svelte';
  import '@fontsource-variable/rubik';
  import '#lib/app/dashboard.css';
@@ -24,7 +25,7 @@
  <form method="POST" autocomplete="off">
   <input type="hidden" name="account" value={data.account} />
   <label>Project
-   <select name="projectId" required>
+   <select use:searchSelect name="projectId" required>
     <option value="">Choose a project</option>
     {#each data.projects as project}
      <option value={project.id}>{project.name}</option>

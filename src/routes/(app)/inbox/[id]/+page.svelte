@@ -374,12 +374,6 @@
   margin-bottom: 20px;
  }
 
- .badge.environment {
-  background: var(--fn-soft);
-  color: var(--fn-body);
-  white-space: normal;
- }
-
  .detail-header {
   display: flex;
   align-items: center;
