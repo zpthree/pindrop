@@ -1,3 +1,4 @@
+import {matchingParticipants} from '../src/lib/mentions.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {MongoMemoryServer} from 'mongodb-memory-server';
@@ -75,6 +76,13 @@ test('website visitors can submit only to enabled projects without access to pri
   await store.db.collection('comments').insertMany(authors.map(author=>({
    ...store.scope,authorId:String(author._id),reportId:String(report._id),body:'External note',createdAt:new Date(),apiSubmitted:true
   })));
+  // Simulate pre-index comments, including a stale cross-organization
+  // reference to a real report. Upgrading twice must be safe.
+  const legacy=await store.db.collection('comments').insertOne({organizationId:String(new ObjectId()),reportId:String(report._id),authorId:String(guest._id)});
+  await store.init();
+  await store.init();
+  assert.equal((await store.db.collection('comments').findOne({_id:legacy.insertedId}))?.projectId,undefined);
+  assert.equal(await store.db.collection('comments').countDocuments({...store.scope,projectId:id}),authors.length);
   for(const path of ['/inbox','/inbox/'+report._id]){
    const page=await fetch(origin+path,{headers:cookie});
    assert.equal(page.status,200);const rendered=await page.text();assert.match(rendered,/Alex/);
@@ -85,7 +93,42 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.equal((await fetch(origin+'/api/reports')).status,401);
   assert.equal((await fetch(origin+'/api/reports/'+report._id)).status,401);
   assert.equal((await fetch(origin+'/api/users')).status,401);
-  assert.ok(!(await store.mentionableUsers(id)).some(user=>user._id===String(guest._id)));
+  assert.equal((await post('visitor-feedback/'+id,{...submission,email:admin.user.email})).status,201);
+  const search=async(query='',after='')=>{
+   const response=await post('reports/'+report._id+'/mentions',{query,after},cookie);
+   assert.equal(response.status,200);
+   return response.json();
+  };
+  const first=await search();
+  assert.equal(first.guests.length,40);
+  const second=await search('',first.next);
+  assert.equal(second.next,undefined);
+  const accounts=await store.mentionableUsers(id);
+  assert.ok(accounts.every(user=>!user.guest));
+  const choices=[...accounts,...first.guests,...second.guests];
+  assert.deepEqual(choices.slice(accounts.length).map(p=>p.email),[guest.email,...authors.map(p=>p.email)].sort());
+  assert.deepEqual((await search('WRITER9@')).guests.map((p:any)=>p.email),['writer9@example.test']);
+  assert.deepEqual((await search('.*')).guests,[]);
+  assert.equal((await search('external')).guests.length,40);
+  assert.deepEqual((await store.mentionGuestPage(String(other._id),'','')).guests,[]);
+  assert.deepEqual(choices.filter(p=>p.email===admin.user.email).map(p=>p._id),[String(admin.user._id)]);
+  assert.equal(choices[0]._id,String(admin.user._id));
+  assert.equal(choices.length,authors.length+2);
+  assert.equal(matchingParticipants(choices,'').at(-1)?.guest,true);
+  assert.deepEqual(matchingParticipants(choices,'ALeX@').map(p=>p._id),[String(guest._id)]);
+  assert.ok(!(await store.mentionableUsers(String(other._id),[guest.email,authors[0].email])).some(user=>user.guest));
+  const tagged=await store.addComment(admin.user,String(report._id),'Thanks @alex@example.test and @writer1@example.test!');
+  assert.deepEqual(tagged.mentions.map(p=>p._id),[String(guest._id),String(authors[1]._id)]);
+  assert.equal(await store.db.collection('notifications').countDocuments({commentId:String(tagged._id)}),0);
+  assert.equal((await store.db.collection('comments').findOne({_id:tagged._id}))?.projectId,id);
+  assert.ok(!('projectId' in tagged));
+  assert.ok((await store.reportComments(String(report._id))).comments.every(c=>!('projectId' in c)));
+  assert.ok((await store.reportActivity(String(report._id))).activity.every(c=>!('projectId' in c)));
+  await store.db.collection('comments').updateOne({authorId:String(authors[1]._id)},{$set:{deletedAt:new Date()}});
+  assert.deepEqual((await search('writer1@')).guests,[]);
+  const edited=await store.editComment(admin.user,String(report._id),String(tagged._id),'Still @writer1@example.test and @writer9@example.test');
+  assert.ok(!('projectId' in edited));
+  assert.deepEqual(edited.mentions.map((p:any)=>p._id),[String(authors[9]._id)]);
   // No optional name is needed, and anonymous submissions cannot alter existing reports.
   const otherPage='https://other.test/checkout';
   assert.equal((await post('visitor-feedback/'+id,{title:'Another observation',page:otherPage,email:' alex@example.test '})).status,201);

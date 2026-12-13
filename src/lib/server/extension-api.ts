@@ -31,7 +31,7 @@ export function allowDeviceRoute(method:string,path:string) {
  if(path==='me' && ['GET','PATCH'].includes(method))return;
  if(['projects','reports'].includes(path) && ['GET','POST'].includes(method))return;
  if(/^reports\/[a-f0-9]{24}$/.test(path) && ['GET','PATCH'].includes(method))return;
- if(/^reports\/[a-f0-9]{24}\/comments$/.test(path) && method==='POST')return;
+ if(/^reports\/[a-f0-9]{24}\/(comments|mentions)$/.test(path) && method==='POST')return;
  throw new Problem(403,'Portal session required');
 }
 

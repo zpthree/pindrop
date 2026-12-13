@@ -53,3 +53,20 @@ test('extension links and images resolve on the portal while local fragments sta
  assert.ok(html.includes('href="#note"'));
  assert.ok(html.includes('href="https://elsewhere.test/path"'));
 });
+
+test('a large directory does not become a regexp, and email tags match whole addresses',()=>{
+ const people=Array.from({length:12000},(_,i)=>({_id:i.toString(16).padStart(24,'0'),email:'person+'+i+'@example.test'}));
+ const last=people.at(-1)!;
+ const body='Ask **@PERSON+11999@example.test** or @person+1@example.test.evil';
+ assert.deepEqual([...commentMentionIds(body,people)],[last._id]);
+ assert.equal(renderComment(body,people).split('class="mention"').length,2);
+});
+
+test('email mentions on real domains stay intact alongside ordinary Markdown email links',()=>{
+ const guests=['alex@example.com','sam+qa@example.org'].map((email,i)=>({_id:String(i).repeat(24),email,guest:true}));
+ const body='Ask @alex@example.com, **@sam+qa@example.org** or email alex@example.com.';
+ assert.deepEqual([...commentMentionIds(body,guests)],guests.map(g=>g._id));
+ const html=renderComment(body,guests);
+ for(const guest of guests)assert.ok(html.includes('href="/users/'+guest._id+'">@'+guest.email+'</a>'));
+ assert.equal(html.match(/href="mailto:/g)?.length,1);
+});

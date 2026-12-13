@@ -363,7 +363,13 @@ test('church team only sees its website, including direct URLs, API keys and fil
   const directory = await api(team,'users');
   assert.ok(directory.some((u:any)=>u.guest&&u.name==='Church visitor'));
   assert.ok(!directory.some((u:any)=>u._id===ownerId||u.name==='Office visitor'));
-  assert.deepEqual((await api(team,'reports/'+note._id)).mentionable.map((u:any)=>u.email).sort(),['pastor@shared.test',volunteer]);
+  await denied(owner,'/api/reports/'+note._id+'/mentions','POST',{query:'',after:''});
+  const accounts=(await api(team,'reports/'+note._id)).mentionable;
+  const {guests}=await api(team,'reports/'+note._id+'/mentions','POST',{query:'',after:''});
+  const choices=[...accounts,...guests];
+  assert.deepEqual(choices.slice(0,-1).map((u:any)=>u.email).sort(),['pastor@shared.test',volunteer]);
+  assert.equal(choices.at(-1)._id,directory.find((u:any)=>u.name==='Church visitor')._id);
+  assert.equal(choices.at(-1).email,admin);
 
   assert.equal((await request(pastor,'/api/'+members,'POST',{email:admin,role:'member'})).status,409);
   assert.equal((await request(owner,'/api/organizations','POST',{name:'Second team'})).status,409);

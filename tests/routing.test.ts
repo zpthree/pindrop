@@ -196,9 +196,18 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   assert.ok(revision.editedAt);
   const mentions=()=>store.db.collection('notifications').find({commentId:child._id}).toArray();
   assert.equal((await mentions()).length,1);
+  const preview=(commentId:string,issueId=reportId,token=auth.token)=>fetch(origin+'/api/reports/'+issueId+'/mentions',{
+   method:'POST',headers:{Cookie:'feedback_session='+token,Origin:origin,'Content-Type':'application/json'},
+   body:JSON.stringify({preview:'Updated @sam_lee',commentId})
+  });
+  assert.equal((await preview(rootId)).status,404);
+  assert.equal((await preview(child._id,String(resolvedReport._id))).status,404);
+  assert.equal((await preview('bad')).status,400);
+  assert.deepEqual(await (await preview(child._id)).json(),revision.mentions);
   assert.equal((await changeComment('PATCH',child._id,'Updated @sam_lee')).status,200);
   assert.deepEqual((await mentions()).map(item=>item.commentBody),['Updated @sam_lee']);
   assert.equal((await changeComment('DELETE',rootId,'',memberAuth.token)).status,200);
+  assert.equal((await preview(rootId,reportId,memberAuth.token)).status,404);
   const afterDeletion=await (await fetch(origin+detail,{headers})).text();
   assert.match(afterDeletion,/Comment deleted[\s\S]*Updated[\s\S]*Following up/);
   assert.ok(!afterDeletion.includes('Thread starter'));
