@@ -283,6 +283,39 @@ try {
  await page.getByLabel('Organization name').fill('Studio');
  await click('Save name');
  await page.getByText('Organization name saved.').waitFor();
+ await page.getByRole('link',{name:'API access',exact:true}).click();
+ const endpoints = page.getByRole('region',{name:'API endpoints'});
+ await endpoints.waitFor();
+ for (const width of [1280, 390]) {
+  await page.setViewportSize({width,height:530});
+  await endpoints.evaluate(region => {
+   region.scrollIntoView({block:'start'});
+   region.scrollLeft = 100;
+  });
+  const positions = await endpoints.evaluate(async region => {
+   const table = region.querySelector('table');
+   const bar = document.querySelector('.app-topbar');
+   await new Promise(resolve => requestAnimationFrame(resolve));
+   const head = region.parentElement.querySelector('thead');
+   const samples = [];
+   // Read immediately after scrolling, before a scroll listener could correct a jump.
+   for (const delta of [35, 60, -45, 20]) {
+    window.scrollBy(0, delta);
+    samples.push({
+     scroll: window.scrollY,
+     gap: head.getBoundingClientRect().top - bar.getBoundingClientRect().bottom,
+     aligned: [...head.rows[0].cells].every((cell, i) =>
+      Math.abs(cell.getBoundingClientRect().left - table.tBodies[0].rows[0].cells[i].getBoundingClientRect().left) < 1)
+    });
+    await new Promise(resolve => requestAnimationFrame(resolve));
+   }
+   return samples;
+  });
+  assert.ok(positions[1].scroll > positions[0].scroll, 'the page scrolled');
+  assert.ok(positions.every(p => Math.abs(p.gap) < 1 && p.aligned),
+   'column labels stay pinned and aligned during scrolling at ' + width + ' ' + JSON.stringify(positions));
+ }
+ await page.setViewportSize({width:1280,height:900});
  await page.getByRole('link',{name:'White-labeling',exact:true}).click();
  await page.getByLabel('App name',{exact:true}).fill('Studio feedback');
  await click('Emerald');
