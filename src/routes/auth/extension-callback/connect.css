@@ -1,0 +1,63 @@
+* { box-sizing: border-box }
+body {
+ margin: 0;
+ min-height: 100svh;
+ display: grid;
+ place-items: center;
+ padding: clamp(18px, 5vh, 48px) 16px;
+}
+main {
+ width: min(100%, 460px);
+ min-width: 0;
+ text-align: center;
+ overflow-wrap: anywhere;
+}
+.wordmark {
+ display: flex;
+ align-items: center;
+ justify-content: center;
+ gap: .29em;
+ font: 750 25px/1.15 var(--heading);
+ letter-spacing: -.032em;
+ margin-bottom: 24px;
+}
+section {
+ overflow: hidden;
+ border: 1px solid var(--rule);
+ border-radius: var(--fn-radius);
+ background: var(--fn-surface);
+ box-shadow: 0 16px 40px #00000015, 0 2px 5px #00000010;
+}
+.landscape { display: flex; aspect-ratio: 3.1 }
+.controls { padding: clamp(20px, 5vw, 32px) }
+h1 {
+ margin: 0;
+ font: 700 clamp(26px, 7.5vw, 40px)/1.1 var(--heading);
+ letter-spacing: -.05em;
+}
+p { margin: 12px 0 0; color: var(--subtle); text-wrap: balance }
+dl {
+ margin: 24px 0;
+ text-align: left;
+ font-size: 14px;
+ border-block: 1px solid var(--rule);
+}
+dl div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 12px 0 }
+dl div + div { border-top: 1px solid var(--rule) }
+dt { color: var(--fn-muted) }
+dd { margin: 0; font-weight: 600 }
+button { width: 100% }
+button:disabled { cursor: default }
+[role=status] { margin-top: 16px; font-size: 13px }
+.error { color: var(--fn-error-ink) }
+
+@media (max-height: 700px) {
+ body { padding-block: 14px }
+ .wordmark { margin-bottom: 14px }
+ .controls { padding-block: 18px }
+ h1 { font-size: clamp(26px, 7.5vw, 34px) }
+ p { margin-top: 8px; font-size: 15px }
+ dl { margin: 16px 0 }
+ dl div { padding-block: 9px }
+ [role=status] { margin-top: 12px }
+}

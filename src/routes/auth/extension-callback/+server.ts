@@ -1,3 +1,9 @@
+import {render} from 'svelte/server';
+import theme from '#lib/theme.css?raw';
+import marketing from '#lib/marketing.css?raw';
+import rubik from '@fontsource-variable/rubik/files/rubik-latin-wght-normal.woff2?inline';
+import Connect from './Connect.svelte';
+import styles from './connect.css?raw';
 import { mediaType } from '#lib/server/media-type.ts';
 import {randomBytes} from 'node:crypto';
 import {error,json,redirect} from '@sveltejs/kit';
@@ -22,29 +28,42 @@ async function authorize({url,cookies,setHeaders,request}:RequestEvent){
   if(request.method==='POST')error(401);
   redirect(303,identity?sessionDestination(next,true):'/login?next='+encodeURIComponent(next));
  }
- return {root,user:identity.user,organizationId:identity.active.id};
+ return {root,user:identity.user,organizationId:identity.active.id,workspace:identity.active.name};
 }
 
 // A navigation or prefetch alone never creates a credential. Keep the handoff
 // document isolated from the app shell, analytics, and third-party resources.
 export const GET:RequestHandler=async event=>{
- const {user,organizationId}=await authorize(event);
- const email=user.email.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+ const {user,organizationId,workspace}=await authorize(event);
+ const {body}=render(Connect,{props:{workspace}});
+ // Keep the address out of HTML email rewriting and insert it only as text.
+ const email=JSON.stringify(user.email).replaceAll('<','\\u003c').replaceAll('@','\\u0040');
  const binding=JSON.stringify({userId:String(user._id),organizationId});
  const nonce=randomBytes(18).toString('base64');
  return new Response(`<!doctype html><html lang="en"><meta charset="utf-8">
  <meta name="viewport" content="width=device-width,initial-scale=1">
  <title>Connect Chrome · pindrop</title>
- <style nonce="${nonce}">body{max-width:28rem;margin:12vh auto;padding:1.5rem;font:1rem/1.6 system-ui;color:#252339;overflow-wrap:anywhere}button{background:#453bbc;color:white;font:inherit;border:0;padding:.65rem 1rem;border-radius:.5rem;cursor:pointer}button:disabled{opacity:.6}</style>
- <h1>Connect Chrome</h1>
- <p>Sign in to the pindrop extension as <strong>${email}</strong>? Feedback will go to this account’s workspace.</p>
- <button>Connect extension</button>
- <p role="status">If this is the wrong account, close this tab and switch accounts first.</p>
  <script nonce="${nonce}">
+ try{
+  const theme=localStorage.getItem('fieldnotes-theme');
+  if(theme==='light'||theme==='dark')document.documentElement.dataset.theme=theme;
+ }catch{}
+ </script>
+ <style nonce="${nonce}">
+ @font-face{font-family:'Rubik Variable';font-weight:300 900;font-display:swap;src:url("${rubik}") format('woff2')}
+ ${theme}
+ ${marketing}
+ ${styles}
+ </style>
+ <body class="marketing">
+ ${body}
+ <script nonce="${nonce}">
+ document.getElementById('account').textContent=${email};
  const button=document.querySelector('button');
  button.onclick=async()=>{
   button.disabled=true;
   const status=document.querySelector('[role=status]');
+  button.textContent='Connecting…';
   status.textContent='Finishing sign-in…';
   try{
    if(location.hash)throw new Error();
@@ -54,15 +73,18 @@ export const GET:RequestHandler=async event=>{
    if(!response.ok)throw new Error();
    const {token,user}=await response.json();
    location.replace('#'+new URLSearchParams({token,user}));
+   button.textContent='Extension connected';
    status.textContent='You can close this tab.';
    setTimeout(()=>history.replaceState(null,'',location.pathname+location.search),5000);
   }catch{
+   button.textContent='Connection failed';
+   status.className='error';
    status.textContent='Could not complete sign-in. Close this tab and try again.';
   }
  };
- </script></html>`,{headers:{
+ </script></body></html>`,{headers:{
   'Content-Type':'text/html; charset=utf-8',
-  'Content-Security-Policy':`default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`
+  'Content-Security-Policy':`default-src 'none'; script-src 'nonce-${nonce}'; style-src 'nonce-${nonce}'; font-src data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`
  }});
 };
 

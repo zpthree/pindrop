@@ -1,4 +1,4 @@
-<svg width="100%" height="100%" viewBox="0 0 960 390" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+<svg class="mountain-landscape" width="100%" height="100%" viewBox="0 0 960 390" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
  <rect width="960" height="390" fill="#f7d6ac"/>
  <circle cx="525" cy="111" r="64" fill="#fff2c2"/>
  <g transform="translate(0 100) scale(1 .75)">
@@ -14,13 +14,3 @@
   {/each}
  </g>
 </svg>
-
-<style>
- svg {
-  color-scheme: light;
-  --ridge: color-mix(in srgb, var(--fn-accent) 24%, var(--fn-body));
-  --hills: color-mix(in srgb, var(--fn-accent) 16%, #42333b);
-  --water: color-mix(in srgb, var(--fn-accent) 23%, #f7d6ac);
-  --trees: color-mix(in srgb, var(--fn-accent) 6%, var(--fn-ink));
- }
-</style>

@@ -91,3 +91,11 @@
  .marketing-bar {padding-block:17px}
  .marketing-button.outline {padding:7px 15px;font-size:13px}
 }
+
+.mountain-landscape {
+ color-scheme: light;
+ --ridge: color-mix(in srgb, var(--fn-accent) 24%, var(--fn-body));
+ --hills: color-mix(in srgb, var(--fn-accent) 16%, #42333b);
+ --water: color-mix(in srgb, var(--fn-accent) 23%, #f7d6ac);
+ --trees: color-mix(in srgb, var(--fn-accent) 6%, var(--fn-ink));
+}
