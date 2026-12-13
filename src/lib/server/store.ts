@@ -1,5 +1,6 @@
+import {mentionParts,mentionTokens,type Participant} from '../mentions.js';
 import {reviewTarget} from '../review-target.js';
-import {commentMentionIds} from '../comment-markdown.js';
+import {commentMentionText} from '../comment-markdown.js';
 import {defaultReviewHours,reviewGuideDays,reviewExpiry} from '../review-duration.js';
 import {DEFAULT_BRANDING,normalizeHexColor,type PublicBranding} from '../branding.js';
 import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
@@ -39,7 +40,7 @@ export function presentReport<T extends Record<string,any>>(report:T):T&{assigne
 export type ApiKey = { mcpSlot?:number; organizationId:string; _id:ObjectId; name:string; prefix:string; hash?:string; projectId:string|null; scopes:ApiKeyScope[]; createdBy:ObjectId; createdAt:Date; expiresAt:Date|null; lastUsedAt:Date|null; revokedAt?:Date };
 export type NotificationKind = 'mention' | 'assignment';
 export type NotificationFilter = 'all' | 'unread' | 'mention' | 'assignment';
-export type NotificationRecord = { organizationId:string; _id:ObjectId; recipientId:string; actorId:string; kind:NotificationKind; reportId:string; projectId:string; reportTitle:string; commentId?:string; commentBody?:string; mentions?:Array<{_id:string;email:string;username?:string}>; readAt:Date|null; createdAt:Date };
+export type NotificationRecord = { organizationId:string; _id:ObjectId; recipientId:string; actorId:string; kind:NotificationKind; reportId:string; projectId:string; reportTitle:string; commentId?:string; commentBody?:string; mentions?:Array<{_id:string;email:string;username?:string;guest?:boolean}>; readAt:Date|null; createdAt:Date };
 type ReviewGuideRecord={
  _id:ObjectId;projectId:string;rules:string[];createdAt?:Date;expiresAt:Date|null;revokedAt?:Date;
  reviewPages?:string[];fileLabels?:Record<string,string>;
@@ -78,10 +79,13 @@ export class Store {
  async init() {
   await Promise.all([
    this.db.collection('projects').createIndex({organizationId:1}),
+   this.db.collection('reports').createIndex({organizationId:1,projectId:1,reporterId:1}),
    this.db.collection('reports').createIndex({organizationId:1,createdAt:-1,_id:-1}),
    this.db.collection('contacts').createIndex({organizationId:1,email:1},{unique:true}),
    this.db.collection('reportActivity').createIndex({organizationId:1,reportId:1,createdAt:-1,_id:-1}),
    this.db.collection('comments').createIndex({organizationId:1,authorId:1,reportId:1}),
+   // A partial index lets Mongo skip straight to the next distinct live author.
+   this.db.collection('comments').createIndex({organizationId:1,projectId:1,authorId:1},{partialFilterExpression:{deletedAt:null}}),
    this.db.collection('comments').createIndex({organizationId:1,'mentions._id':1,reportId:1}),
    ...['reporterId','assigneeId','assigneeIds'].map(field=>this.db.collection('reports').createIndex({organizationId:1,[field]:1})),
    this.db.collection('comments').createIndex({reportId:1,createdAt:-1,_id:-1}),
@@ -102,6 +106,7 @@ export class Store {
   ]);
   await this.mergeVisitorUsers();
   await this.organizations.upgrade();
+  await this.backfillCommentProjects();
   for await(const user of this.db.collection<User>('users').find({guest:{$ne:true},username:{$exists:false}}))await this.ensureProfile(user);
   // Assign legacy feedback once, oldest first; future list sorting cannot change it.
   for await(const report of this.db.collection('reports').find({feedbackNumber:{$exists:false}},{projection:{projectId:1,page:1}}).sort({createdAt:1,_id:1})){
@@ -115,6 +120,22 @@ export class Store {
   await this.db.collection('reports').createIndex({projectId:1,page:1,feedbackNumber:1},{unique:true,partialFilterExpression:{feedbackNumber:{$exists:true}}});
   // A rejected upgrade must leave the previous version's location settings intact.
   await this.db.collection('projects').updateMany({origins:{$exists:true}},{$unset:{origins:''}});
+ }
+ private async backfillCommentProjects(){
+  // Reports cannot change projects. Resolve each legacy thread once, only
+  // against its own organization. Orphaned comments confer no membership.
+  const comments=this.db.collection('comments');
+  const missing={projectId:{$exists:false}};
+  const threads=comments.aggregate([
+   {$match:{...missing,organizationId:{$type:'string'},reportId:/^[a-f0-9]{24}$/}},
+   {$group:{_id:{organizationId:'$organizationId',reportId:'$reportId'}}}
+  ],{allowDiskUse:true});
+  for await(const {_id:{organizationId,reportId}} of threads){
+   const report=await this.db.collection('reports').findOne({organizationId,_id:oid(reportId)},{projection:{projectId:1}});
+   if(typeof report?.projectId==='string'){
+    await comments.updateMany({organizationId,reportId,...missing},{$set:{projectId:report.projectId}});
+   }
+  }
  }
  private async mergeVisitorUsers(){
   const users=this.db.collection<User>('users'),reports=this.db.collection('reports');
@@ -890,13 +911,13 @@ export class Store {
   const recent=await collection.aggregate([
    ...rootsPipeline,{$sort:sort},{$limit:offset+limit+1},
    {$unionWith:{coll:'reportActivity',pipeline:[{$match:filter},{$sort:sort},{$limit:offset+limit+1}]}},
-   {$sort:sort},{$skip:offset},{$limit:limit+1}
+   {$sort:sort},{$skip:offset},{$limit:limit+1},{$unset:'projectId'}
   ]).toArray();
   const activity=recent.slice(0,limit).reverse();
   const roots=activity.filter(item=>!item.kind);
   if(roots.length){
    const parentIds=roots.map(comment=>String(comment._id));
-   const replies=await collection.find({...filter,deletedAt:null,parentId:{$in:parentIds}}).sort({createdAt:1,_id:1}).toArray();
+   const replies=await collection.find({...filter,deletedAt:null,parentId:{$in:parentIds}},{projection:{projectId:0}}).sort({createdAt:1,_id:1}).toArray();
    await this.populateMentions([...roots,...replies]);
    for(const reply of replies)activity.push(reply);
   }
@@ -906,15 +927,15 @@ export class Store {
  async reportComments(id:string,offset=0,limit=300) {
   if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid comment offset');
   if(!Number.isSafeInteger(limit)||limit<1||limit>300)throw new Problem(400,'Invalid comment limit');
-  const recent=await this.db.collection('comments').find({...this.scope,reportId:id,deletedAt:null}).sort({createdAt:-1,_id:-1}).skip(offset).limit(limit+1).toArray();
+  const recent=await this.db.collection('comments').find({...this.scope,reportId:id,deletedAt:null},{projection:{projectId:0}}).sort({createdAt:-1,_id:-1}).skip(offset).limit(limit+1).toArray();
   const comments=recent.slice(0,limit).reverse();
   await this.populateMentions(comments);
   return {comments,commentOffset:offset,commentLimit:limit,hasOlderComments:recent.length>limit};
  }
  private async populateMentions(comments:Record<string,any>[]) {
-  const ids=comments.flatMap(comment=>(comment.mentions||[]).filter((person:any)=>!person.username&&/^[a-f0-9]{24}$/.test(person._id)).map((person:any)=>oid(person._id)));
-  const people=ids.length?await this.directory(ids,false):[];
-  for(const comment of comments)comment.mentions=(comment.mentions||[]).map((person:any)=>({...person,username:person.username||people.find(user=>String(user._id)===person._id)?.username}));
+  const ids=comments.flatMap(comment=>(comment.mentions||[]).filter((person:any)=>!person.guest&&!person.username&&/^[a-f0-9]{24}$/.test(person._id)).map((person:any)=>oid(person._id)));
+  const people=new Map((ids.length?await this.directory(ids,false):[]).map(user=>[String(user._id),user.username]));
+  for(const comment of comments)comment.mentions=(comment.mentions||[]).map((person:any)=>person.guest?person:({...person,username:person.username||people.get(person._id)}));
  }
  // Account profiles are shared only with teams the account has joined or
  // explicitly paired with. A domain rule or typed project email isn't proof.
@@ -980,11 +1001,60 @@ export class Store {
   const projects=await this.db.collection('projects').find({...this.scope,$or:[{_id:{$in:[...ids].filter(id=>/^[a-f0-9]{24}$/.test(id)).map(id=>oid(id))}},{createdBy:{$in:[id,person._id]}},{memberEmails:person.email}]},{projection:{name:1}}).sort({name:1}).toArray();
   return {person:{...presentUser(person),email:person.guest?undefined:person.email},projects:projects.map(project=>({...project,feedbackCount:result.projects.find((item:any)=>item._id===String(project._id))?.feedbackCount||0})),feedback:result.feedback,total:result.total[0]?.count||0,page,pageSize:50};
  }
- async mentionableUsers(projectId:string) {
-  const project=await this.project(projectId);
-  const invites=await this.activeExtensionInvitations(undefined,projectId);
-  const users=await this.directory(undefined,false);
-  return users.filter(user=>!user.guest&&(!user.reviewer||this.originalReviewer(user.email)||(project.memberEmails||[]).includes(user.email)||invites.some(invite=>approvedExtensionEmail(user.email,invite.rules)))).map(user=>({_id:String(user._id),email:user.email,username:user.username,firstName:user.firstName,lastName:user.lastName,avatarUrl:avatarUrlFor(user._id,user.avatarVersion)}));
+ private async projectAccounts(projectId:string){
+  const [project,invites,users]=await Promise.all([
+   this.project(projectId),this.activeExtensionInvitations(undefined,projectId),this.directory(undefined,false)
+  ]);
+  const members=new Set(project.memberEmails);
+  return users.filter(user=>!user.guest&&(!user.reviewer||this.originalReviewer(user.email)||members.has(user.email)||invites.some(invite=>approvedExtensionEmail(user.email,invite.rules))));
+ }
+ // Report details carry accounts only. Resolve guest addresses exactly on
+ // save, narrowing both project indexes to the matching contact IDs.
+ async mentionableUsers(projectId:string,emails:string[]=[]):Promise<Participant[]> {
+  const users=await this.projectAccounts(projectId);
+  const accounts=users.map(user=>({_id:String(user._id),email:user.email,username:user.username,firstName:user.firstName,lastName:user.lastName,avatarUrl:avatarUrlFor(user._id,user.avatarVersion)}))
+   .sort((a,b)=>(a.username||a.email).localeCompare(b.username||b.email,'en')||a.email.localeCompare(b.email,'en'));
+  if(!emails.length)return accounts;
+  const ids=await this.db.collection('contacts').find({...this.scope,email:{$in:emails}},{projection:{_id:1}}).map(c=>String(c._id)).toArray();
+  if(!ids.length)return accounts;
+  const guests=await this.guestParticipants(projectId,users,{email:{$in:emails}},ids).toArray();
+  return [...accounts,...guests];
+ }
+ private guestParticipants(projectId:string,accounts:User[],filter:Record<string,unknown>,ids?:string[]){
+  // Group on indexed, project-local IDs before touching names. A prolific
+  // author or someone who both submitted and commented needs one contact
+  // lookup. Search still filters and sorts the project's distinct contacts.
+  const project={...this.scope,projectId};
+  return this.db.collection('reports').aggregate<Participant>([
+   {$match:{...project,...(ids?{reporterId:{$in:ids}}:{})}},
+   {$group:{_id:'$reporterId'}},
+   {$unionWith:{coll:'comments',pipeline:[
+    {$match:{...project,deletedAt:null,...(ids?{authorId:{$in:ids}}:{})}},
+    {$group:{_id:'$authorId'}}
+   ]}},
+   {$group:{_id:'$_id'}},
+   {$project:{contactId:{$convert:{input:'$_id',to:'objectId',onError:null,onNull:null}}}},
+   {$lookup:{from:'contacts',localField:'contactId',foreignField:'_id',as:'contact'}},
+   {$unwind:'$contact'},
+   {$replaceWith:'$contact'},
+   {$match:{...this.scope,guest:true,mergedInto:{$exists:false},...filter}},
+   {$match:{email:{$gt:'',$not:/@guest\.invalid$/i,$nin:accounts.map(p=>p.email.toLowerCase())},_id:{$nin:accounts.map(p=>p._id)}}},
+   {$project:{_id:{$toString:'$_id'},email:1,name:1,guest:1}},
+   {$sort:{email:1}}
+  ],{allowDiskUse:true});
+ }
+ async mentionGuestPage(projectId:string,query:string,after:string) {
+  if(query.length>254||after.length>254||query.includes('\0'))throw new Problem(400,'Invalid mention search');
+  // Recheck eligibility on every request, without building account cards.
+  const accounts=await this.projectAccounts(projectId);
+  const prefix='^'+query.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const limit=40;
+  const guests=await this.guestParticipants(projectId,accounts,{
+   email:{$gt:after},...(query?{$or:[{email:{$regex:prefix}},{name:{$regex:prefix,$options:'i'}}]}:{})
+  }).limit(limit+1).toArray();
+  const more=guests.length>limit;
+  if(more)guests.pop();
+  return {guests,next:more?guests.at(-1)!.email:undefined};
  }
  async addComment(user:User,id:string,body:unknown,options:{apiSubmitted?:true;unverifiedAuthor?:boolean;replyToId?:unknown}={}) {
   const text=commentText(body),report=await this.report(id);
@@ -1000,24 +1070,28 @@ export class Store {
   const mentions=await this.commentMentions(report.projectId,text);
   const now=new Date();
   const comment={...this.scope,_id:new ObjectId(),reportId:id,authorId:String(user._id),body:text,mentions,createdAt:now,...source,...thread};
-  await this.db.collection('comments').insertOne(comment);
+  await this.db.collection('comments').insertOne({...comment,projectId:report.projectId});
   await this.db.collection('reports').updateOne({...this.scope,_id:report._id},{$max:{updatedAt:now}});
   await this.syncCommentNotifications(report,comment);
   return comment;
  }
+ private async ownedComment(user:User,id:string,commentId:unknown){
+  const owner={...this.scope,reportId:id,_id:oid(commentId),authorId:String(user._id),deletedAt:null};
+  const previous=await this.db.collection('comments').findOne(owner,{projection:{revision:1,mentions:1}});
+  if(!previous)throw new Problem(404,'Comment not found');
+  return {owner,previous};
+ }
  async editComment(user:User,id:string,commentId:string,body:unknown,expectedRevision?:number) {
   const text=commentText(body);
   const report=await this.report(id);
-  const owner={...this.scope,reportId:id,_id:oid(commentId),authorId:String(user._id),deletedAt:null};
-  const previous=await this.db.collection('comments').findOne(owner);
-  if(!previous)throw new Problem(404,'Comment not found');
+  const {owner,previous}=await this.ownedComment(user,id,commentId);
   if(expectedRevision!==undefined&&expectedRevision!==(previous.revision??0))
    throw new Problem(409,'Comment changed. Reload before editing again.');
   const mentions=await this.commentMentions(report.projectId,text,previous.mentions);
   const editedAt=new Date();
   const comment=await this.db.collection('comments').findOneAndUpdate(
    {...owner,revision:previous.revision??null},
-   {$set:{body:text,mentions,editedAt},$inc:{revision:1}},{returnDocument:'after'}
+   {$set:{body:text,mentions,editedAt},$inc:{revision:1}},{returnDocument:'after',projection:{projectId:0}}
   );
   if(!comment)throw new Problem(409,'Comment changed. Reload before editing again.');
   await this.db.collection('reports').updateOne({...this.scope,_id:report._id},{$max:{updatedAt:editedAt}});
@@ -1039,18 +1113,28 @@ export class Store {
   await this.db.collection('notifications').deleteMany({...filter,commentId,kind:'mention'});
   await this.db.collection('reports').updateOne({...this.scope,_id:oid(id)},{$max:{updatedAt:deletedAt}});
  }
+ async previewMentions(user:User,id:string,body:unknown,commentId?:unknown){
+  const text=commentText(body);
+  const report=await this.report(id);
+  const edit=commentId===undefined?undefined:await this.ownedComment(user,id,commentId);
+  return this.commentMentions(report.projectId,text,edit?.previous.mentions);
+ }
  private async commentMentions(projectId:string,text:string,previous:Array<{_id:string;username?:string}>=[]) {
-  const current=await this.mentionableUsers(projectId);
+  if(!text.includes('@'))return [];
+  const prose=commentMentionText(text);
+  const keys=new Set(Array.from(mentionTokens(prose),token=>token.key));
+  if(!keys.size)return [];
+  const current=await this.mentionableUsers(projectId,[...keys].filter(key=>key.includes('@')));
   // Keep an existing handle bound to its original identity after a rename.
   const reserved=new Set(previous.map(p=>p.username?.toLowerCase()).filter(Boolean));
+  const byId=new Map(previous.map(p=>[p._id,p]));
   const people=current.map(person=>{
-   const old=previous.find(p=>p._id===person._id);
-   if(old?.username&&commentMentionIds(text,[{...person,username:old.username}]).has(person._id))
-    return {...person,username:old.username};
+   const old=byId.get(person._id);
+   if(old?.username&&keys.has(old.username.toLowerCase()))return {...person,username:old.username};
    return reserved.has(person.username?.toLowerCase())?{...person,username:undefined}:person;
   });
-  const ids=commentMentionIds(text,people);
-  return people.filter(person=>ids.has(person._id)).map(({_id,email,username,firstName,lastName})=>({_id,email,username,firstName,lastName}));
+  const ids=new Set(mentionParts(prose,people).map(part=>part.userId));
+  return people.filter(person=>ids.has(person._id)).map(({_id,email,username,firstName,lastName,guest})=>({_id,email,username,firstName,lastName,...(guest?{guest:true}:{})}));
  }
  private async syncCommentNotifications(report:Record<string,any>,comment:Record<string,any>) {
   const filter={...this.scope,reportId:comment.reportId,commentId:String(comment._id),kind:'mention' as const};
@@ -1058,8 +1142,8 @@ export class Store {
   // A standalone MongoDB installation cannot use multi-document transactions.
   // Reconcile again if another writer changed or removed the source during sync.
   for(;;){
-   const mentions=comment.mentions.map(({_id,email,username}:{_id:string;email:string;username?:string})=>({_id,email,username}));
-   const recipients=new Set<string>(mentions.map((person:{_id:string})=>person._id));
+   const mentions=comment.mentions.map(({_id,email,username,guest}:Participant)=>({_id,email,username,...(guest?{guest:true}:{})}));
+   const recipients=new Set<string>((comment.mentions as Participant[]).filter(person=>!person.guest).map(person=>person._id));
    recipients.delete(comment.authorId);
    await notifications.deleteMany({...filter,recipientId:{$nin:[...recipients]}});
    for(const recipientId of recipients){
@@ -1161,7 +1245,7 @@ export class Store {
   const projectIds=[...new Set(items.map(item=>item.projectId).filter(isHexId))].map(id=>oid(id));
   const userIds=[...new Set([
    ...items.map(item=>item.actorId).filter(isHexId),
-   ...items.flatMap(item=>(item.mentions||[]).map(m=>m._id).filter(isHexId))
+   ...items.flatMap(item=>(item.mentions||[]).filter(m=>!m.guest).map(m=>m._id).filter(isHexId))
   ])].map(id=>oid(id));
   const [reports,projects,users]=await Promise.all([
    reportIds.length?this.db.collection('reports').find({...this.scope,_id:{$in:reportIds}},{projection:{title:1,status:1,projectId:1,environment:1,page:1}}).toArray():Promise.resolve([]),
@@ -1195,7 +1279,7 @@ export class Store {
      mentions:(item.mentions||[]).map(person=>({
       ...person,
       originalUsername:person.username,
-      username:usersById.get(person._id)?.username||person.username
+      username:person.guest?undefined:usersById.get(person._id)?.username||person.username
      }))
     }:{})
    };

@@ -177,12 +177,17 @@ test('notifications track mentions and assignments, skip self-actions and duplic
   assert.equal(indented.mentions.length,0);
   const old=await store.addComment(admin,id,'Hello @sam_renamed');
   await store.updateProfile(sam,{firstName:'Sam',lastName:'Lee',username:'sam_again'});
+  const preview=()=>store.previewMentions(admin,id,'Hello @sam_renamed!',String(old._id));
+  assert.deepEqual((await preview()).map(p=>p._id),[String(sam._id)]);
   await store.updateProfile(alex,{firstName:'Alex',lastName:'Kim',username:'sam_renamed'});
+  const reclaimed=await preview();
+  assert.deepEqual((await store.previewMentions(admin,id,'Hello @sam_renamed!')).map(p=>p._id),[String(alex._id)]);
   const historic=(await store.listNotifications(sam)).notifications.find(n=>n.commentId===String(old._id))!;
   const html=renderComment(historic.commentBody!,historic.mentions);
   assert.ok(html.includes('/users/'+sam._id+'">@sam_again</a>'));
   const edited=await store.editComment(admin,id,String(old._id),'Hello @sam_renamed!');
   assert.deepEqual(edited.mentions.map((p:any)=>p._id),[String(sam._id)]);
+  assert.deepEqual(reclaimed,edited.mentions);
 
   await assert.rejects(store.editComment(admin,id,String(old._id),'Stale',0),/Comment changed/);
   // Pause synchronization after an edit has reached Mongo, then let another writer win.
@@ -199,13 +204,31 @@ test('notifications track mentions and assignments, skip self-actions and duplic
    assert.deepEqual((await notes()).map(n=>n.commentBody),remove?[]:['Latest @sam_again']);
   }
   (store as any).syncCommentNotifications=sync;
-  const root=await store.addComment(admin,id,'Race');
+  const accounts=await store.mentionableUsers(String(project._id));
+  const handles=accounts.map(p=>p.username!);
+  assert.deepEqual(handles,[...handles].sort((a,b)=>a.localeCompare(b,'en')));
+  const mixed=await store.addComment(admin,id,'@sam_again please check with @CUSTOMER@outside.test.');
+  const mixedId=String(mixed._id);
+  const guestId=String(firstExternal.report.reporterId);
+  assert.deepEqual(mixed.mentions.map(p=>p._id),[String(sam._id),guestId]);
+  const recipients=()=>store.db.collection('notifications').distinct('recipientId',{commentId:mixedId});
+  assert.deepEqual(await recipients(),[String(sam._id)]);
+  const note=(await store.listNotifications(sam)).notifications.find(n=>n.commentId===mixedId)!;
+  assert.ok(renderComment(note.commentBody!,note.mentions).includes('/users/'+guestId+'">@CUSTOMER@outside.test</a>'));
+  const guestOnly=await store.editComment(admin,id,mixedId,'Thanks @customer@outside.test!');
+  assert.deepEqual(guestOnly.mentions.map((p:any)=>[p._id,p.guest]),[[guestId,true]]);
+  assert.deepEqual(await recipients(),[]);
   const resolve=store.mentionableUsers.bind(store);
-  store.mentionableUsers=async projectId=>{
+  store.mentionableUsers=async()=>{throw Error('Unexpected lookup for untagged text');};
+  await store.editComment(admin,id,mixedId,'Done');
+  const root=await store.addComment(admin,id,'Race');
+  // Force deletion after checking the parent but before inserting the reply.
+
+  store.mentionableUsers=async (projectId,emails)=>{
    await other.deleteComment(admin,id,String(root._id));
-   return resolve(projectId);
+   return resolve(projectId,emails);
   };
-  const reply=await store.addComment(admin,id,'Reply',{replyToId:String(root._id)});
+  const reply=await store.addComment(admin,id,'Reply @'+admin.username,{replyToId:String(root._id)});
   store.mentionableUsers=resolve;
   await store.db.collection('comments').insertMany(Array.from({length:301},()=>({
    ...store.scope,reportId:id,createdAt:new Date(Date.now()+1000),body:'Later',mentions:[]
@@ -306,6 +329,11 @@ test('notifications page, header bell, and portal notification API work end to e
   // Extension bearer cannot access portal-only notifications endpoints.
   const deviceHeaders = { Origin: bundledExtensionOrigin, Authorization: 'Bearer ' + device.token };
   assert.equal((await fetch(origin + '/api/me', { headers: deviceHeaders })).status, 200);
+  const guestSearch=await fetch(origin+'/api/reports/'+report._id+'/mentions',{
+   method:'POST',headers:{...deviceHeaders,'Content-Type':'application/json'},body:JSON.stringify({query:'',after:''})
+  });
+  assert.equal(guestSearch.status,200);
+  assert.deepEqual((await guestSearch.json()).guests,[]);
   assert.equal(
    (await fetch(origin + '/api/notifications', { headers: deviceHeaders })).status,
    403

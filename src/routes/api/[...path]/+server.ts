@@ -227,8 +227,15 @@ const handler:RequestHandler=async(event)=>{
     return reply({ok:true});
    }
   }
-  const match=/^reports\/([a-f0-9]{24})(?:\/(comments|screenshot))?$/.exec(path);
+  const match=/^reports\/([a-f0-9]{24})(?:\/(comments|screenshot|mentions))?$/.exec(path);
   if(match){const [,id,sub]=match;
+   if(method==='POST'&&sub==='mentions'){
+    if(user.guest)throw new Problem(403,'Account required');
+    if(!deviceOrigin&&body.preview!==undefined)return reply(await store.previewMentions(user,id,body.preview,body.commentId));
+    const {projectId,page}=await store.report(id);
+    if(typeof body.query!=='string'||typeof body.after!=='string')throw new Problem(400,'Invalid mention search');
+    return reply({report:{projectId,page},...await store.mentionGuestPage(projectId,body.query,body.after)});
+   }
    const report=method==='GET'?await store.report(id):null;
    if(method==='GET'&&sub==='screenshot'){const shot=await store.screenshot(id);if(!shot)throw new Problem(404,'No screenshot');return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline'}});}
    if(method==='GET'&&!sub&&report){

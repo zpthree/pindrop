@@ -1,6 +1,6 @@
 import MarkdownIt, { type Token } from 'markdown-it';
 import footnote from 'markdown-it-footnote';
-import { mentionParts, type Mention } from './mentions.js';
+import { mentionIndex, mentionParts, type Mention } from './mentions.js';
 
 const markdown = MarkdownIt({ html: false, linkify: true, breaks: true }).use(footnote);
 const escape = markdown.utils.escapeHtml;
@@ -22,10 +22,14 @@ function* prose(tokens: Token[]) {
  }
 }
 
+export function commentMentionText(body: string) {
+ return Array.from(prose(markdown.parse(body, {})), token => token.content).join('\n');
+}
+
 export function commentMentionIds(body: string, people: Mention[]) {
  const ids = new Set<string>();
  if (!body.includes('@')) return ids;
- const text = Array.from(prose(markdown.parse(body, {})), token => token.content).join('\n');
+ const text = commentMentionText(body);
  for (const part of mentionParts(text, people)) if (part.userId) ids.add(part.userId);
  return ids;
 }
@@ -86,9 +90,10 @@ export function renderComment(body: string, mentions: Mention[] = [], docId = ''
  const env = { linkImages, portal: /^https?:\/\//i.test(profileBase) ? new URL('/', profileBase).href : undefined, docId: docId.replace(/[^a-z0-9_-]/gi, '') };
  const tokens = markdown.parse(body, env);
  const base = /^https?:\/\//i.test(profileBase) ? profileBase : '/users/';
+ const index = mentionIndex(mentions);
  for (const token of prose(tokens)) {
   token.type = 'mention_text';
-  token.content = mentionParts(token.content, mentions).map(part => {
+  token.content = mentionParts(token.content, index).map(part => {
    const label = escape(part.text);
    if (!part.userId) return label;
    const target = base === '/users/' ? '' : ' target="_blank" rel="noreferrer"';
