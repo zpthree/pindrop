@@ -6,7 +6,7 @@ import {DEFAULT_BRANDING} from '#lib/branding.ts';
 import {loginDestination} from '#lib/app/api.ts';
 import {normalizeEmail,Problem,requireAdmin} from '#lib/server/policy.ts';
 import {bundledExtensionOrigin} from '#lib/server/bundled-extension.ts';
-import {allowDeviceRoute,deviceIdentity,extensionEnabled,revokeDevice} from '#lib/server/extension-api.ts';
+import {allowDeviceRoute,allowedExtensionOrigins,deviceIdentity,primaryExtensionId,revokeDevice} from '#lib/server/extension-api.ts';
 import {requestGate} from '#lib/server/security.ts';
 import {sendAccessRequest,sendAccessApproval,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
 import {isSiteOwner} from '#lib/server/organizations.ts';
@@ -16,7 +16,7 @@ const handler:RequestHandler=async(event)=>{
  const headers:Record<string,string>={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
  try {
   const portal=new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin;
-  const deviceOrigin=requestGate(request,portal,extensionEnabled()?[bundledExtensionOrigin]:[]);
+  const deviceOrigin=requestGate(request,portal,allowedExtensionOrigins(bundledExtensionOrigin));
   if(deviceOrigin){
    headers['Access-Control-Allow-Origin']=deviceOrigin;
    headers['Access-Control-Allow-Headers']='Authorization, Content-Type, X-Fieldnote-Extension';
@@ -237,7 +237,7 @@ const handler:RequestHandler=async(event)=>{
      url.searchParams.get('activity')==='1'?store.reportActivity(id,offset,300,url.searchParams.get('comment')):store.reportComments(id,offset),
      user.guest?[]:store.mentionableUsers(report.projectId)
     ]);
-    const extensionId=report.page.startsWith('file:')?new URL(bundledExtensionOrigin).hostname:undefined;
+    const extensionId=report.page.startsWith('file:')?primaryExtensionId(bundledExtensionOrigin):undefined;
     return reply({report,...thread,extensionId,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
    }
    if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot change feedback status or assignment');return reply(await store.updateReport(user,id,body));}
