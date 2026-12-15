@@ -35,11 +35,11 @@
   loadedCount = data.notificationsMeta;
   unreadNotifications = loadedCount.unreadCount;
  }
- $: projectId = $pageUrl.searchParams.get('projectId') || '';
  $: pathname = $pageUrl.pathname;
  $: view = pathname.startsWith('/inbox') ? 'feedback' : pathname.split('/')[1];
  $: isFeedbackDetail = view === 'feedback' && Boolean($reportId);
  $: isFeedbackList = view === 'feedback' && !isFeedbackDetail;
+ $: projectId = $pageUrl.searchParams.get('projectId') || (isFeedbackList ? user?.feedbackView?.projectId || '' : '');
  $: header = pageHeader(view, pathname);
 
  afterNavigate(() => {

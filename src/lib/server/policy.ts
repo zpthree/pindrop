@@ -42,6 +42,29 @@ export function requireAdmin(user:{role:string}) {if(user.role!=='admin')throw n
 export const statuses=['open','in_progress','changes_required','resolved'] as const;
 export type IssueStatus=(typeof statuses)[number];
 export function isStatus(value:unknown):value is IssueStatus{return typeof value==='string'&&(statuses as readonly string[]).includes(value);}
+export type FeedbackView={projectId:string;status:string;assigneeId:string;q:string;environment:string};
+export function feedbackViewInput(value:unknown):FeedbackView|null{
+ if(value===undefined||value===null)return null;
+ if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Invalid feedback view');
+ const input=value as Record<string,unknown>;
+ const optionalField=(raw:unknown,name:string,max:number)=>{
+  if(raw===undefined||raw===null||raw==='')return '';
+  if(typeof raw!=='string')throw new Problem(400,`Invalid ${name}`);
+  return raw.trim()?textInput(raw,name,max):'';
+ };
+ const projectId=optionalField(input.projectId,'projectId',100);
+ const assigneeId=optionalField(input.assigneeId,'assigneeId',100);
+ const q=optionalField(input.q,'search',200);
+ const environment=optionalField(input.environment,'environment',100);
+ const rawStatus=optionalField(input.status,'status',32);
+ let status='';
+ if(rawStatus&&rawStatus!=='unresolved'){
+  if(rawStatus!=='all'&&!isStatus(rawStatus))throw new Problem(400,'Invalid status');
+  status=rawStatus;
+ }
+ if(!projectId&&!status&&!assigneeId&&!q&&!environment)return null;
+ return {projectId,status,assigneeId,q,environment};
+}
 export const apiKeyScopes=['issues:read','issues:write'] as const;
 export type ApiKeyScope=(typeof apiKeyScopes)[number];
 export function apiKeyScopesInput(value:unknown):ApiKeyScope[]{

@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {pdfPinInput, canonicalPage, strictOrigin, pinInput, requireAdmin, reportFilter, visitorEnvironment} from '../src/lib/server/policy.js';
+import {pdfPinInput, canonicalPage, strictOrigin, pinInput, requireAdmin, reportFilter, visitorEnvironment, feedbackViewInput} from '../src/lib/server/policy.js';
 test('strict origins and canonical page identity preserve query and drop hash; pins bounded; roles and filters',()=>{
  assert.equal(canonicalPage('https://EXAMPLE.test:443/path?x=1#pin'),'https://example.test/path?x=1');
  assert.equal(strictOrigin('https://example.test'),'https://example.test');
@@ -44,5 +44,19 @@ test('visitorEnvironment defaults to production and validates custom environment
  assert.equal(visitorEnvironment('a'.repeat(80)),'a'.repeat(80));
  for(const bad of ['review','Review',' REVIEW ','x'.repeat(81),'bad\nenv',123,{}]){
   assert.throws(()=>visitorEnvironment(bad));
+ }
+});
+
+test('feedbackViewInput normalizes and validates saved feedback filters',()=>{
+ assert.equal(feedbackViewInput(undefined),null);
+ assert.equal(feedbackViewInput(null),null);
+ assert.equal(feedbackViewInput({}),null);
+ assert.equal(feedbackViewInput({projectId:'',status:'unresolved',assigneeId:'',q:'   ',environment:''}),null);
+ assert.deepEqual(feedbackViewInput({projectId:' 123 ',status:'in_progress',assigneeId:' 456 ',q:' button ',environment:' staging '}),{
+  projectId:'123',status:'in_progress',assigneeId:'456',q:'button',environment:'staging'
+ });
+ assert.deepEqual(feedbackViewInput({status:'all'}),{projectId:'',status:'all',assigneeId:'',q:'',environment:''});
+ for(const bad of [[],'bad',{status:'invalid'},{projectId:123},{q:'x'.repeat(201)},{environment:'x'.repeat(101)}]){
+  assert.throws(()=>feedbackViewInput(bad));
  }
 });

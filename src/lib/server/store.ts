@@ -10,7 +10,7 @@ import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
 import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAccess} from './extension-access.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
-import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, requireAdmin, reportFilter, isStatus, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
+import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, requireAdmin, reportFilter, isStatus, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, feedbackViewInput, type ApiKeyScope, type FeedbackView } from './policy.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
 import { type Db, ObjectId, Binary } from 'mongodb';
 import { checkRecapture, currentScreenshot, screenshotInput } from './screenshots.js';
@@ -26,9 +26,9 @@ async function retryUpsert<T>(write:()=>Promise<T>):Promise<T>{
 
 export const hash = (value:string) => createHash('sha256').update(value).digest('hex');
 export const secret = () => randomBytes(32).toString('base64url');
-export type User = { _id:ObjectId; email:string; role:'admin'|'member'; guest?:boolean; mergedInto?:ObjectId; contactEmail?:string; name?:string; firstName?:string; lastName?:string; username?:string; avatarVersion?:string; avatarUrl?:string|null };
-export function presentUser<T extends {_id:ObjectId|string;avatarVersion?:string}>(user:T):Omit<T,'avatarVersion'>&{avatarUrl:string|null} {
- const {avatarVersion,...rest}=user;
+export type User = { _id:ObjectId; email:string; role:'admin'|'member'; guest?:boolean; mergedInto?:ObjectId; contactEmail?:string; name?:string; firstName?:string; lastName?:string; username?:string; avatarVersion?:string; avatarUrl?:string|null; feedbackViews?:Record<string,FeedbackView> };
+export function presentUser<T extends {_id:ObjectId|string;avatarVersion?:string;feedbackViews?:Record<string,FeedbackView>}>(user:T):Omit<T,'avatarVersion'|'feedbackViews'>&{avatarUrl:string|null} {
+ const {avatarVersion,feedbackViews:_feedbackViews,...rest}=user;
  return {...rest,avatarUrl:avatarUrlFor(user._id,avatarVersion)};
 }
 export type ReportApproval = { userId:string; approvedAt:Date };
@@ -230,6 +230,18 @@ export class Store {
    const updated=await this.db.collection<User>('users').findOneAndUpdate({_id:user._id},{$set:{firstName,lastName,username,name:firstName+' '+lastName}},{returnDocument:'after'});
    if(!updated)throw new Problem(404,'User not found');return presentUser({...updated,role:user.role});
   }catch(error){if((error as {code?:number}).code===11000)throw new Problem(409,'That username is already taken');throw error;}
+ }
+ feedbackViewOf(user:User):FeedbackView|null{
+  return user.feedbackViews?.[this.organizationId]??null;
+ }
+ async updateFeedbackView(user:User,input:unknown):Promise<FeedbackView|null>{
+  if(user.guest)throw new Problem(403,'A member account is required');
+  const view=feedbackViewInput(input);
+  const key=`feedbackViews.${this.organizationId}`;
+  const update=view?{$set:{[key]:view}}:{$unset:{[key]:'' as const}};
+  const updated=await this.db.collection<User>('users').findOneAndUpdate({_id:user._id},update,{returnDocument:'after'});
+  if(!updated)throw new Problem(404,'User not found');
+  return this.feedbackViewOf(updated);
  }
  async setUserAvatar(user:User,bytes:Buffer){
   if(user.guest)throw new Problem(403,'A member account is required');
