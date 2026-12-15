@@ -1,8 +1,10 @@
 <script lang="ts">
  import SiteFooter from '#lib/SiteFooter.svelte';
+ import {invalidate} from '$app/navigation';
  import {onMount} from 'svelte';
  import type {PagePin} from '#lib/pin-anchor.ts';
  export let data;
+ let showingIssues=false;
  let ready=false,canPin=false,canCapture=false;
  onMount(()=>{
   ready=true;canPin=data.embedded&&window.parent!==window;
@@ -109,12 +111,13 @@
   busy=true;message='';
   try{
    if(canPin)await verifyHostPage();
-   const response=await fetch((data.review?'/api/review-feedback/':'/api/visitor-feedback/')+data.projectId,{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({review:data.review,page:data.page,email,name,title,description,pin,...image})});
+   const response=await fetch((data.review?'/api/review-feedback/':'/api/visitor-feedback/')+data.projectId,{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({widgetPublic:!!data.issueGroups,review:data.review,page:data.page,email,name,title,description,pin,...image})});
    if(!response.ok){
     const result=await response.json().catch(()=>null);
     throw new Error(result?.error||(response.status===413?'The server rejected the screenshot size. Remove the screenshot, then try capturing with a smaller browser window.':'Could not send feedback. Try again.'));
    }
    sentWithScreenshot=!!image;sent=true;title='';description='';attachment=undefined;clearPin();
+   if(data.issueGroups)await invalidate('widget:issues');
   }catch(error){message=(error as Error).message;}finally{busy=false;}
  }
 </script>
@@ -124,6 +127,34 @@
 <main>
  {#if canPin}<button class="close" aria-label="Close feedback" onclick={close}><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg></button>{/if}
  <p class="brand"><span>{data.projectName}</span></p>
+ {#if data.issueGroups}
+  <div class="views" role="group" aria-label="Widget view">
+   <button aria-pressed={!showingIssues} onclick={()=>showingIssues=false}>Feedback</button>
+   <button aria-pressed={showingIssues} disabled={busy||picking||capturing} onclick={()=>showingIssues=true}>Issues</button>
+  </div>
+  <section hidden={!showingIssues} aria-label="Project issues">
+   <h1>Issues by page</h1>
+   {#each data.issueGroups as group (group.page)}
+    <details open={group.current}>
+     <summary>
+      <strong>{new URL(group.page).origin===data.parentOrigin?new URL(group.page).pathname:group.page}</strong>
+      {#if group.current}<span>Current page</span>{/if}
+      <span>({group.issues.length})</span>
+     </summary>
+     {#if group.issues.length}
+      <ul>
+       {#each group.issues as issue}
+        <li>{issue.title}<small>{issue.status==='in_progress'?'In progress':issue.status==='resolved'?'Resolved':'Open'}</small></li>
+       {/each}
+      </ul>
+     {:else}
+      <p>No issues on this page yet.</p>
+     {/if}
+    </details>
+   {/each}
+  </section>
+ {/if}
+ <div hidden={showingIssues}>
  {#if sent}
   <h1>Thanks for your feedback!</h1><p role="status">{sentWithScreenshot?'Your feedback and screenshot have been sent to the team.':'Your feedback has been sent to the team.'}</p>
   <button onclick={()=>sent=false}>Leave more feedback</button>
@@ -143,6 +174,9 @@
      <span role="status">{pin?'Pin selected.':''}</span>
     </div>
    {/if}
+   {#if !data.review&&!data.page.startsWith('file:')}
+    <small>Your summary, page path and issue status {data.issueGroups?'will':'may'} be public. Keep personal information out of the summary.</small>
+   {/if}
    <label>Summary<input bind:value={title} required maxlength="200" placeholder="What would you like us to know?"/></label>
    <label>Details <span>(optional)</span><textarea bind:value={description} maxlength="10000" rows="4" placeholder="A little context helps."></textarea></label>
    <label>Email<input type="email" bind:value={email} required maxlength="254" autocomplete="email" oninput={(event)=>rememberContact(event.currentTarget.value,name)}/></label>
@@ -156,12 +190,24 @@
    {#if pin&&canCapture&&!attachment}<small class="capture-help">Choose this tab when Chrome asks what to share.</small><button class="without-screenshot" type="submit" value="without-screenshot" disabled={busy||picking}>Send without screenshot</button>{/if}
   </form>
  {/if}
+ </div>
 </main>
 <SiteFooter embedded={data.embedded} />
 </div>
 <style>
  :global(html:has(.visitor-sidebar)){background:#fff}
  .visitor-sidebar{min-height:100dvh;background:#fff}
+ .views{display:flex;gap:4px;padding:4px;background:var(--fn-soft);border-radius:9px}
+ .views button{flex:1;background:transparent;color:var(--fn-body);border-radius:6px;padding:9px}
+ .views button[aria-pressed=true]{background:var(--fn-surface);color:var(--fn-accent-ink);box-shadow:0 1px 3px #0002}
+ details{border-bottom:1px solid var(--fn-border);overflow-wrap:anywhere}
+ summary{cursor:pointer;padding:14px 0}
+ summary:focus-visible{outline:2px solid var(--fn-focus)}
+ summary span{font-size:12px;color:var(--fn-muted);white-space:nowrap}
+ summary strong{margin-right:4px}
+ ul{list-style:none;margin:0;padding:0 0 8px}
+ li{padding:10px 12px;margin-bottom:6px;border-radius:7px;background:var(--fn-soft)}
+ li small{margin-top:3px;color:var(--fn-accent-ink)}
  .pin-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:16px}
  .pin-controls button{background:var(--fn-soft);color:var(--fn-accent-ink)}
  .review-page{overflow-wrap:anywhere}

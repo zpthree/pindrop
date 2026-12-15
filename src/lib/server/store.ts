@@ -345,7 +345,7 @@ export class Store {
  async logout(token:string) {await this.db.collection('sessions').deleteOne({hash:hash(token)});}
  async createProject(user:User,input:any) {
   requireAdmin(user); const name=textInput(input.name,'project name',100);
-  const project={...this.scope,_id:new ObjectId(),name,createdBy:String(user._id),createdAt:new Date()};await this.db.collection('projects').insertOne(project);return project;
+  const project={...this.scope,_id:new ObjectId(),name,shareWebsiteIssues:true,createdBy:String(user._id),createdAt:new Date()};await this.db.collection('projects').insertOne(project);return project;
  }
  async project(id:string) {const project=await this.db.collection('projects').findOne({...this.scope,_id:oid(id)});if(!project)throw new Problem(404,'Project not found');return project;}
  async createInvitation(user:User,input:any) {
@@ -441,6 +441,10 @@ export class Store {
    if(typeof input.visitorFeedback!=='boolean')throw new Problem(400,'Choose whether visitor feedback is enabled');
    changes.visitorFeedback=input.visitorFeedback;
   }
+  if(input.shareWebsiteIssues!==undefined){
+   if(typeof input.shareWebsiteIssues!=='boolean')throw new Problem(400,'Choose whether to share website issues');
+   changes.shareWebsiteIssues=input.shareWebsiteIssues;
+  }
   if(!Object.keys(changes).length)throw new Problem(400,'No project settings provided');
   await this.db.collection('projects').updateOne({...this.scope,_id:oid(id)},{$set:changes});return this.project(id);
  }
@@ -450,6 +454,28 @@ export class Store {
  async visitorProject(id:string){
   const project=await this.db.collection('projects').findOne({_id:oid(id),visitorFeedback:true});
   if(!project)throw new Problem(404,'Visitor feedback is not available for this project');return project;
+ }
+ async widgetIssues(id:string,currentPage:string){
+  const project=await this.visitorProject(id);
+  // Older projects promised private feedback. Only show new public submissions
+  // there until an admin enables sharing the rest of the website issues.
+  const reports=this.db.collection('reports').find({
+   organizationId:project.organizationId,projectId:id,page:/^https?:\/\//,environment:{$ne:'review'},
+   ...(project.shareWebsiteIssues===true?{}:{widgetPublic:true})
+  },{projection:{_id:0,page:1,title:1,status:1}}).sort({createdAt:-1,_id:-1});
+  function pageKey(value:string){
+   const url=new URL(value);
+   return url.origin+url.pathname;
+  }
+  const current=pageKey(currentPage);
+  type Issue={title:string;status:string};
+  const groups=new Map<string,Issue[]>([[current,[]]]);
+  for await(const report of reports){
+   const page=pageKey(report.page);
+   if(!groups.has(page))groups.set(page,[]);
+   groups.get(page)!.push({title:report.title,status:report.status});
+  }
+  return Array.from(groups,([page,issues])=>({page,issues,current:page===current}));
  }
  async reviewProject(id:string,page:string,token:unknown){
   const invite=typeof token==='string'&&/^[A-Za-z0-9_-]{43}$/.test(token)?await this.invitation(token):null;
@@ -475,7 +501,7 @@ export class Store {
   const email=normalizeEmail(input.email);
   const title=textInput(input.title,'title',200),description=textInput(input.description??'','description',10000,0);
   const store=this.forOrganization(project.organizationId);
-  return store.createReport(()=>store.visitorUser(email,input.name),{projectId:id,page,title,description,pin:input.pin,environment:'production',screenshot:input.screenshot,screenshotPin:input.screenshotPin,viewport:input.viewport});
+  return store.createReport(()=>store.visitorUser(email,input.name),{projectId:id,page,title,description,widgetPublic:input.widgetPublic===true,pin:input.pin,environment:'production',screenshot:input.screenshot,screenshotPin:input.screenshotPin,viewport:input.viewport});
  }
  async portalExtensionCode(user:User,projectId:string) {
   if(user.guest||!await this.organizations.role(this.organizationId,user.email))throw new Problem(403,'Workspace sign-in required');
@@ -930,6 +956,7 @@ export class Store {
   const {screenshot,...capture}=screenshotInput(input,report.pdfPin);
   Object.assign(report,capture);
   report.visitorSubmitted=typeof user==='function';
+  if(report.visitorSubmitted&&input.widgetPublic===true)report.widgetPublic=true;
   if(typeof user==='function')user=await user();
   report.reporterId=String(user._id);
   report.feedbackNumber=await this.nextFeedbackNumber(projectId,page);

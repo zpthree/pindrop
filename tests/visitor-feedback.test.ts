@@ -29,7 +29,7 @@ test('website visitors can submit only to enabled projects without access to pri
   await assert.rejects(()=>store.updateProject({...admin.user,role:'member'},id,{visitorFeedback:false}),/Admin role required/);
   assert.ok(!Object.hasOwn(await store.project(id),'origins'));
   const script=await fetch(origin+'/widget/'+id);assert.equal(script.status,200);assert.match(script.headers.get('content-type')||'',/javascript/);
-  const scriptText=await script.text();assert.ok(scriptText.includes('Visitor project')===false);assert.ok(!scriptText.includes(admin.token));
+  const scriptText=await script.text();assert.ok(scriptText.includes('Visitor project')===false);assert.ok(!scriptText.includes(admin.token));assert.doesNotMatch(scriptText,/Created by|zachpatrick\.com|Zach Patrick/);
   const landing=await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(submission.page));assert.equal(landing.status,200);
   assert.match(landing.headers.get('content-security-policy')||'',/frame-ancestors 'self' https:\/\/website.test/);
   const html=await landing.text();assert.ok(html.includes('No account needed'));assert.ok(!html.includes('Email code'));
@@ -144,6 +144,27 @@ test('website visitors can submit only to enabled projects without access to pri
   await assert.rejects(store.userProfile(String(verified._id)),/User not found/);
   assert.equal((await post('reports/'+report._id,{status:'resolved'},{},'PATCH')).status,401);
   assert.equal((await post('visitor-feedback/'+id,{title:'File note',page:'file:///Documents/Proof.pdf',email:'reader@example.test'})).status,201);
+  const widget=origin+'/feedback/'+id+'?embed=1&page='+encodeURIComponent(submission.page);
+  await store.createReport(admin.user,{projectId:id,page:submission.page+'?token=private-query',title:'Same path',environment:'production'});
+  await store.createReport(admin.user,{projectId:id,page:otherPage,title:'Private review',environment:'review'});
+  await store.createReport(admin.user,{projectId:String(other._id),page:submission.page,title:'Different project',environment:'production'});
+  const groups=await store.widgetIssues(id,submission.page);
+  assert.deepEqual(groups.map(g=>[g.page,g.current,g.issues.length]),[[submission.page,true,4],[otherPage,false,1]]);
+  assert.deepEqual(groups[1].issues,[{title:'Another observation',status:'open'}]);
+  const embedded=await (await fetch(widget)).text();
+  const sections=embedded.match(/<details\b[\s\S]*?<\/details>/g)??[];
+  assert.equal(sections.length,2);
+  assert.match(sections[0],/<details[^>]*\bopen\b[^>]*>[\s\S]*Current page[\s\S]*Same path/);
+  assert.doesNotMatch(sections[1],/<details[^>]*\bopen\b/);
+  assert.match(sections[1],/Another observation/);
+  assert.doesNotMatch(embedded,/private-query|Private review|Different project|File note|alex@example|writer1@|Please increase contrast|iVBORw0KGgo|reporterId|assigneeId/i);
+  assert.ok(!embedded.includes(admin.token));
+  await store.db.collection('projects').updateOne({_id:project._id},{$unset:{shareWebsiteIssues:1}});
+  assert.deepEqual(await store.widgetIssues(id,submission.page),[{page:submission.page,current:true,issues:[]}]);
+  assert.equal((await post('visitor-feedback/'+id,{...submission,title:'Public widget note',widgetPublic:true})).status,201);
+  assert.deepEqual((await store.widgetIssues(id,submission.page))[0].issues,[{title:'Public widget note',status:'open'}]);
+  await store.updateProject(admin.user,id,{shareWebsiteIssues:true});
+  assert.equal((await store.widgetIssues(id,submission.page))[0].issues.length,5);
   await store.db.collection('rates').deleteMany({});
   for(let i=0;i<20;i++)assert.equal((await post('visitor-feedback/'+id,submission)).status,201);
   assert.equal((await post('visitor-feedback/'+id,submission)).status,429);
@@ -151,6 +172,7 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.equal((await post('projects/'+id,{visitorFeedback:false},cookie,'PATCH')).status,200);
   assert.equal((await post('visitor-feedback/'+id,submission)).status,404);
   assert.equal((await fetch(origin+'/widget/'+id)).status,404);
+  assert.equal((await fetch(widget)).status,404);
  }finally{
   if(app.exitCode===null){const done=new Promise(resolve=>app.once('exit',resolve));app.kill('SIGTERM');await done;}
   await client.close();await mongo.stop();

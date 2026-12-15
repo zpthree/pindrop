@@ -216,6 +216,17 @@ try {
  await target.addScriptTag({url:origin+'/widget/'+project._id});
  const take=target.getByRole('button',{name:'Capture screenshot'});
  await take.waitFor({timeout:8000});
+ const dismissCapture=target.getByRole('button',{name:'Cancel',exact:true});
+ for(const width of [320,390,1024]){
+  await target.setViewportSize({width,height:700});
+  const primary=await take.boundingBox(),secondary=await dismissCapture.boundingBox();
+  assert.ok(primary&&secondary);
+  assert.equal(primary.y,secondary.y);
+  assert.equal(primary.height,secondary.height);
+  assert.ok(primary.x+primary.width<secondary.x&&secondary.x+secondary.width<=width);
+ }
+ assert.equal(await take.evaluate((button:HTMLElement)=>getComputedStyle(button).boxShadow),'none');
+ assert.equal(await dismissCapture.evaluate((button:HTMLElement)=>getComputedStyle(button).borderRadius),'8px');
  // The update uses a 4:3 viewport, unlike the original 16:9 screenshot.
  await target.setViewportSize({width:1024,height:768+52});
  await take.click();
