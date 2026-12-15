@@ -64,10 +64,10 @@
           Also publish all other website issue summaries, paths and statuses in the widget
          </label>
          {#if project.visitorFeedback}
-          {@const embedCode = '<script data-fieldnotes-widget src="' + page.url.origin + '/widget/' + id + '" defer></' + 'script>'}
+          {@const embedCode = '<script data-fieldnotes-widget src="' + page.url.origin + '/widget/' + id + '?environment=production" defer></' + 'script>'}
           <label>Website embed code<textarea readonly rows="3" value={embedCode}></textarea></label>
           <button class="secondary" onclick={() => action.copy(embedCode, 'Embed code copied.')}>Copy embed code</button>
-          <small>Add this script to your website to show its feedback button.</small>
+          <small>Add this script to your website to show its feedback button. Change the <code>environment</code> query parameter for staging or preview deployments (defaults to <code>production</code> if omitted).</small>
          {/if}
         </div>
        </ProjectPopover>
