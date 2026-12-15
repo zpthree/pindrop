@@ -11,7 +11,7 @@ const {chromium}=await import(process.env.PLAYWRIGHT_PATH?pathToFileURL(process.
 process.env.AUTH_CODE_SECRET='synthetic-inbox-check-secret-at-least-32-bytes';
 const origin='http://localhost:5191';
 let mongo,client,app,browser;
-const fixture=createServer((_,res)=>{res.setHeader('Content-Type','text/html');res.end('<body>Widget fixture</body>');});
+const fixture=createServer((_,res)=>{res.setHeader('Content-Type','text/html');res.end('<body><h1>Widget fixture</h1></body>');});
 try {
  mongo=await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}});
  client=await new MongoClient(mongo.getUri()).connect();
@@ -34,7 +34,7 @@ try {
  assert.deepEqual(new Set(await page.locator('.report-row b').allTextContents()),new Set(['Open Alpha','Open Beta']));
  await page.locator('button.fn-select[aria-label="Project filter"]').waitFor();
  assert.match(await page.locator('h1').evaluate((element:Element) => getComputedStyle(element).fontFamily), /Rubik/);
- assert.deepEqual(await page.locator('.report-status-cell').allTextContents(), ['Open', 'Open']);
+ assert.deepEqual(await page.locator('.report-status-cell').allInnerTexts(), ['Open', 'Open']);
  // Simulate a tab becoming visible after the minimum poll interval.
  let elapsed=0;
  const pollBadge=async(count:number)=>{
@@ -167,9 +167,12 @@ try {
   const member=(await store.consumeLogin(await store.issueLogin(email),'admin@example.test'))!;
   if(!i)await store.updateProfile(member.user,{username:'alex',firstName:'Alex',lastName:'Example'});
  }
+ await new Promise<void>(resolve=>fixture.listen(0,'127.0.0.1',resolve));
+ const siteUrl='http://localhost:'+(fixture.address() as import('node:net').AddressInfo).port;
+ await store.setVisitorFeedback(auth.user,String(project._id),true);
  const issue=await store.createReport(auth.user,{projectId:String(project._id),title:'Former teammate',
   screenshot:await page.evaluate(()=>{const canvas=document.createElement('canvas');canvas.width=320;canvas.height=180;return canvas.toDataURL();}),
-  screenshotPin:{x:.5,y:.5},environment:'staging',page:'https://example.test'});
+  screenshotPin:{x:.5,y:.5},viewport:{...viewport,scrollX:0,scrollY:0},pin:{selector:'h1',x:.5,y:.5},environment:'staging',page:siteUrl+'/capture'});
  const former='0123456789abcdef01234567';
  await store.db.collection('reports').updateOne({_id:issue._id},{$set:{assigneeId:former,assigneeIds:[former]}});
  const comment=await store.addComment(auth.user,String(issue._id),'Original comment');
@@ -185,6 +188,104 @@ try {
  assert.ok(await marker.evaluate((node:HTMLElement)=>node.getAnimations({subtree:true}).some(animation=>animation.playState==='running')));
  assert.ok(await marker.evaluate((node:HTMLElement)=>node===document.activeElement));
  await page.keyboard.press('Escape');
+ const update=page.getByRole('button',{name:'Update screenshot'});
+ const popup=page.waitForEvent('popup');
+ await update.click();
+ const target=await popup;
+ target.on('pageerror',(e:Error)=>console.log('WIDGET ERROR',e.message));
+ await target.waitForURL(siteUrl+'/capture#*');
+ assert.equal(await target.evaluate(()=>window.opener),null);
+ await target.evaluate(()=>{
+  // Simulate the browser’s share-this-tab picker using a live canvas stream.
+  const canvas=document.createElement('canvas');
+  canvas.width=640;canvas.height=480;
+  let handle='';
+  Object.assign(navigator.mediaDevices,{
+   setCaptureHandleConfig(config:{handle:string}){handle=config.handle;},
+   async getDisplayMedia(){
+    // Chrome can add a sharing bar after the user accepts the prompt.
+    Object.defineProperty(window,'innerHeight',{configurable:true,value:innerHeight-52});
+    const stream=canvas.captureStream(30);
+    Object.assign(stream.getVideoTracks()[0],{getCaptureHandle(){return {handle}}});
+    const ctx=canvas.getContext('2d')!;
+    ctx.fillStyle='#ddf4ea';ctx.fillRect(0,0,640,480);
+    return stream;
+   }
+  });
+ });
+ await target.addScriptTag({url:origin+'/widget/'+project._id});
+ const take=target.getByRole('button',{name:'Capture screenshot'});
+ await take.waitFor({timeout:8000});
+ // The update uses a 4:3 viewport, unlike the original 16:9 screenshot.
+ await target.setViewportSize({width:1024,height:768+52});
+ await take.click();
+ const reviewShot=page.getByRole('dialog',{name:'Review screenshot'});
+ await reviewShot.getByAltText('Screenshot preview').waitFor({timeout:10000});
+ assert.equal((await store.report(String(issue._id))).screenshotVersion,undefined);
+ await reviewShot.getByRole('button',{name:'Save screenshot'}).click();
+ await reviewShot.waitFor({state:'detached'});
+ await target.close();
+ const saved=await store.report(String(issue._id));
+ assert.deepEqual(saved.viewport,{width:1024,height:768,scrollX:0,scrollY:0});
+ const history=page.getByRole('combobox',{name:'Screenshot history'});
+ await history.waitFor();
+ const screenshot=page.getByAltText('Captured viewport');
+ await screenshot.evaluate((image:HTMLImageElement)=>image.decode());
+ assert.equal(await screenshot.evaluate((image:HTMLImageElement)=>image.naturalWidth),640);
+ assert.match(await history.innerText(),/Version 2.*Latest/);
+ await page.getByRole('button',{name:'Compare',exact:true}).click();
+ const slider=page.getByRole('slider',{name:'Compare screenshots'});
+ await slider.waitFor();
+ assert.equal(await slider.inputValue(),'50');
+ assert.equal(await page.getByAltText('Before',{exact:true}).first().evaluate((img:HTMLImageElement)=>getComputedStyle(img).objectFit),'contain');
+ assert.equal(await page.getByRole('button',{name:'Feedback pin'}).count(),0);
+ const box=(await slider.boundingBox())!;
+ await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
+ await page.mouse.down();
+ await page.mouse.move(box.x+box.width*.75,box.y+box.height/2);
+ await page.mouse.up();
+ assert.equal(await slider.inputValue(),'75');
+ await slider.press('ArrowRight');
+ assert.equal(await slider.inputValue(),'76');
+ await page.getByRole('button',{name:'Expand',exact:true}).click();
+ const large=expanded.getByRole('slider');
+ assert.equal(await large.inputValue(),'76');
+ await large.press('Home');
+ assert.equal(await large.inputValue(),'0');
+ await page.keyboard.press('Escape');
+ assert.equal(await slider.inputValue(),'0');
+ await page.getByRole('button',{name:'Done',exact:true}).click();
+ await page.getByRole('button',{name:'Older screenshot'}).click();
+ await page.getByRole('button',{name:'Feedback pin'}).waitFor();
+ assert.match(await history.innerText(),/Version 1.*Original/);
+ assert.match(await screenshot.getAttribute('src'),/version=1$/);
+ await page.getByRole('button',{name:'View version 2'}).click();
+ await expanded.getByRole('button',{name:'Older screenshot'}).click();
+ await marker.waitFor();
+ await expanded.getByRole('combobox',{name:'Screenshot history'}).click();
+ await page.getByRole('option',{name:/Version 2/}).click();
+ await marker.waitFor();
+ await page.keyboard.press('Escape');
+ assert.match(await screenshot.getAttribute('src'),/version=2$/);
+ await store.updateScreenshot(auth.user,String(issue._id),{
+  screenshot:await page.evaluate(()=>{const canvas=document.createElement('canvas');canvas.width=480;canvas.height=270;return canvas.toDataURL();}),
+  viewport:issue.viewport,screenshotPin:{x:.52,y:.5}
+ },'extension');
+ await page.reload({waitUntil:'networkidle'});
+ await page.setViewportSize({width:390,height:800});
+ await page.getByRole('button',{name:'Compare',exact:true}).click();
+ const before=page.getByRole('combobox',{name:'Before screenshot'});
+ const after=page.getByRole('combobox',{name:'After screenshot'});
+ assert.equal(await before.innerText(),'V1');
+ assert.equal(await after.innerText(),'V3');
+ await before.click();
+ await page.getByRole('option',{name:'V2',exact:true}).click();
+ await slider.waitFor();
+ assert.match(await page.getByAltText('Before',{exact:true}).first().getAttribute('src'),/version=2$/);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);
+ await page.getByRole('button',{name:'Done',exact:true}).click();
+ await page.setViewportSize(viewport);
+ console.log('PASS: widget recapture, review, comparison slider, mobile version selection, history, and activity links');
  await page.route('**/api/reports/'+issue._id,(route:{fulfill(options:object):Promise<void>})=>route.fulfill({status:503,json:{error:'Status unavailable'}}),{times:1});
  const status=page.locator('.detail-sidebar .fn-select').first();
  await status.click();
@@ -252,8 +353,6 @@ try {
  await done.click();
  console.log('PASS: one-time key survives a stale list and focus changes');
  const site=await browser.newPage();
- await new Promise<void>(resolve=>fixture.listen(0,'127.0.0.1',resolve));
- const siteUrl='http://localhost:'+(fixture.address() as import('node:net').AddressInfo).port;
  await site.goto(siteUrl+'/first');
  await site.addScriptTag({url:origin+'/widget/'+other._id});
  const launcher=site.getByRole('button',{name:'Leave feedback'});

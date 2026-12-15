@@ -147,3 +147,5 @@ export function scrollToPin(target:Element,pin:PinPosition){
  const rect=target.getBoundingClientRect();
  window.scrollBy({left:rect.left+x*rect.width-innerWidth/2,top:rect.top+y*rect.height-innerHeight/2,behavior:'instant'});
 }
+
+export type CaptureViewport = {width:number;height:number;scrollX?:number;scrollY?:number};

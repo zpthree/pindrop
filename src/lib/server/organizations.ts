@@ -277,8 +277,13 @@ export class Organizations {
   if (role !== 'admin') {
    const account = await this.db.collection('users').findOne({ email }, { projection: { _id: 1 } });
    if (account && role === null) {
+    const userId = String(account._id);
     await this.db.collection('sessions').deleteMany({ userId: account._id });
-    await this.db.collection('notifications').updateMany({ organizationId: id, recipientId: String(account._id), 'delivery.dueAt': { $exists: true } }, { $unset: { delivery: '' } });
+    await this.db.collection('notifications').updateMany({ organizationId: id, recipientId: userId, 'delivery.dueAt': { $exists: true } }, { $unset: { delivery: '' } });
+    await this.db.collection<{ organizationId: string; status: string; requiredApproverIds?: string[]; approvals?: { userId: string }[] }>('reports').updateMany(
+     { organizationId: id, status: { $ne: 'resolved' }, requiredApproverIds: userId },
+     { $pull: { requiredApproverIds: userId, approvals: { userId } } }
+    );
    }
    if (account) await this.db.collection('apiKeys').updateMany(
     { organizationId: id, createdBy: account._id, revokedAt: { $exists: false } }, { $set: { revokedAt: new Date() }, $unset: { mcpSlot: '' } });

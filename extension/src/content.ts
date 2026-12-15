@@ -8,7 +8,7 @@ import markdownCSS from '../../src/lib/comment-markdown.css?raw';
 import {searchSelect} from '../../src/lib/search-select';
 import themeCSS from '../../src/lib/theme.css?raw';
 import workspaceCSS from '../../src/lib/app/workspace.css?raw';
-import {statusLabels} from '../../src/lib/app/feedback';
+import {pendingApproverIds,statusLabels} from '../../src/lib/app/feedback';
 import extensionCSS from './extension.css?raw';
 import contentCSS from './content.css?raw';
 import rubik from '@fontsource-variable/rubik/files/rubik-latin-wght-normal.woff2?inline';
@@ -195,6 +195,22 @@ import {pinPopoverPosition} from './pin-popover';
   await detail(report._id,true);
  }
  async function refresh(){const data=await send({type:'refresh'});applyPage(data);reset();}
+ async function capturePin(position:PinPosition & {selector:string},request:{type:'update-screenshot';id:string}|{type:'create';projectId:string;expectedPage:string;title:string;description:string}){
+  const target=anchor({pin:position});
+  if(!target)throw new Error('The pinned element is no longer available.');
+  if(!position.width||position.scrollContent||pinBounds(target,position).clipped)scrollToPin(target,position);
+  if(request.type==='create')positionDraft();
+  host.style.visibility='hidden';
+  try{
+   await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+   const currentTarget=anchor({pin:position});
+   if(!currentTarget)throw new Error('The pinned element moved. Try again.');
+   const viewport={width:innerWidth,height:innerHeight,scrollX,scrollY};
+   const screenshotPin=viewportPin(pinBounds(currentTarget,position),position,viewport);
+   if(screenshotPin.x<0||screenshotPin.x>1||screenshotPin.y<0||screenshotPin.y>1)throw new Error('Scroll the selected pin into view before capturing.');
+   await send({...request,pin:position,screenshotPin,viewport});
+  }finally{host.style.visibility='visible';}
+ }
  type Draft={pin:typeof pin;title:string;description:string;project:string;name:string};
  // Drafts live only in this document and are discarded when the session ends.
  const drafts=new Map<string,Draft>();
@@ -213,17 +229,7 @@ import {pinPopoverPosition} from './pin-popover';
   if(!title.value.trim()){error('A title is required');return;}
   submit.disabled=true;
   try{
-   const target=pin&&anchor({pin});if(!target)throw new Error('The pinned element is no longer available. Place a new pin.');
-   if(!pin.width||pin.scrollContent||pinBounds(target,pin).clipped)scrollToPin(target,pin);
-   positionDraft();
-   // Keep the image clean; the dashboard renders its marker separately.
-   host.style.visibility='hidden';
-   await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
-   const currentTarget=anchor({pin});if(!currentTarget)throw new Error('The pinned element moved. Place a new pin.');
-   const rect=pinBounds(currentTarget,pin);
-   const screenshotPin=viewportPin(rect,pin,{width:innerWidth,height:innerHeight});
-   if(screenshotPin.x<0||screenshotPin.x>1||screenshotPin.y<0||screenshotPin.y>1)throw new Error('Scroll the selected pin into view before capturing.');
-   await send({type:'create',projectId:projectSelect.value,expectedPage:pinPage,title:title.value,description:description.value,pin,screenshotPin,viewport:{width:innerWidth,height:innerHeight}});
+   await capturePin(pin,{type:'create',projectId:projectSelect.value,expectedPage:pinPage,title:title.value,description:description.value});
    if(!visible){
     visible=true;
     void send({type:'visibility',visible:true}).catch(()=>{});
@@ -231,7 +237,7 @@ import {pinPopoverPosition} from './pin-popover';
    reset();
    try{await refresh();}
    catch{error('Feedback saved. Reload the page to refresh pins.');}
-  }catch(e){error((e as Error).message);}finally{draftMarker.style.visibility='';host.style.visibility='visible';submit.disabled=false;}
+  }catch(e){error((e as Error).message);}finally{submit.disabled=false;}
  })());
   const titleLabel=el('label','Title'),detailsLabel=el('label','Details'),actions=el('div');
   titleLabel.append(title);detailsLabel.append(description);
@@ -259,7 +265,8 @@ import {pinPopoverPosition} from './pin-popover';
   if(!target){closePopover();return;}
   const rect=pinBounds(target,report.pin),x=rect.left+rect.width*report.pin.x,y=rect.top+rect.height*report.pin.y;
   if(rect.clipped||x<0||x>innerWidth||y<0||y>innerHeight){popover.style.visibility='hidden';picker?.place();return;}
-  popover.style.visibility='visible';const box=popover.getBoundingClientRect();
+  // Inherit the host's hidden state during a screenshot.
+  popover.style.visibility='';const box=popover.getBoundingClientRect();
   const position=pinPopoverPosition(x,y,box.width,box.height,innerWidth,innerHeight);
   popover.style.left=position.left+'px';popover.style.top=position.top+'px';
   picker?.place();
@@ -283,23 +290,57 @@ import {pinPopoverPosition} from './pin-popover';
    destination.replaceChildren(el('h2',data.report.title),el('p',data.report.description));
    if(!nearPin&&!anchor(data.report))destination.append(el('small',data.report.pin?'The pinned element could not be found on this page.':'This feedback has no pin on the page.'));
    const status=el('select');status.setAttribute('aria-label','Feedback status');
-   for(const [value,label] of Object.entries(statusLabels)){const option=el('option',label);option.value=value;status.append(option);}status.value=data.report.status;
+   let resolvedOption:HTMLOptionElement|undefined;
+   const syncResolveOption=()=>{
+    if(!resolvedOption)return;
+    const blocked=data.report.status!=='resolved'&&pendingApproverIds(data.report).length>0;
+    resolvedOption.disabled=blocked;
+    resolvedOption.textContent=blocked?statusLabels.resolved+' (approval required)':statusLabels.resolved;
+   };
+   for(const [value,label] of Object.entries(statusLabels)){const option=el('option',label);option.value=value;if(value==='resolved')resolvedOption=option;status.append(option);}
+   syncResolveOption();status.value=data.report.status;
    status.onchange=async()=>{
     if(status.disabled)return;
     const next=status.value;
     status.disabled=true;
     try{
-     await send({type:'status',id,status:next});
-     data.report.status=next;
+     const updated=await send({type:'status',id,status:next});
+     Object.assign(data.report,updated&&typeof updated==='object'?updated:{status:next});
      const report=reports.find(r=>r._id===id);
-     if(report)report.status=next;
+     if(report)Object.assign(report,updated&&typeof updated==='object'?updated:{status:next});
+     syncResolveOption();
      if(!nearPin)renderPins();
     }catch(e){
      status.value=data.report.status;
      if(current())error((e as Error).message,destination);
     }finally{status.disabled=false;selects.get(status)?.update();}
    };
-   destination.append(status,el('h3','Comments'));selects.set(status,searchSelect(status));
+   destination.append(status);selects.set(status,searchSelect(status));
+   if(nearPin&&data.report.pin&&!data.guest){
+    const note=el('small','Captures the visible area of this tab. Earlier screenshots stay in the inbox.');
+    note.setAttribute('role','status');
+    const update=button(data.report.hasScreenshot?'Update screenshot':'Add screenshot',async()=>{
+     update.disabled=true;
+     try{
+      await capturePin(data.report.pin,{type:'update-screenshot',id});
+      update.textContent='Update screenshot';
+      note.className='notice';
+      note.textContent='Screenshot saved. View its history in the inbox.';
+     }catch(cause){
+      note.className='error';
+      note.textContent=(cause as Error).message;
+     }finally{
+      update.disabled=false;
+      if(current()){positionPopover();update.focus({preventScroll:true});}
+     }
+    });
+    update.className='secondary';
+    const action=el('div');
+    action.className='screenshot-action';
+    action.append(update,note);
+    destination.append(action);
+   }
+   destination.append(el('h3','Comments'));
    for(const comment of data.comments){
     const block=el('div');
     block.className='comment-markdown';
@@ -412,10 +453,10 @@ import {pinPopoverPosition} from './pin-popover';
   }
   if(message.type==='check-capture'){
    const target=anchor({pin:message.pin});
-   const viewport={width:innerWidth,height:innerHeight};
+   const viewport={width:innerWidth,height:innerHeight,scrollX,scrollY};
    let valid=false;
    try{
-    valid=!!target&&host.style.visibility==='hidden'&&message.viewport.width===innerWidth&&message.viewport.height===innerHeight&&
+    valid=!!target&&(!message.id||message.id===popoverId)&&host.style.visibility==='hidden'&&message.viewport.width===innerWidth&&message.viewport.height===innerHeight&&message.viewport.scrollX===scrollX&&message.viewport.scrollY===scrollY&&
      JSON.stringify(viewportPin(pinBounds(target,message.pin),message.pin,viewport))===JSON.stringify(message.screenshotPin);
    }catch{/* An area moved beyond the viewport. */}
    respond(valid);return;

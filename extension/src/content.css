@@ -14,6 +14,7 @@
 .dashboard small {margin:4px 0 12px}
 
 .dashboard .form-actions {gap:8px}
+.dashboard .screenshot-action button {width:100%;margin-top:10px}
 .dashboard textarea {display:block}
 .dashboard .error {color:var(--fn-error-ink)}
 .pin,.draft-pin,.cursor-pin {

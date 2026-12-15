@@ -239,6 +239,16 @@ async function capture(tab:chrome.tabs.Tab){
   return screenshot;
  }finally{chrome.tabs.onActivated.removeListener(onActivated);chrome.windows.onFocusChanged.removeListener(onFocusChanged);}
 }
+async function capturePin(tab:chrome.tabs.Tab,pin:unknown,{viewport,screenshotPin,id}:{viewport:unknown;screenshotPin:unknown;id?:string}){
+ const checkGeometry=async()=>{
+  const stable=await chrome.tabs.sendMessage(tab.id!,{type:'check-capture',id,pin,viewport,screenshotPin},{frameId:0});
+  if(!stable)throw new Error('The page moved. Keep it still and try again.');
+ };
+ await checkGeometry();
+ const raw=await capture(tab);
+ await checkGeometry();
+ return {screenshot:await boundedScreenshot(raw),viewport,screenshotPin};
+}
 type AutoActivation={enabled:boolean;portal:string;projectId?:string;origins:string[];allSites?:boolean};
 async function automaticallyActive(s:Settings,origin:string){
  const {autoActivation,hideBubble}=await chrome.storage.local.get(['autoActivation','hideBubble']) as {autoActivation?:AutoActivation;hideBubble?:boolean};
@@ -396,10 +406,18 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     const {x,y,width,height}=message.pdfPin;
     return api('reports','POST',{projectId:s.projectId,page:s.page,environment:s.environment||'production',title:message.title,description:message.description,pdfPin:message.pdfPin,screenshot:message.screenshot,screenshotPin:{x,y,width,height}},s);
    }
-   if(message.type==='pdf-detail'||message.type==='pdf-comment'){
+   if(message.type==='pdf-detail'||message.type==='pdf-comment'||message.type==='pdf-update-screenshot'){
     const path='reports/'+encodeURIComponent(message.id);
     const detail=await api(path,'GET',undefined,s);
     if(detail.report.page!==s.page||detail.report.projectId!==s.projectId)throw new Error('Feedback belongs to another file.');
+    if(message.type==='pdf-update-screenshot'){
+     const pin=detail.report.pdfPin;
+     if(!pin||pin.pageNumber!==message.pageNumber||!message.documentId)throw new Error('Open the pinned PDF page first.');
+     // The old coordinates only apply to the exact version that was pinned.
+     const {x,y,width,height}=pin;
+     const screenshotPin=pin.documentId===message.documentId?{x,y,width,height}:undefined;
+     return api(path+'/screenshot','POST',{screenshot:message.screenshot,screenshotPin},s);
+    }
     return message.type==='pdf-comment'?api(path+'/comments','POST',{body:message.body},s):detail;
    }
    throw new Error('Unknown PDF request');
@@ -528,25 +546,26 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
    const projectId=message.projectId??s.reportProjectId??s.projectId??projects[0]?._id;
    if(!projects.some((project:any)=>project._id===projectId))throw new Error('Choose a project you can access');
    if(canonical(message.expectedPage)!==canonical(tab.url!))throw new Error('Page changed after pin selection; activate again');
-   const checkGeometry=async()=>{
-    const stable=await chrome.tabs.sendMessage(tab.id!,{type:'check-capture',pin:message.pin,viewport:message.viewport,screenshotPin:message.screenshotPin},{frameId:0});
-    if(!stable)throw new Error('The page moved. Keep it still and try again.');
-   };
-   await checkGeometry();
-   const raw=await capture(tab);
-   await checkGeometry();
-   const screenshot=await boundedScreenshot(raw);
+   const shot=await capturePin(tab,message.pin,message);
    await verifyPairing(s);
-   const report=await api('reports','POST',{projectId,page:tab.url,environment:s.environment||'production',title:message.title,description:message.description,pin:message.pin,viewport:message.viewport,screenshotPin:message.screenshotPin,screenshot},s);
+   const report=await api('reports','POST',{projectId,page:tab.url,environment:s.environment||'production',title:message.title,description:message.description,pin:message.pin,...shot},s);
    const latest=(await chrome.storage.session.get(contextKey(tab.id!)))[contextKey(tab.id!)] as Activation|undefined;
    if(latest?.page===s.page&&latest.token===s.token)await chrome.storage.session.set({[contextKey(tab.id!)]:{...latest,reportProjectId:projectId}});
    return report;
   }
-  if(['detail','comment','status','navigate','mentions'].includes(message.type)){
+  if(['detail','comment','status','navigate','mentions','update-screenshot'].includes(message.type)){
    // activation() already verified this tab and its current pairing.
    const path='reports/'+encodeURIComponent(message.id);
    const detail=message.type==='mentions'?await api(path+'/mentions','POST',{query:message.query,after:message.after},s):await api(path,'GET',undefined,s);
    if(new URL(detail.report.page).origin!==new URL(tab.url!).origin)throw new Error('Feedback is not on this website');
+   if(message.type==='update-screenshot'){
+    const {report}=detail;
+    if(!report.pin||report.projectId!==s.reportProjectId||canonical(report.page)!==s.page)throw new Error('Open a pin on the current page and project first.');
+    const shot=await capturePin(tab,report.pin,message);
+    const latest=await activation(await chrome.tabs.get(tab.id!));
+    if(latest.token!==s.token||latest.page!==s.page||latest.reportProjectId!==s.reportProjectId)throw new Error('Page or project changed. Try again.');
+    return api(path+'/screenshot','POST',shot,s);
+   }
    if(message.type==='navigate'){await chrome.storage.session.set({[contextKey(tab.id!)]:{...s,pendingReport:message.id}});await chrome.tabs.update(tab.id!,{url:detail.report.page});return {ok:true};}
    if(message.type==='mentions'&&detail.report.projectId!==(s.reportProjectId||s.projectId))throw new Error('Feedback belongs to another project.');
    if(message.type==='detail'||message.type==='mentions')return detail;

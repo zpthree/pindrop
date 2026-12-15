@@ -162,16 +162,26 @@
   if(!placing||!canvases[number]||busy)return;
   draft={pageNumber:number,...position};placing=false;selected=null;notice='';sidebar.scrollTop=0;
  }
- function screenshot(){
-  const canvas=draft&&canvases[draft.pageNumber];if(!canvas)throw new Error('Wait for the pinned page to finish rendering.');
+ function screenshot(number:number){
+  const canvas=canvases[number];if(!canvas)throw new Error('Wait for the pinned page to finish rendering.');
   const shot=document.createElement('canvas');
   for(const limit of [1400,1000,700]){const ratio=Math.min(1,limit/Math.max(canvas.width,canvas.height));shot.width=Math.max(1,Math.round(canvas.width*ratio));shot.height=Math.max(1,Math.round(canvas.height*ratio));shot.getContext('2d')!.drawImage(canvas,0,0,shot.width,shot.height);const data=shot.toDataURL('image/png');if(data.length<2700000)return data;}
   throw new Error('This page screenshot is too large.');
  }
  async function save(){if(busy||creating||!projectId||!title.trim()||!draft||!canvases[draft.pageNumber])return;busy=true;error='';try{
-  await request('pdf-create',{projectId,title,description,pdfPin:{...draft,documentId},screenshot:screenshot()});
+  await request('pdf-create',{projectId,title,description,pdfPin:{...draft,documentId},screenshot:screenshot(draft.pageNumber)});
   draft=null;pinsVisible=true;title='';description='';notice='Feedback saved.';await refresh();
  }catch(cause){error=(cause as Error).message;}finally{busy=false;}}
+ async function updateScreenshot(){
+  if(busy||creating||!selected?.pdfPin||selected.pdfPin.pageNumber!==pageNumber)return;
+  const id=selected._id;
+  busy=true;error='';notice='';
+  try{
+   await request('pdf-update-screenshot',{projectId,id,documentId,pageNumber,screenshot:screenshot(pageNumber)});
+   if(selected?._id===id)notice='Screenshot saved. View its history in the inbox.';
+  }catch(cause){error=(cause as Error).message;}
+  finally{busy=false;}
+ }
  let selectionRequest=0;
  async function select(report:Record<string,any>,fromList=false){
   if(draft)return;
@@ -299,7 +309,17 @@
   {#if placing}<p class="info" role="status">Click to drop a pin or drag to select an area.</p>{/if}
   {#if draft}<small>The PDF stays local. Saved pins include a screenshot of the page.</small>{/if}
   {#if draft}<form onsubmit={(event)=>{event.preventDefault();save();}}><h3>New pin · Page {draft.pageNumber}</h3><label>Title<input bind:value={title} required maxlength="200"/></label><label>Details<textarea bind:value={description} rows="4" maxlength="10000"></textarea></label><div class="form-actions"><button disabled={busy||creating||!projectId||!canvases[draft.pageNumber]}>Save feedback</button><button type="button" class="secondary" disabled={busy} onclick={()=>draft=null}>Cancel</button></div></form>{/if}
-  {#if selected}<section class="selected-feedback"><h3><span class="feedback-number">{feedbackNumber(selected)}</span> {selected.title}</h3><p class="description">{selected.description}</p>{#each comments as entry}<div class="comment"><CommentMarkdown linkImages={!!entry.apiSubmitted} docId={entry._id} body={entry.body} mentions={entry.mentions||[]} {profileBase} /></div>{/each}<form onsubmit={(event)=>{event.preventDefault();reply();}}><label>Reply<textarea bind:this={replyInput} bind:value={comment} required maxlength="5000"></textarea></label>
+  {#if selected}<section class="selected-feedback"><h3><span class="feedback-number">{feedbackNumber(selected)}</span> {selected.title}</h3><p class="description">{selected.description}</p>
+   {#if doc&&selected.pdfPin&&selected.pdfPin.pageNumber<=doc.numPages}
+    {@const number=selected.pdfPin.pageNumber}
+    {#if pageNumber===number}
+     <button class="secondary" disabled={busy||creating||!canvases[number]} onclick={updateScreenshot}>Update screenshot</button>
+     <small>Shares all of page {number}. {selected.pdfPin.documentId===documentId?'Earlier screenshots stay in the inbox.':'This PDF has changed, so the original marker will be omitted.'}</small>
+    {:else}
+     <button class="secondary" disabled={busy} onclick={()=>navigate(number)}>Go to page {number} to update screenshot</button>
+    {/if}
+   {/if}
+   {#each comments as entry}<div class="comment"><CommentMarkdown linkImages={!!entry.apiSubmitted} docId={entry._id} body={entry.body} mentions={entry.mentions||[]} {profileBase} /></div>{/each}<form onsubmit={(event)=>{event.preventDefault();reply();}}><label>Reply<textarea bind:this={replyInput} bind:value={comment} required maxlength="5000"></textarea></label>
    {#if replyInput}
     <div class="mention-menu" use:mentionMenu={{input:replyInput,people:mentionable,search:searchGuests}} aria-label="Mention suggestions"></div>
    {/if}

@@ -328,6 +328,54 @@ test('screenshot pin coordinates are preserved independently of element-relative
  assert.equal(w.posted[0].pin.x,.5);assert.equal(w.posted[0].pin.y,.5);
 });
 
+test('updating a website screenshot captures the active viewport for the existing issue only',async()=>{
+ const {pin,viewport,expectedPage:page}=submission();
+ const screenshotPin={x:.8,y:.2,width:.1,height:.3};
+ const w=await worker([{_id:'r1',projectId:'p1',page,pin}]);
+ await w.activate();
+ const result=await w.send({type:'update-screenshot',id:'r1',viewport,screenshotPin,screenshot:'untrusted'},1);
+ assert.equal(result.error,undefined);
+ const {url,options}=w.requests.at(-1);
+ assert.equal(url,'https://portal.test/api/reports/r1/screenshot');
+ assert.equal(options.method,'POST');
+ assert.deepEqual(JSON.parse(options.body),{screenshot:'data:image/png;base64,OTHER_TAB',viewport,screenshotPin});
+ assert.equal(w.posted.length,0);
+});
+
+test('screenshot updates reject the wrong project, page or missing pin before capturing',async()=>{
+ const {pin,viewport,expectedPage:page}=submission();
+ const w=await worker([
+  {_id:'project',page,pin,projectId:'p2'},
+  {_id:'page',page:page+'?other',pin,projectId:'p1'},
+  {_id:'note',page,projectId:'p1'}
+ ]);
+ await w.activate();
+ let captures=0;
+ w.capture(()=>captures++);
+ for(const id of ['project','page','note']){
+  const result=await w.send({type:'update-screenshot',id,pin,viewport,screenshotPin:{x:.1,y:.3}},1);
+  assert.match(result.error,/current page and project/);
+ }
+ assert.equal(captures,0);
+ assert.ok(!w.requests.some(r=>r.options.method==='POST'));
+});
+
+test('screenshot updates discard captures after geometry, tab, or active project changes',async()=>{
+ const {pin,viewport,expectedPage:page}=submission();
+ for(const change of ['geometry','tab','project']){
+  const w=await worker([{_id:'r1',page,pin,projectId:'p1'}]);
+  await w.activate();
+  w.capture(()=>{
+   if(change==='geometry')w.move();
+   if(change==='tab')w.setActive(2);
+   if(change==='project')w.session['activation:1']={...w.session['activation:1'],reportProjectId:'p2'};
+  });
+  const result=await w.send({type:'update-screenshot',id:'r1',viewport,screenshotPin:{x:.1,y:.3}},1);
+  assert.match(result.error,/page moved|tab|project changed/i);
+  assert.ok(!w.requests.some(r=>r.options.method==='POST'));
+ }
+});
+
 test('legacy hidden feedback tab keeps automatic activation paused',async()=>{
  const w=await worker();await w.sendOptions({type:'save-preferences',activeByDefault:true});
  const restarted=await worker([],{saved:{...w.saved,hideBubble:true}});await restarted.startup();
@@ -432,6 +480,27 @@ test('PDF viewer is bound to its source file and pairing, not arbitrary message 
  assert.deepEqual(w.posted[0].pdfPin,pin);assert.deepEqual(w.posted[0].screenshotPin,{x:.3,y:.7});
  assert.ok((await w.send({type:'pdf-create',pdfPin:pin},1)).error);
  w.saved.token='changed';assert.match((await w.sendViewer({type:'pdf-context'})).error,/Pairing changed/);
+});
+
+test('PDF screenshot updates require the pinned page and omit stale markers for a revised document',async()=>{
+ const page='file:///D:/Shared/Book.pdf',documentId='a'.repeat(64);
+ const pin={x:.2,y:.1,width:.4,height:.3},pdfPin={...pin,pageNumber:2,documentId};
+ const w=await worker([{_id:'r1',projectId:'p1',page,pdfPin},{_id:'other',projectId:'p1',page:'file:///D:/Other.pdf',pdfPin}]);
+ w.navigate(page);await w.clickToolbar();
+ const screenshot='data:image/png;base64,test';
+ const request={type:'pdf-update-screenshot',id:'r1',projectId:'p1',pageNumber:2,documentId,screenshot};
+ assert.match((await w.send(request,1)).error,/PDF viewer required/);
+ assert.match((await w.sendViewer({...request,id:'other'})).error,/another file/);
+ assert.match((await w.sendViewer({...request,pageNumber:1})).error,/pinned PDF page/);
+ assert.match((await w.sendViewer({...request,projectId:'p2'})).error,/project/);
+ assert.ok(!w.requests.some(r=>r.options.method==='POST'));
+ assert.equal((await w.sendViewer(request)).error,undefined);
+ const {url,options}=w.requests.at(-1);
+ assert.equal(url,'https://portal.test/api/reports/r1/screenshot');
+ assert.equal(options.method,'POST');
+ assert.deepEqual(JSON.parse(options.body),{screenshot,screenshotPin:pin});
+ assert.equal((await w.sendViewer({...request,documentId:'b'.repeat(64)})).error,undefined);
+ assert.deepEqual(JSON.parse(w.requests.at(-1).options.body),{screenshot});
 });
 
 test('local file feedback defaults to the paired project',async()=>{

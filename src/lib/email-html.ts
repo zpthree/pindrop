@@ -37,12 +37,14 @@ function codeBlock(code: string) {
  return `<div dir="ltr" style="margin-top:12px;padding:14px 0 14px 5px;background:#f7efef;border:1px solid #e7dede;border-radius:12px;font-family:'Courier New',monospace;font-size:30px;line-height:38px;font-weight:700;letter-spacing:5px;color:${ink}">${escape(code)}</div>`;
 }
 
-export function emailImages(brand: string) {
- return brand === DEFAULT_BRANDING.appName ? ['pindrop.png', 'landscape.png'] : ['landscape.png'];
+function originOf(url: string) {
+ if (!/^https?:\/\//i.test(url)) throw new Error('Expected an HTTP(S) email link');
+ return new URL(url).origin;
 }
 
-function layout(brand: string, preheader: string, title: string, content: string, footer: string, preview = false) {
- const image = (file: string) => preview ? `/email/${file}` : `cid:${file}@pindrop`;
+function layout(brand: string, preheader: string, title: string, content: string, footer: string, origin?: string) {
+ const base = origin ? originOf(origin) : '';
+ const image = (file: string) => escape(`${base}/email/${file}`);
  const logo = brand === DEFAULT_BRANDING.appName
   ? `<img src="${image('pindrop.png')}" width="131" alt="pindrop" style="display:block;margin:auto;border:0">`
   : escape(brand);
@@ -85,21 +87,21 @@ export function loginHtml(brand: string, link: string, code?: string) {
    ${button('Sign in to ' + brand, link)}
    ${code ? `<p style="${paragraph};margin-top:24px">Or enter this one-time code</p>${codeBlock(code)}` : ''}
    <p style="${small};margin-top:16px">${expiry}<br>Only the latest email works.</p>`,
-  'If you didn’t request this email, you can safely ignore it.');
+  'If you didn’t request this email, you can safely ignore it.', link);
 }
 
 export function accessRequestHtml(email: string, link: string) {
  return layout(DEFAULT_BRANDING.appName, 'A visitor requested access to pindrop.', 'Access request',
   `<p style="${paragraph}"><strong>${escape(email)}</strong> requested access to create an organization on pindrop.</p>
    ${button('Review requests', link)}`,
-  'This email address is unverified. Only the site owner can approve requests.');
+  'This email address is unverified. Only the site owner can approve requests.', link);
 }
 
 export function accessApprovalHtml(email: string, link: string) {
  return layout(DEFAULT_BRANDING.appName, 'Your pindrop request was approved.', 'You’re approved',
   `<p style="${paragraph}">Sign in as <strong>${escape(email)}</strong> to verify your email and create your own organization.</p>
    ${button('Sign in to pindrop', link)}`,
-  'If you didn’t request access, you can ignore this email.');
+  'If you didn’t request access, you can ignore this email.', link);
 }
 
 export function organizationInviteHtml(name: string, email: string, link: string) {
@@ -108,7 +110,7 @@ export function organizationInviteHtml(name: string, email: string, link: string
   `<p style="${paragraph}">Join <strong>${escape(name)}</strong> on ${brand}.</p>
    <p style="${paragraph};margin-top:12px">Sign in as <strong>${escape(email)}</strong> and choose <strong>Join</strong> within seven days.</p>
    ${button('View invitation', link)}`,
-  'If you weren’t expecting this invitation, you can ignore it.');
+  'If you weren’t expecting this invitation, you can ignore it.', link);
 }
 
 export function reviewEmailHtml(review: ReviewEmail, preview = false) {
@@ -128,7 +130,7 @@ export function reviewEmailHtml(review: ReviewEmail, preview = false) {
     ${uploadedFiles ? `<p style="${small};margin-bottom:12px">${escape(uploadedFiles)}</p>` : ''}
     <ol style="${small};padding-left:22px">${instructions}</ol>
    </div>`,
-  `The review guide is available until ${review.expiresAt ? dateLabel(review.expiresAt) : 'revoked'}.`, preview);
+  `The review guide is available until ${review.expiresAt ? dateLabel(review.expiresAt) : 'revoked'}.`, preview ? undefined : review.reviewUrl);
 }
 
 export type NotificationEntry = { label: string; title: string; link: string };
@@ -139,5 +141,5 @@ export function notificationHtml(brand: string, title: string, entries: Notifica
  const summary = count > entries.length ? `<p style="${small};margin-top:16px">Showing the latest ${entries.length} of ${count} notifications.</p>` : '';
  return layout(brand, title, title, rows + summary + button('View notifications', origin + '/notifications') +
   `<p style="${small};margin-top:18px"><a style="color:${ink}" href="${href(origin + '/settings/email-notifications')}">Manage email notifications</a></p>`,
-  'You received this email because of your notification settings.');
+  'You received this email because of your notification settings.', origin);
 }

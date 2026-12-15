@@ -37,7 +37,7 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.equal((await post('auth/request',{email:'limited@closed.test'})).status,429);
   const mail=await delivery(' ADMIN@example.test ');assert.ok(/^\d{6}$/.test(mail.code));assert.equal(mail.to,'admin@example.test');
   assert.ok(mail.html.includes('href="'+mail.link+'"') && mail.html.includes('>'+mail.code+'<'));
-  assert.ok(mail.html.includes('data:image/png;base64,') && !mail.html.includes('src="cid:'));
+  assert.ok(mail.html.includes('src="'+portalOrigin+'/email/pindrop.png"') && mail.html.includes('src="'+portalOrigin+'/email/landscape.png"') && !mail.html.includes('src="cid:') && !mail.html.includes('data:image/png;base64,'));
   const response=await post('auth/code',{email:'ADMIN@example.test',code:mail.code});assert.equal(response.status,200);
   const payload=await response.json();assert.equal(payload.user.role,'admin');assert.ok(!('token'in payload)&&!('code'in payload));
   const cookie=response.headers.get('set-cookie')||'';assert.ok(/HttpOnly/i.test(cookie)&&/SameSite=Lax/i.test(cookie)&&/Path=\//i.test(cookie)&&/; Secure/i.test(cookie));

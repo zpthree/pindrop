@@ -9,9 +9,10 @@ import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
 import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAccess} from './extension-access.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
-import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, screenshotPinInput, requireAdmin, reportFilter, statuses, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
+import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, requireAdmin, reportFilter, statuses, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
 import { type Db, ObjectId, Binary } from 'mongodb';
+import { checkRecapture, currentScreenshot, screenshotInput } from './screenshots.js';
 // A competing insert may win the first upsert on a unique key. Only retry
 // duplicate-key errors, so an ambiguous write can never double-charge a rate.
 async function retryUpsert<T>(write:()=>Promise<T>):Promise<T>{
@@ -29,15 +30,35 @@ export function presentUser<T extends {_id:ObjectId|string;avatarVersion?:string
  const {avatarVersion,...rest}=user;
  return {...rest,avatarUrl:avatarUrlFor(user._id,avatarVersion)};
 }
+export type ReportApproval = { userId:string; approvedAt:Date };
 export function reportAssigneeIds(report:Record<string,any>):string[]{
  if(Array.isArray(report.assigneeIds)){
   return [...new Set(report.assigneeIds.filter((id):id is string=>typeof id==='string'&&id.length>0))];
  }
  return typeof report.assigneeId==='string'&&report.assigneeId?[report.assigneeId]:[];
 }
-export function presentReport<T extends Record<string,any>>(report:T):T&{assigneeIds:string[];assigneeId:string|null}{
+export function reportRequiredApproverIds(report:Record<string,any>,assignees?:string[]):string[]{
+ const allowed=new Set(assignees??reportAssigneeIds(report));
+ if(!Array.isArray(report.requiredApproverIds))return [];
+ return [...new Set(report.requiredApproverIds.filter((id):id is string=>typeof id==='string'&&allowed.has(id)))];
+}
+export function reportApprovals(report:Record<string,any>,required?:string[]):ReportApproval[]{
+ const allowed=new Set(required??reportRequiredApproverIds(report));
+ if(!Array.isArray(report.approvals))return [];
+ const seen=new Set<string>();
+ const result:ReportApproval[]=[];
+ for(const entry of report.approvals){
+  if(!entry||typeof entry.userId!=='string'||!allowed.has(entry.userId)||seen.has(entry.userId))continue;
+  seen.add(entry.userId);
+  result.push({userId:entry.userId,approvedAt:entry.approvedAt instanceof Date?entry.approvedAt:new Date(entry.approvedAt)});
+ }
+ return result;
+}
+export function presentReport<T extends Record<string,any>>(report:T):T&{assigneeIds:string[];assigneeId:string|null;requiredApproverIds:string[];approvals:ReportApproval[]}{
  const assigneeIds=reportAssigneeIds(report);
- return {...report,assigneeIds,assigneeId:assigneeIds[0]??null};
+ const requiredApproverIds=reportRequiredApproverIds(report,assigneeIds);
+ const approvals=reportApprovals(report,requiredApproverIds);
+ return {...report,assigneeIds,assigneeId:assigneeIds[0]??null,requiredApproverIds,approvals};
 }
 export type ApiKey = { mcpSlot?:number; organizationId:string; _id:ObjectId; name:string; prefix:string; hash?:string; projectId:string|null; scopes:ApiKeyScope[]; createdBy:ObjectId; createdAt:Date; expiresAt:Date|null; lastUsedAt:Date|null; revokedAt?:Date };
 export type NotificationKind = Kind;
@@ -84,12 +105,13 @@ export class Store {
    this.db.collection('reports').createIndex({organizationId:1,projectId:1,reporterId:1}),
    this.db.collection('reports').createIndex({organizationId:1,createdAt:-1,_id:-1}),
    this.db.collection('contacts').createIndex({organizationId:1,email:1},{unique:true}),
+   this.db.collection('screenshotHistory').createIndex({organizationId:1,reportId:1,version:1},{unique:true}),
    this.db.collection('reportActivity').createIndex({organizationId:1,reportId:1,createdAt:-1,_id:-1}),
    this.db.collection('comments').createIndex({organizationId:1,authorId:1,reportId:1}),
    // A partial index lets Mongo skip straight to the next distinct live author.
    this.db.collection('comments').createIndex({organizationId:1,projectId:1,authorId:1},{partialFilterExpression:{deletedAt:null}}),
    this.db.collection('comments').createIndex({organizationId:1,'mentions._id':1,reportId:1}),
-   ...['reporterId','assigneeId','assigneeIds'].map(field=>this.db.collection('reports').createIndex({organizationId:1,[field]:1})),
+   ...['reporterId','assigneeId','assigneeIds','requiredApproverIds'].map(field=>this.db.collection('reports').createIndex({organizationId:1,[field]:1})),
    this.db.collection('comments').createIndex({reportId:1,createdAt:-1,_id:-1}),
    this.db.collection('comments').createIndex({organizationId:1,reportId:1,parentId:1,createdAt:-1,_id:-1}),
    this.db.collection('notifications').createIndex({'delivery.dueAt':1,_id:1},{partialFilterExpression:{'delivery.dueAt':{$exists:true}}}),
@@ -158,9 +180,11 @@ export class Store {
    if(owner._id.equals(visitor._id))continue;
    const reporterId=String(owner._id);
    await reports.updateMany({reporterId:previousId},{$set:{reporterId,visitorSubmitted:true}});
-   for await(const doc of reports.find({$or:[{assigneeId:previousId},{assigneeIds:previousId}]},{projection:{assigneeId:1,assigneeIds:1}})){
+   for await(const doc of reports.find({$or:[{assigneeId:previousId},{assigneeIds:previousId},{requiredApproverIds:previousId},{'approvals.userId':previousId}]},{projection:{assigneeId:1,assigneeIds:1,requiredApproverIds:1,approvals:1}})){
     const nextIds=[...new Set(reportAssigneeIds(doc).map(id=>id===previousId?reporterId:id))];
-    await reports.updateOne({_id:doc._id},{$set:{assigneeIds:nextIds,assigneeId:nextIds[0]??null}});
+    const nextRequired=[...new Set(reportRequiredApproverIds(doc).map(id=>id===previousId?reporterId:id))].filter(id=>nextIds.includes(id));
+    const nextApprovals=reportApprovals({...doc,approvals:(doc.approvals||[]).map((a:any)=>({...a,userId:a.userId===previousId?reporterId:a.userId}))},nextRequired);
+    await reports.updateOne({_id:doc._id},{$set:{assigneeIds:nextIds,assigneeId:nextIds[0]??null,requiredApproverIds:nextRequired,approvals:nextApprovals}});
    }
    await this.db.collection('notifications').updateMany({recipientId:previousId},{$set:{recipientId:reporterId}});
    await this.db.collection('notifications').updateMany({actorId:previousId},{$set:{actorId:reporterId}});
@@ -707,6 +731,46 @@ export class Store {
   }
   return undefined;
  }
+ private async resolveRequiredApproverIds(input:any,allowEmails=true):Promise<string[]|undefined>{
+  const keys=allowEmails?(['requiredApproverIds','requiredApproverEmails'] as const):(['requiredApproverIds'] as const);
+  const present=keys.filter(key=>input[key]!==undefined);
+  if(!present.length)return undefined;
+  if(present.length>1)throw new Problem(400,'Provide only one of requiredApproverIds or requiredApproverEmails');
+  const key=present[0];
+  const value=input[key];
+  if(key==='requiredApproverIds'){
+   if(value===null)return [];
+   if(!Array.isArray(value)||value.length>20)throw new Problem(400,'Provide up to 20 required approvers');
+   const ids:string[]=[];
+   for(const item of value){
+    if(typeof item!=='string')throw new Problem(400,'Invalid required approver ID');
+    const id=String(oid(item));
+    if(!ids.includes(id))ids.push(id);
+   }
+   return ids;
+  }
+  if(key==='requiredApproverEmails'){
+   if(value===null)return [];
+   if(!Array.isArray(value)||value.length>20)throw new Problem(400,'Provide up to 20 required approvers');
+   const emails:string[]=[];
+   for(const item of value){
+    const email=normalizeEmail(item);
+    if(!emails.includes(email))emails.push(email);
+   }
+   if(!emails.length)return [];
+   const members=await this.memberEmails();
+   const found=await this.db.collection<User>('users').find({email:{$in:emails.filter(email=>members.includes(email))},guest:{$ne:true}},{projection:{_id:1,email:1}}).toArray();
+   const byEmail=new Map(found.map(u=>[u.email,String(u._id)]));
+   const ids:string[]=[];
+   for(const email of emails){
+    const id=byEmail.get(email);
+    if(!id)throw new Problem(400,'Unknown required approver');
+    ids.push(id);
+   }
+   return ids;
+  }
+  return undefined;
+ }
  async externalProjects(apiKey:ApiKey){
   const filter=apiKey.projectId?{...this.scope,_id:oid(apiKey.projectId)}:this.scope;
   return this.db.collection('projects').find(filter).sort({createdAt:-1,_id:-1}).toArray();
@@ -747,6 +811,13 @@ export class Store {
   }
   const assigneeIds=(await this.resolveAssigneeIds(input,true))??[];
   const assigneeId=assigneeIds[0]??null;
+  const requiredApproverIds=(await this.resolveRequiredApproverIds(input,true))??[];
+  if(requiredApproverIds.some(id=>!assigneeIds.includes(id))){
+   throw new Problem(400,'Required approvers must be assigned to the issue');
+  }
+  if(status==='resolved'&&requiredApproverIds.length){
+   throw new Problem(409,`Approval is required before this issue can be resolved (waiting on ${requiredApproverIds.length} ${requiredApproverIds.length===1?'approver':'approvers'})`,'APPROVAL_REQUIRED');
+  }
   let reporterResolver:User|(()=>Promise<User>)=creator;
   if(input.reporter!==undefined&&input.reporter!==null){
    if(typeof input.reporter!=='object'||Array.isArray(input.reporter))throw new Problem(400,'reporter must be an object with email and optional name');
@@ -756,27 +827,20 @@ export class Store {
    const email=normalizeEmail(input.reporterEmail);
    reporterResolver=()=>this.visitorUser(email,input.reporterName);
   }
-  const report:any={...this.scope,_id:reportId,projectId,page,environment,title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status,assigneeId,assigneeIds,createdAt:new Date(),updatedAt:new Date(),hasScreenshot:false,apiSubmitted:true,apiKeyId:String(apiKey._id)};
+  const report:any={...this.scope,_id:reportId,projectId,page,environment,title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status,assigneeId,assigneeIds,requiredApproverIds,approvals:[],createdAt:new Date(),updatedAt:new Date(),apiSubmitted:true,apiKeyId:String(apiKey._id)};
   if(source)report.source=source;
   if(externalId)report.externalId=externalId;
   if(externalUrl)report.externalUrl=externalUrl;
   if(metadata)report.metadata=metadata;
   if(input.pdfPin!==undefined){if(!page.startsWith('file:'))throw new Problem(400,'PDF pins require a local file URL');report.pdfPin=pdfPinInput(input.pdfPin);}
-  if(input.viewport){const {width,height}=input.viewport;if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width>20000||height>20000)throw new Problem(400,'Invalid viewport');report.viewport={width,height};}
-  let shot:Buffer|undefined;
-  if(input.screenshot){
-   if(typeof input.screenshot!=='string'||input.screenshot.length>2800000||!/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(input.screenshot))throw new Problem(400,'PNG screenshot too large or invalid (2 MB max)');
-   shot=Buffer.from(input.screenshot.split(',')[1],'base64');if(shot.length>2*1024*1024||!shot.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw new Problem(400,'Invalid PNG');report.hasScreenshot=true;
-  }
-  if(report.pdfPin&&!report.hasScreenshot)throw new Problem(400,'PDF pins require a screenshot');
-  if(input.screenshotPin!==undefined){if(!report.hasScreenshot)throw new Problem(400,'A screenshot is required for its pin position');report.screenshotPin=screenshotPinInput(input.screenshotPin);}
-  if(report.pdfPin)report.screenshotPin=screenshotPinInput(report.pdfPin);
+  const {screenshot,...capture}=screenshotInput(input,report.pdfPin);
+  Object.assign(report,capture);
   report.visitorSubmitted=typeof reporterResolver==='function';
   const reporterUser=typeof reporterResolver==='function'?await reporterResolver():reporterResolver;
   report.reporterId=String(reporterUser._id);
   report.feedbackNumber=await this.nextFeedbackNumber(projectId,page);
   try{
-   await this.db.collection('reports').insertOne({...report,...(shot?{screenshot:new Binary(shot)}:{})});
+   await this.db.collection('reports').insertOne({...report,...(screenshot?{screenshot}:{})});
   }catch(error){
    if((error as {code?:number}).code===11000&&externalId){
     const existing=await this.db.collection('reports').findOne({...this.scope,projectId,externalId},{projection:{screenshot:0}});
@@ -784,11 +848,21 @@ export class Store {
    }
    throw error;
   }
+  const initialEvents:Record<string,unknown>[]=[];
   if(assigneeIds.length){
-   await this.db.collection('reportActivity').insertOne({
+   initialEvents.push({
     ...this.scope,reportId:String(report._id),authorId:String(creator._id),createdAt:report.createdAt,
     kind:'assignment',added:assigneeIds,removed:[],apiSubmitted:true
    });
+  }
+  if(requiredApproverIds.length){
+   initialEvents.push({
+    ...this.scope,reportId:String(report._id),authorId:String(creator._id),createdAt:report.createdAt,
+    kind:'approval_requirement',added:requiredApproverIds,removed:[],apiSubmitted:true
+   });
+  }
+  if(initialEvents.length){
+   await this.db.collection('reportActivity').insertMany(initialEvents);
   }
   const actorId=String(creator._id);
   await this.notifyAssignments(assigneeIds,actorId,report,report.createdAt);
@@ -823,13 +897,19 @@ export class Store {
  async updateExternalIssue(apiKey:ApiKey,creator:User,id:string,input:any){
   await this.externalIssue(apiKey,id);
   const assigneeIds=await this.resolveAssigneeIds(input,true);
+  const requiredApproverIds=await this.resolveRequiredApproverIds(input,true);
   const payload:Record<string,unknown>={};
   if(input.status!==undefined)payload.status=input.status;
   if(assigneeIds!==undefined)payload.assigneeIds=assigneeIds;
+  if(requiredApproverIds!==undefined)payload.requiredApproverIds=requiredApproverIds;
   if(input.pdfPin!==undefined)payload.pdfPin=input.pdfPin;
   if(input.screenshotPin!==undefined)payload.screenshotPin=input.screenshotPin;
   if(!Object.keys(payload).length)throw new Problem(400,'Provide status or assignees to update');
   return this.updateReport(creator,id,payload,true);
+ }
+ async setExternalApproval(apiKey:ApiKey,creator:User,id:string,approved:unknown){
+  await this.externalIssue(apiKey,id);
+  return this.setApproval(creator,id,approved,true);
  }
  async addExternalComment(apiKey:ApiKey,creator:User,id:string,input:any){
   await this.externalIssue(apiKey,id);
@@ -845,23 +925,16 @@ export class Store {
  async createReport(user:User|(()=>Promise<User>),input:any) {
   const projectId=textInput(input.projectId,'project ID',24);await this.project(projectId);
   const page=canonicalPage(input.page);
-  const report:any={...this.scope,_id:new ObjectId(),projectId,page,environment:textInput(input.environment,'environment',80),title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status:'open',assigneeId:null,assigneeIds:[],createdAt:new Date(),updatedAt:new Date(),hasScreenshot:false};
+  const report:any={...this.scope,_id:new ObjectId(),projectId,page,environment:textInput(input.environment,'environment',80),title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status:'open',assigneeId:null,assigneeIds:[],requiredApproverIds:[],approvals:[],createdAt:new Date(),updatedAt:new Date()};
   if(input.pdfPin!==undefined){if(!page.startsWith('file:'))throw new Problem(400,'PDF pins require a local file URL');report.pdfPin=pdfPinInput(input.pdfPin);}
-  if(input.viewport) {const {width,height}=input.viewport;if(!Number.isInteger(width)||!Number.isInteger(height)||width<1||height<1||width>20000||height>20000)throw new Problem(400,'Invalid viewport');report.viewport={width,height};}
-  let shot:Buffer|undefined;
-  if(input.screenshot) {
-   if(typeof input.screenshot!=='string'||input.screenshot.length>2800000||!/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/.test(input.screenshot))throw new Problem(400,'PNG screenshot too large or invalid (2 MB max)');
-   shot=Buffer.from(input.screenshot.split(',')[1],'base64');if(shot.length>2*1024*1024||!shot.subarray(0,8).equals(Buffer.from([137,80,78,71,13,10,26,10])))throw new Problem(400,'Invalid PNG');report.hasScreenshot=true;
-  }
-  if(report.pdfPin&&!report.hasScreenshot)throw new Problem(400,'PDF pins require a screenshot');
-  if(input.screenshotPin!==undefined){if(!report.hasScreenshot)throw new Problem(400,'A screenshot is required for its pin position');report.screenshotPin=screenshotPinInput(input.screenshotPin);}
-  if(report.pdfPin)report.screenshotPin=screenshotPinInput(report.pdfPin);
+  const {screenshot,...capture}=screenshotInput(input,report.pdfPin);
+  Object.assign(report,capture);
   report.visitorSubmitted=typeof user==='function';
   if(typeof user==='function')user=await user();
   report.reporterId=String(user._id);
   report.feedbackNumber=await this.nextFeedbackNumber(projectId,page);
   // Binary is embedded in the same bounded document: report and screenshot are atomic.
-  await this.db.collection('reports').insertOne({...report,...(shot?{screenshot:new Binary(shot)}:{})});
+  await this.db.collection('reports').insertOne({...report,...(screenshot?{screenshot}:{})});
   await this.notifyNewIssue(report);
   return report;
  }
@@ -982,7 +1055,7 @@ export class Store {
    {$facet:{
     feedback:[
      {$sort:{updatedAt:-1,_id:-1}},{$skip:offset},{$limit:50},
-     {$project:{title:1,page:1,projectId:1,status:1,updatedAt:1,createdAt:1,environment:1,source:1,reporterId:1,assigneeId:1,assigneeIds:1,visitorSubmitted:1,involvement:{
+     {$project:{title:1,page:1,projectId:1,status:1,updatedAt:1,createdAt:1,environment:1,source:1,reporterId:1,assigneeId:1,assigneeIds:1,requiredApproverIds:1,approvals:1,visitorSubmitted:1,involvement:{
       reported:{$eq:['$reporterId',id]},
       assigned:{$or:[{$eq:['$assigneeId',id]},{$in:[id,{$ifNull:['$assigneeIds',[]]}]}]},
       commented:{$in:[{$toString:'$_id'},commented]},
@@ -1163,39 +1236,156 @@ export class Store {
   }
  }
  async updateReport(user:User,id:string,input:any,apiSubmitted=false) {
-  const now=new Date();const update:Record<string,unknown>={updatedAt:now};
   if(input.pdfPin!==undefined)throw new Problem(400,'PDF pins are set when feedback is captured');
   if(input.screenshotPin!==undefined)throw new Problem(400,'Screenshot pin positions are set when feedback is captured');
-  if(input.status!==undefined){if(!statuses.includes(input.status))throw new Problem(400,'Invalid status');update.status=input.status;}
+  if(input.status!==undefined&&!statuses.includes(input.status))throw new Problem(400,'Invalid status');
   const nextAssignees=await this.resolveAssigneeIds(input,false);
-  if(nextAssignees!==undefined){
-   update.assigneeIds=nextAssignees;
-   update.assigneeId=nextAssignees[0]??null;
+  const nextRequired=await this.resolveRequiredApproverIds(input,false);
+  if(input.status===undefined&&nextAssignees===undefined&&nextRequired===undefined)throw new Problem(400,'Provide status or assignees to update');
+  const reportOid=oid(id);
+  const reports=this.db.collection('reports');
+  let activeMemberIds:Set<string>|undefined;
+  const loadActiveMemberIds=async()=>{
+   if(!activeMemberIds){
+    const members=await this.memberEmails();
+    const found=await this.db.collection<User>('users').find({email:{$in:members},guest:{$ne:true}},{projection:{_id:1}}).toArray();
+    activeMemberIds=new Set(found.map(u=>String(u._id)));
+   }
+   return activeMemberIds;
+  };
+  // Retry on concurrent edits so status, assignment, and approval invariants stay atomic.
+  for(;;){
+   const previous=await reports.findOne({...this.scope,_id:reportOid},{projection:{screenshot:0}});
+   if(!previous)throw new Problem(404,'Report not found');
+   const prevAssignees=reportAssigneeIds(previous);
+   const prevRequired=reportRequiredApproverIds(previous,prevAssignees);
+   const prevApprovals=reportApprovals(previous,prevRequired);
+   const nextStatus=input.status!==undefined?input.status:previous.status;
+   const reopened=previous.status==='resolved'&&nextStatus!=='resolved';
+   const effectiveAssignees=nextAssignees!==undefined?nextAssignees:prevAssignees;
+   const effectiveAssigneeSet=new Set(effectiveAssignees);
+   let effectiveRequired:string[];
+   if(nextRequired!==undefined){
+    if(nextRequired.some(uid=>!effectiveAssigneeSet.has(uid))){
+     throw new Problem(400,'Required approvers must be assigned to the issue');
+    }
+    if(nextAssignees===undefined){
+     const newlyRequired=nextRequired.filter(uid=>!prevRequired.includes(uid));
+     if(newlyRequired.length){
+      const active=await loadActiveMemberIds();
+      if(newlyRequired.some(uid=>!active.has(uid))){
+       throw new Problem(400,'Unknown required approver');
+      }
+     }
+    }
+    effectiveRequired=nextRequired;
+   }else{
+    effectiveRequired=prevRequired.filter(uid=>effectiveAssigneeSet.has(uid));
+    if(reopened&&effectiveRequired.length){
+     const active=await loadActiveMemberIds();
+     effectiveRequired=effectiveRequired.filter(uid=>active.has(uid));
+    }
+   }
+   const effectiveRequiredSet=new Set(effectiveRequired);
+   const effectiveApprovals=reopened?[]:prevApprovals.filter(entry=>effectiveRequiredSet.has(entry.userId));
+   if(nextStatus==='resolved'){
+    const approvedSet=new Set(effectiveApprovals.map(entry=>entry.userId));
+    const missing=effectiveRequired.filter(uid=>!approvedSet.has(uid));
+    if(missing.length){
+     const message=previous.status==='resolved'
+      ?'Reopen this issue before requiring approval from additional assignees'
+      :`Approval is required before this issue can be resolved (waiting on ${missing.length} ${missing.length===1?'approver':'approvers'})`;
+     throw new Problem(409,message,'APPROVAL_REQUIRED');
+    }
+   }
+   const now=new Date();
+   const update:Record<string,unknown>={updatedAt:now};
+   if(input.status!==undefined)update.status=input.status;
+   if(nextAssignees!==undefined){
+    update.assigneeIds=effectiveAssignees;
+    update.assigneeId=effectiveAssignees[0]??null;
+   }
+   if(nextRequired!==undefined||nextAssignees!==undefined||reopened){
+    update.requiredApproverIds=effectiveRequired;
+    update.approvals=effectiveApprovals;
+   }
+   const casFilter:Record<string,unknown>={
+    ...this.scope,
+    _id:reportOid,
+    status:previous.status,
+    assigneeIds:previous.assigneeIds===undefined?{$exists:false}:previous.assigneeIds,
+    assigneeId:previous.assigneeId===undefined?{$exists:false}:previous.assigneeId,
+    requiredApproverIds:previous.requiredApproverIds===undefined?{$exists:false}:previous.requiredApproverIds,
+    approvals:previous.approvals===undefined?{$exists:false}:previous.approvals
+   };
+   const result=await reports.updateOne(casFilter,{$set:update});
+   if(!result.matchedCount)continue;
+   const updated=presentReport({...previous,...update});
+   const actorId=String(user._id);
+   const event={...this.scope,reportId:id,authorId:actorId,createdAt:now,apiSubmitted};
+   const changes=[];
+   if(input.status!==undefined && previous.status!==input.status){
+    changes.push({...event,kind:'status',from:previous.status,to:input.status});
+   }
+   const prevAssigneeSet=new Set(prevAssignees);
+   const added=nextAssignees?.filter(uid=>!prevAssigneeSet.has(uid))??[];
+   const removed=nextAssignees?prevAssignees.filter(uid=>!effectiveAssigneeSet.has(uid)):[];
+   if(added.length || removed.length){
+    changes.push({...event,kind:'assignment',added,removed});
+   }
+   const prevRequiredSet=new Set(prevRequired);
+   const requiredAdded=effectiveRequired.filter(uid=>!prevRequiredSet.has(uid));
+   const requiredRemoved=prevRequired.filter(uid=>!effectiveRequiredSet.has(uid));
+   if(requiredAdded.length || requiredRemoved.length){
+    changes.push({...event,kind:'approval_requirement',added:requiredAdded,removed:requiredRemoved});
+   }
+   if(changes.length)await this.db.collection('reportActivity').insertMany(changes);
+   if(added.length){
+    await this.notifyAssignments(added,actorId,{_id:updated._id,projectId:updated.projectId,title:updated.title},now);
+   }
+   return updated;
   }
-  if(input.status===undefined&&nextAssignees===undefined)throw new Problem(400,'Provide status or assignees to update');
-  // Compare against the document this write actually replaced, even for overlapping assignments.
-  const previous=await this.db.collection('reports').findOneAndUpdate(
-   {...this.scope,_id:oid(id)},{$set:update},{returnDocument:'before',projection:{screenshot:0}}
-  );
-  if(!previous)throw new Problem(404,'Report not found');
-  const previousAssignees=new Set(reportAssigneeIds(previous));
-  const updated=presentReport({...previous,...update});
+ }
+ async setApproval(user:User,id:string,approved:unknown,apiSubmitted=false) {
+  if(user.guest)throw new Problem(403,'Account required');
+  if(typeof approved!=='boolean')throw new Problem(400,'approved must be a boolean');
+  const reportOid=oid(id);
   const actorId=String(user._id);
-  const event={...this.scope,reportId:id,authorId:actorId,createdAt:now,apiSubmitted};
-  const changes=[];
-  if(input.status!==undefined && previous.status!==input.status){
-   changes.push({...event,kind:'status',from:previous.status,to:input.status});
+  const reports=this.db.collection('reports');
+  for(;;){
+   const previous=await reports.findOne({...this.scope,_id:reportOid},{projection:{screenshot:0}});
+   if(!previous)throw new Problem(404,'Report not found');
+   const prevAssignees=reportAssigneeIds(previous);
+   const prevRequired=reportRequiredApproverIds(previous,prevAssignees);
+   const prevApprovals=reportApprovals(previous,prevRequired);
+   if(!prevRequired.includes(actorId)){
+    throw new Problem(403,'Only required approvers can approve this issue');
+   }
+   const alreadyApproved=prevApprovals.some(entry=>entry.userId===actorId);
+   if(!approved&&previous.status==='resolved'){
+    throw new Problem(409,'Reopen this issue before revoking your approval','ISSUE_RESOLVED');
+   }
+   if(approved===alreadyApproved)return presentReport(previous);
+   const now=new Date();
+   const nextApprovals=approved
+    ?[...prevApprovals,{userId:actorId,approvedAt:now}]
+    :prevApprovals.filter(entry=>entry.userId!==actorId);
+   const casFilter:Record<string,unknown>={
+    ...this.scope,
+    _id:reportOid,
+    status:previous.status,
+    assigneeIds:previous.assigneeIds===undefined?{$exists:false}:previous.assigneeIds,
+    assigneeId:previous.assigneeId===undefined?{$exists:false}:previous.assigneeId,
+    requiredApproverIds:previous.requiredApproverIds===undefined?{$exists:false}:previous.requiredApproverIds,
+    approvals:previous.approvals===undefined?{$exists:false}:previous.approvals
+   };
+   const result=await reports.updateOne(casFilter,{$set:{approvals:nextApprovals,updatedAt:now}});
+   if(!result.matchedCount)continue;
+   await this.db.collection('reportActivity').insertOne({
+    ...this.scope,reportId:id,authorId:actorId,createdAt:now,kind:'approval',approved,apiSubmitted
+   });
+   return presentReport({...previous,approvals:nextApprovals,updatedAt:now});
   }
-  const added=nextAssignees?.filter(id=>!previousAssignees.has(id))??[];
-  const removed=nextAssignees?[...previousAssignees].filter(id=>!nextAssignees.includes(id)):[];
-  if(added.length || removed.length){
-   changes.push({...event,kind:'assignment',added,removed});
-  }
-  if(changes.length)await this.db.collection('reportActivity').insertMany(changes);
-  if(added.length){
-   await this.notifyAssignments(added,actorId,{_id:updated._id,projectId:updated.projectId,title:updated.title},now);
-  }
-  return updated;
  }
  private async notifyNewIssue(report:{_id:ObjectId;projectId:string;reporterId:string;title:string;createdAt:Date}){
   const frequencies=await this.organizations.newIssueSubscribers(this.organizationId);
@@ -1308,7 +1498,64 @@ export class Store {
   );
   return {ok:true,unreadCount:0};
  }
- async screenshot(id:string) {const report=await this.db.collection('reports').findOne({...this.scope,_id:oid(id)},{projection:{screenshot:1}});return report?.screenshot?{bytes:Buffer.from(report.screenshot.buffer),type:'image/png'}:null;}
+ async updateScreenshot(user:User,id:string,input:Record<string,unknown>,source:'extension'|'widget') {
+  if(user.guest)throw new Problem(403,'Account required');
+  if(source==='widget'){
+   const report=await this.report(id);
+   if(!report.pin||report.pdfPin||!/^https?:/.test(report.page)||input.widgetPage!==report.page||input.projectId!==report.projectId){
+    throw new Problem(403,'Capture the pinned page with the extension or widget.');
+   }
+   await this.visitorProject(report.projectId);
+  }
+  const capture=screenshotInput(input);
+  if(!capture.screenshot)throw new Problem(400,'Capture a screenshot');
+  const reports=this.db.collection('reports');
+  const history=this.db.collection('screenshotHistory');
+  const filter={...this.scope,_id:oid(id)};
+  const authorId=String(user._id);
+  // Archive before replacing so a crash cannot lose the previous image. Two
+  // writers can archive the same version, but only one can advance it.
+  for(;;){
+   const report=await reports.findOne(filter);
+   if(!report)throw new Problem(404,'Report not found');
+   checkRecapture(report,capture);
+   const previous=report.screenshot ? currentScreenshot(report) : null;
+   if(previous){
+    const key={...this.scope,reportId:id,version:previous.version};
+    await retryUpsert(()=>history.updateOne(key,{$setOnInsert:{...previous,screenshot:report.screenshot}},{upsert:true}));
+   }
+   const version=(previous?.version??0)+1;
+   const createdAt=new Date();
+   const update={
+    ...capture,screenshotVersion:version,screenshotCreatedAt:createdAt,screenshotAuthorId:authorId,
+    screenshotPin:capture.screenshotPin??null,viewport:capture.viewport??null
+   };
+   const result=await reports.updateOne({...filter,screenshotVersion:report.screenshotVersion??null},
+    {$set:update,$max:{updatedAt:createdAt}});
+   if(!result.matchedCount)continue;
+   await this.db.collection('reportActivity').insertOne({...this.scope,reportId:id,kind:'screenshot',version,authorId,createdAt});
+   return currentScreenshot(update);
+  }
+ }
+ async screenshotHistory(report:Record<string,any>) {
+  if(!report.hasScreenshot)return [];
+  const current=currentScreenshot(report);
+  if(current.version===1)return [current];
+  const older=await this.db.collection('screenshotHistory').find({
+   ...this.scope,reportId:String(report._id),version:{$lt:current.version}
+  },{projection:{_id:0,version:1,authorId:1,createdAt:1,screenshotPin:1,viewport:1}}).sort({version:-1}).toArray();
+  return [current,...older];
+ }
+ async screenshot(id:string,version?:number) {
+  if(version!==undefined&&(!Number.isSafeInteger(version)||version<1))throw new Problem(400,'Invalid screenshot version');
+  const report=await this.db.collection('reports').findOne({...this.scope,_id:oid(id)},{projection:{screenshot:1,screenshotVersion:1}});
+  if(!report?.screenshot)return null;
+  const current=report.screenshotVersion??1;
+  if(version!==undefined&&version>current)return null;
+  const shot=version===undefined||version===current?report:
+   await this.db.collection('screenshotHistory').findOne({...this.scope,reportId:id,version},{projection:{screenshot:1}});
+  return shot?.screenshot?{bytes:Buffer.from(shot.screenshot.buffer),type:'image/png'}:null;
+ }
  async getBranding():Promise<PublicBranding> {
   const doc=await this.db.collection<{_id:string;[key:string]:any}>('settings').findOne({_id:this.brandingId},{projection:{'logo.bytes':0,'favicon.bytes':0}});
   if(!doc)return {...DEFAULT_BRANDING};

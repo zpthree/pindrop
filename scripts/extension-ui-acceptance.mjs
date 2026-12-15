@@ -23,7 +23,7 @@ try {
    }
    const attach=Element.prototype.attachShadow;Element.prototype.attachShadow=function(init){const root=attach.call(this,init);if(this.id==='fieldnote-extension')window.feedbackShadow=root;return root;};
    window.messageHandlers=[];window.sent=[];
-   window.fixtureReport={_id:'r1',page:location.href,title:'Pinned issue',description:'Original feedback',status:'open',pin:{selector:'#target',x:0.5,y:0.5}};
+   window.fixtureReport={_id:'r1',page:location.href,title:'Pinned issue',description:'Original feedback',status:'open',hasScreenshot:true,pin:{selector:'#target',x:0.5,y:0.5}};
    window.chrome={runtime:{onMessage:{addListener:fn=>window.messageHandlers.push(fn)},sendMessage:async(message)=>{
     window.sent.push(message);
     if(message.type==='prepare-pins'){
@@ -31,6 +31,13 @@ try {
      return {ok:true};
     }
     if(message.type==='status')return {error:'Status unavailable'};
+    if(message.type==='update-screenshot'){
+     const controls=window.feedbackShadow.querySelectorAll('.popover,.pin,.pindrop-toolbar');
+     window.hiddenDuringCapture=Array.from(controls).every(node=>getComputedStyle(node).visibility==='hidden');
+     window.messageHandlers.forEach(fn=>fn({...message,type:'check-capture'},null,stable=>window.captureStable=stable));
+     if(window.failCapture)return {error:'Capture unavailable'};
+     return {ok:true};
+    }
     if(message.type==='mentions'){
      if(window.failSearch){window.failSearch=false;return {error:'Temporary failure'};}
      if(window.searchGate)await window.searchGate;
@@ -167,6 +174,25 @@ try {
   await page.waitForFunction(()=>window.feedbackShadow.querySelector('.pin:not(.draft-pin):not(.cursor-pin)'));
   await page.evaluate(()=>window.feedbackShadow.querySelector('.pin:not(.draft-pin):not(.cursor-pin)').click());
   await page.waitForFunction(()=>window.feedbackShadow.querySelector('.popover textarea'));
+  assert.equal(await page.evaluate(()=>window.sent.some(message=>message.type==='update-screenshot')),false);
+  const recapture=fail=>page.evaluate(fail=>{
+   window.failCapture=fail;
+   const button=window.feedbackShadow.querySelector('.screenshot-action button');
+   if(button.textContent!=='Update screenshot')throw Error('Missing screenshot update action');
+   button.click();
+  },fail);
+  await recapture(true);
+  await page.waitForFunction(()=>window.feedbackShadow.querySelector('.screenshot-action .error')?.textContent==='Capture unavailable');
+  assert.equal(await page.evaluate(()=>getComputedStyle(window.feedbackShadow.querySelector('.popover')).visibility),'visible');
+  await recapture(false);
+  await page.waitForFunction(()=>window.feedbackShadow.querySelector('.screenshot-action .notice'));
+  const capture=await page.evaluate(()=>({
+   hidden:window.hiddenDuringCapture,stable:window.captureStable,
+   message:window.sent.filter(message=>message.type==='update-screenshot').at(-1)
+  }));
+  assert.ok(capture.hidden&&capture.stable);
+  assert.equal(capture.message.id,'r1');
+  assert.deepEqual(capture.message.viewport,await page.evaluate(()=>({width:innerWidth,height:innerHeight,scrollX,scrollY})));
   await page.evaluate(()=>{
    const status=window.feedbackShadow.querySelector('select[aria-label="Feedback status"]');
    status.value='resolved';status.dispatchEvent(new Event('change'));
@@ -562,6 +588,7 @@ try {
    if(message.type==='pdf-create-project')return window.created={_id:'p3',name:message.name};
    if(message.type==='pdf-mentions')return {guests:[{guest:true,email:'alice@example.test'}].filter(p=>p.email.startsWith(message.query))};
    if(message.type==='pdf-detail')return {report:reports.find(item=>item._id===message.id),comments:[{body:'Review this section.'}],mentionable:[{username:'alex'}]};
+   if(message.type==='pdf-update-screenshot'){window.updatedShot=message;return {ok:true};}
    if(message.type==='pdf-create'){
     reports.push({...message,_id:'2',title:'Second page note',feedbackNumber:2,status:'in_progress',pdfPin:{...message.pdfPin,pageNumber:2,y:.5}});
     reports.push({...message,_id:'1',feedbackNumber:1,status:'open'});
@@ -661,6 +688,14 @@ try {
  await file.locator('#pdf-page-2 .pin.active').waitFor();
  await file.waitForFunction(()=>document.querySelector('[aria-label="Page number"]').value==='2');
  await sidebar.getByText('Review this section.').waitFor();
+ await control('Update screenshot').click();
+ await sidebar.getByText('Screenshot saved. View its history in the inbox.').waitFor();
+ const update=await file.evaluate(()=>window.updatedShot);
+ assert.equal(update.id,'2');
+ assert.equal(update.pageNumber,2);
+ assert.equal(update.documentId,saved.pdfPin.documentId);
+ assert.match(update.screenshot,/^data:image\/png;base64,/);
+ assert.notEqual(update.screenshot,saved.screenshot);
  const reply=sidebar.getByLabel('Reply',{exact:true});
  await reply.fill('See \nexisting text');
  await reply.evaluate(input=>input.setSelectionRange(4,4));

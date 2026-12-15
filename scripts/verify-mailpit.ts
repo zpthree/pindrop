@@ -24,8 +24,12 @@ try{
  assert.ok(message.HTML.includes('inert-mailpit-check-not-a-real-login-credential'));
  assert.ok(message.HTML.includes('>123456<'));
  assert.ok(message.HTML.includes('>Sign in to pindrop</a>'));
- assert.equal(message.Inline.length,2);
- for(const image of message.Inline)assert.ok(message.HTML.includes('cid:'+image.ContentID));
+ const appOrigin=new URL(process.env.APP_ORIGIN!).origin;
+ assert.equal(message.Inline.length,0);
+ assert.equal(message.Attachments.length,0);
+ assert.ok(message.HTML.includes('src="'+appOrigin+'/email/pindrop.png"'));
+ assert.ok(message.HTML.includes('src="'+appOrigin+'/email/landscape.png"'));
+ assert.ok(!message.HTML.includes('cid:'));
 }finally{
  await fetch(origin+'/api/v1/messages',{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({IDs:[result.id]})}).then(r=>assert.equal(r.ok,true));
 }

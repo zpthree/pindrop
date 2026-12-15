@@ -53,7 +53,7 @@ KEY FEATURES
 Click a specific button, heading, or drag across a region on any webpage. Pins stay anchored to the exact DOM element so teammates immediately see what you mean.
 
 • One-click visible-tab screenshots
-Select “Capture & submit” to scroll the pin into view and attach a crisp screenshot of the visible viewport alongside the page URL, viewport size, and pin position.
+Select “Capture & submit” to scroll the pin into view and attach a screenshot of the visible tab. Open a saved pin and select “Update screenshot” to show progress. Your team can compare all versions in the inbox.
 
 • Review threads, @mentions, and status in context
 Open saved pins right on the live page to read details, reply to teammates with @mentions, and jump straight to the full report in your pindrop inbox.
@@ -93,7 +93,7 @@ pindrop enables signed-in workspace members to place contextual feedback pins, a
 ### Permission Justifications
 
 - **`activeTab`**
-  > Grants temporary access to the active tab when the user clicks the pindrop toolbar icon or triggers the pinning keyboard shortcut (`Ctrl+Shift+Y` / `Command+Shift+Y`), allowing pindrop to inject the feedback toolbar/pin overlay and capture a visible-tab screenshot when the user selects "Capture & submit".
+  > Grants temporary access to the active tab when the user clicks the pindrop toolbar icon or triggers the pinning keyboard shortcut (`Ctrl+Shift+Y` / `Command+Shift+Y`), allowing pindrop to inject the feedback toolbar/pin overlay and capture a visible-tab screenshot when the user selects "Capture & submit", "Add screenshot" or "Update screenshot".
 
 - **`scripting`**
   > Used to inject the extension’s content script (`content.js`) into tabs where the user activates pindrop (or into sites when the user explicitly opts in to automatic activation) so pins, area selections, and feedback popovers can render in an isolated closed Shadow DOM.
@@ -119,7 +119,7 @@ Check the following categories that the extension handles:
 - [x] **Personally identifiable information** — Account name/username (if updated in extension profile settings) and email address used during sign-in on `usepindrop.com`.
 - [x] **Authentication information** — Stores a 7-day extension bearer token and user ID in trusted extension storage (`TRUSTED_CONTEXTS`) to authenticate API calls without sending web session cookies.
 - [x] **Web history** — Reads tab URLs to match existing feedback pins (sends site origin on lookup; sends full page URL only when the user explicitly submits a feedback report).
-- [x] **Website content** — When the user clicks "Capture & submit", sends a visible-tab screenshot, pin coordinates, element selector, viewport dimensions, and up to 120 characters of the pinned element’s text. For local PDFs, sends the pinned page image, page number, pin location, and file fingerprint (the original PDF stays local).
+- [x] **Website content** — When the user clicks "Capture & submit", sends a visible-tab screenshot, pin coordinates, element selector, viewport dimensions, scroll position, and up to 120 characters of the pinned element’s text. For local PDFs, sends the pinned page image, page number, pin location, and file fingerprint (the original PDF stays local). Choosing "Add screenshot" or "Update screenshot" on a saved pin shares a new image of the visible tab or pinned PDF page and retains earlier versions.
 
 Leave **unchecked**:
 - [ ] Health information

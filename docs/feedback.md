@@ -48,6 +48,18 @@ Website pins follow the page element when pindrop can still identify it. Changed
 
 In desktop Chrome, **Capture & submit** asks you to share the current tab. Captures include the visible viewport and accept up to 2 MiB of PNG data. Use **Locate pin** on the screenshot to highlight the original position even if the page changes. The marker is fixed at capture time.
 
+### Show progress with screenshots
+
+Open a pinned website issue and select **Update screenshot**, or **Add screenshot** if it has none. Keep the inbox tab open. On the pinned page, use the extension’s pin menu or select **Capture screenshot** in the widget. For a widget capture, share the current tab in Chrome, return to the inbox and select **Save screenshot** after reviewing the preview. Only signed-in members can save updates.
+
+You can capture updates on another monitor or at a different window size. The extension and widget bring the pin into view. Check the entire visible area for private information before capturing.
+
+The inbox shows the latest screenshot first. Select **Compare** to see the original and the selected version. Choose any earlier and later versions with **Before** and **After**, then drag the divider or use the arrow keys. **Expand** opens a larger view. The earlier screenshot fits inside the later one without cropping or stretching. You may see margins if their proportions differ.
+
+Use the arrows or version menu to browse the history. **Issue activity** shows who added each update and when. **View version** opens that screenshot.
+
+Each website screenshot keeps the marker at its captured position. Compare hides the markers so you can see changes underneath them.
+
 ## Chrome extension
 
 The optional extension supports sign-in only on a development server with `PRIVATE_DEV_SETUP=true` and `APP_ENV=development` (the default when unset). The [local preview](../README.md#run-locally) supplies these settings. Staging, test, and production environments disable extension sign-in.
@@ -57,5 +69,7 @@ The optional extension supports sign-in only on a development server with `PRIVA
 3. Open **Settings** in the extension toolbar and select **Sign in**. In the browser tab, check the email address and select **Connect extension**. If it shows the wrong account, close the tab and switch accounts before trying again.
 4. On a website, open the toolbar and select **Show pins**. If you have multiple projects, choose which project to view. Select **Drop pin** to mark a point or drag across an area.
 5. For local files, grant the extension file URL access in Chrome. Open the toolbar on the file to review existing feedback or add a note.
+
+To capture progress, open an existing pin and select **Update screenshot**. In the PDF viewer, the extension shares the entire pinned page. If the PDF has changed, the new screenshot omits the old marker. Open the report in the inbox to browse earlier versions.
 
 The build reads `APP_ORIGIN` and also produces `extension/pindrop-extension.zip`. If the origin changes, rebuild and reload the extension.

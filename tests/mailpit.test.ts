@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {sendAccessApproval,sendAccessRequest,sendLogin,sendOrganizationInvite,sendReviewRequest} from '../src/lib/server/mail.js';
+import {reviewEmailHtml} from '../src/lib/email-html.js';
 
 const production={
  APP_ENV:'production',NODE_ENV:'production',POSTMARK_SERVER_TOKEN:'synthetic-server-token',
@@ -23,12 +24,10 @@ test('staging always captures sign-in mail in Mailpit, even in a production Node
   assert.match(payload.HTML,/>Sign in to pindrop<\/a>/);
   assert.match(payload.HTML,/>012345</);
   assert.match(payload.HTML,/15 minutes/);
-  assert.equal(payload.Attachments.length,2);
-  for(const image of payload.Attachments){
-   assert.ok(payload.HTML.includes('src="cid:'+image.ContentID+'"'));
-   assert.equal(image.ContentType,'image/png');
-   assert.ok(image.Content.startsWith('iVBOR'));
-  }
+  assert.equal(payload.Attachments,undefined);
+  assert.ok(payload.HTML.includes('src="https://staging.example.test/email/pindrop.png"'));
+  assert.ok(payload.HTML.includes('src="https://staging.example.test/email/landscape.png"'));
+  assert.ok(!payload.HTML.includes('cid:'));
   assert.equal(target,'http://mailpit:8025/api/v1/send');assert.equal(payload.To[0].Email,'member@example.test');assert.deepEqual(payload.Tags,['field-notes-staging']);assert.match(payload.Text,/nonfunctional-test-token/);
  });
 });
@@ -81,7 +80,7 @@ test('Mailpit rejection or missing capture ID never falls back to the production
 test('production cannot accidentally enable staging capture',async()=>{
  await isolated({APP_ENV:'production',NODE_ENV:'production',MAILPIT_API_URL:'http://mailpit:8025'},async()=>{await assert.rejects(sendLogin('member@example.test','inert','https://prod.example.test'),/Mailpit.*production|production.*Mailpit/);});
 });
-test('Postmark sends each transactional email with a text fallback and inline images',async()=>{
+test('Postmark sends each transactional email with a text fallback and hosted images without attachments',async()=>{
  await isolated({...production,ACCESS_REQUEST_EMAIL:'admin@example.test'},async()=>{
   const messages:any[]=[];
   globalThis.fetch=async(input,init)=>{
@@ -111,16 +110,15 @@ test('Postmark sends each transactional email with a text fallback and inline im
    assert.ok(message.Subject && message.TextBody && message.HtmlBody);
    assert.equal(message.TrackLinks,'None');
    assert.equal(message.TrackOpens,false);
-   for(const image of message.Attachments){
-    assert.equal(image.ContentID,'cid:'+image.Name+'@pindrop');
-    assert.ok(message.HtmlBody.includes('src="'+image.ContentID+'"'));
-    assert.equal(image.ContentType,'image/png');
-    assert.ok(image.Content.startsWith('iVBOR'));
-   }
+   assert.equal(message.Attachments,undefined);
+   assert.ok(!message.HtmlBody.includes('cid:'));
+   assert.ok(message.HtmlBody.includes('src="'+origin+'/email/landscape.png"'));
   }
   const [login,access,approval,invite,review]=messages;
-  assert.equal(login.Attachments.length,2);
-  assert.equal(review.Attachments.length,1);
+  for(const branded of [login,access,approval,invite]){
+   assert.ok(branded.HtmlBody.includes('src="'+origin+'/email/pindrop.png"'));
+  }
+  assert.ok(!review.HtmlBody.includes('/email/pindrop.png'));
   assert.ok(login.TextBody.includes(origin+'/?login=inert'));
   assert.ok(login.HtmlBody.includes('href="'+origin+'/?login=inert"'));
   assert.match(login.HtmlBody,/>012345</);
@@ -191,13 +189,16 @@ test('invitations and reviews include safe, branded HTML and a text fallback',as
   assert.match(HTML,/Studio &amp; Co/);
   assert.match(HTML,/Arts &amp; &lt;Design&gt;/);
   assert.match(HTML,/First line<br>&lt;img src=&quot;bad&quot;&gt;/);
-  assert.doesNotMatch(HTML,/<img src="bad"|href="file:|cid:pindrop.png/);
-  assert.equal(Attachments.length,1);
+  assert.doesNotMatch(HTML,/<img src="bad"|href="file:|cid:|pindrop\.png/);
+  assert.ok(HTML.includes('src="'+origin+'/email/landscape.png"'));
+  assert.equal(Attachments,undefined);
   for(const part of [HTML,Text]){
    assert.match(part,/No account/);
    assert.doesNotMatch(part,/extension/i);
    assert.match(part,/Local files/);
    assert.match(part,/Select a file name in the review guide/);
   }
+  const preview=reviewEmailHtml({projectName:'Design',pages:['[Page URL]'],notes:'',reviewUrl:'',expiresAt:null},true);
+  assert.ok(preview.includes('src="/email/pindrop.png"') && preview.includes('src="/email/landscape.png"'));
  });
 });
