@@ -6,9 +6,13 @@
 
  export let users: Person[] = [];
  export let selectedIds: string[] = [];
+ export let requiredApproverIds: string[] = [];
+ export let approvals: Array<{ userId: string; approvedAt: string }> = [];
+ export let canAddRequiredApprover = true;
  export let disabled = false;
  export let max = 20;
  export let onChange: (nextIds: string[]) => void | Promise<void>;
+ export let onToggleRequired: ((userId: string, required: boolean) => void | Promise<void>) | undefined = undefined;
 
  let open = false;
  let query = '';
@@ -27,6 +31,8 @@
 
  $: members = users.filter((u) => !u.guest);
  $: selectedSet = new Set(selectedIds);
+ $: requiredSet = new Set(requiredApproverIds);
+ $: approvedSet = new Set(approvals.map((entry) => entry.userId));
  $: selectedUsers = selectedIds
   .map((id) => members.find((u) => u._id === id))
   .filter((u): u is Person => Boolean(u));
@@ -142,11 +148,40 @@
  {#if selectedUsers.length}
   <ul class="assignee-list" aria-labelledby="assignees-picker-label">
    {#each selectedUsers as person (person._id)}
+    {@const isRequired = requiredSet.has(person._id)}
+    {@const isApproved = isRequired && approvedSet.has(person._id)}
     <li class="assignee-chip">
      <a class="assignee-person" href={'/users/' + person._id}>
       <UserAvatar user={person} size={22} />
       <span class="assignee-name" title={labelOf(person)}>{labelOf(person)}</span>
      </a>
+     {#if onToggleRequired}
+      <button
+       type="button"
+       class="assignee-approval-toggle"
+       class:required={isRequired && !isApproved}
+       class:approved={isApproved}
+       aria-pressed={isRequired}
+       aria-label={isRequired ? `Remove approval requirement for ${labelOf(person)}` : `Require approval from ${labelOf(person)}`}
+       title={isApproved
+        ? `Approved by ${labelOf(person)} — click to remove approval requirement`
+        : isRequired
+         ? `Approval required from ${labelOf(person)} before resolving — click to remove`
+         : canAddRequiredApprover
+          ? `Require approval from ${labelOf(person)} before resolving`
+          : 'Reopen this issue to require additional approvals'}
+       disabled={disabled || (!isRequired && !canAddRequiredApprover)}
+       onclick={() => onToggleRequired?.(person._id, !isRequired)}
+      >
+       {#if isApproved}
+        ✓ Approved
+       {:else if isRequired}
+        Required
+       {:else}
+        Require
+       {/if}
+      </button>
+     {/if}
      <button
       type="button"
       class="assignee-remove"
@@ -368,6 +403,39 @@
   background: var(--fn-soft);
   color: var(--fn-ink);
   filter: none;
+ }
+
+ button.assignee-approval-toggle {
+  flex-shrink: 0;
+  padding: 2px 7px;
+  border: 1px dashed var(--fn-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--fn-muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+ }
+
+ button.assignee-approval-toggle:hover:not(:disabled) {
+  border-color: var(--fn-focus);
+  color: var(--fn-ink);
+  filter: none;
+ }
+
+ button.assignee-approval-toggle.required,
+ button.assignee-approval-toggle.approved {
+  border-style: solid;
+  border-color: var(--fn-border);
+  background: var(--fn-soft);
+  color: var(--fn-ink);
+ }
+
+ button.assignee-approval-toggle:disabled {
+  opacity: 0.45;
+  cursor: default;
  }
 
  .assignee-dropdown {

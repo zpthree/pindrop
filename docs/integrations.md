@@ -35,9 +35,10 @@ All paths below start with `/api/v1`. Use `Authorization: Bearer <key>` or `X-AP
 | `GET /projects` | List accessible projects | `issues:read` |
 | `GET /issues` | Search and filter issues | `issues:read` |
 | `GET /issues/:id` | Read an issue and its comments | `issues:read` |
-| `GET /issues/:id/screenshot` | Download the PNG screenshot | `issues:read` |
+| `GET /issues/:id/screenshot` | Download the latest PNG screenshot | `issues:read` |
 | `POST /issues` | Create an issue | `issues:write` |
-| `PATCH /issues/:id` | Update status or assignees | `issues:write` |
+| `PATCH /issues/:id` | Update status, assignees, or approval requirements | `issues:write` |
+| `POST /issues/:id/approval` | Approve or revoke approval as the authenticated member | `issues:write` |
 | `POST /issues/:id/comments` | Add a comment | `issues:write` |
 
 A write-only key receives the newly created issue. Duplicate submissions and updates return only the issue ID. Comments return the comment ID and issue ID. Add read permission if you need full records.

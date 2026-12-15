@@ -1,7 +1,7 @@
 <script lang="ts">
  import TableRegion from './TableRegion.svelte';
  import StatusBadge from './StatusBadge.svelte';
- import { assigneeIds, formatDate, projectName, type Project } from './feedback.ts';
+ import { assigneeIds, formatDate, projectName, reportApprovals, requiredApproverIds, type Project } from './feedback.ts';
  import {goto} from '$app/navigation';
  import {inboxUrl} from './api.ts';
  import UserAvatar from '#lib/UserAvatar.svelte';
@@ -91,6 +91,10 @@
     {#each reports as report (report._id)}
      {@const reporter=userById(report.reporterId)}
      {@const assignees=assigneeIds(report).map(userById).filter(user=>user!==null)}
+     {@const reqApprovers=requiredApproverIds(report)}
+     {@const reqApproverSet=new Set(reqApprovers)}
+     {@const approvals=reportApprovals(report)}
+     {@const approvedSet=new Set(approvals.map(item=>item.userId))}
      {@const path=pagePath(report.page)}
      <tr class="report-row" onclick={(e)=>openReport(e,report._id)}>
       <th scope="row" class="report-title-cell">
@@ -112,7 +116,16 @@
       <td class="report-environment-cell">
        {#if report.environment}<span title={report.environment} class="badge environment">{report.environment}</span>{:else}—{/if}
       </td>
-      <td class="report-status-cell"><StatusBadge status={report.status} /></td>
+      <td class="report-status-cell">
+       <div class="report-status-stack">
+        <StatusBadge status={report.status} />
+        {#if reqApprovers.length && report.status !== 'resolved'}
+         <span class="approval-pill" class:complete={approvals.length >= reqApprovers.length} title={`${approvals.length} of ${reqApprovers.length} required approvals`}>
+          {approvals.length}/{reqApprovers.length} approved
+         </span>
+        {/if}
+       </div>
+      </td>
       <td class="report-reporter-cell">
        {#if reporter}
         <span class="report-avatar" title={reporterTitle(reporter)}>
@@ -124,14 +137,15 @@
       </td>
       <td class="report-assignee-cell">
        {#if assignees.length}
-        <div class="report-avatar-stack" title={assignees.map(userLabel).join(', ')}>
+        {@const assigneeTitle=(u:Record<string,any>)=>reqApproverSet.has(u._id)?`${userLabel(u)} (${approvedSet.has(u._id)?'Approved':'Approval required'})`:userLabel(u)}
+        <div class="report-avatar-stack" title={assignees.map(assigneeTitle).join(', ')}>
          {#each assignees.slice(0,3) as assignee (assignee._id)}
-          <span class="report-avatar" title={userLabel(assignee)}>
+          <span class="report-avatar" title={assigneeTitle(assignee)}>
            <UserAvatar user={assignee} size={28} alt={`${userLabel(assignee)} profile picture`}/>
           </span>
          {/each}
          {#if assignees.length>3}
-          <span class="report-avatar-more" title={assignees.slice(3).map(userLabel).join(', ')}>+{assignees.length-3}</span>
+          <span class="report-avatar-more" title={assignees.slice(3).map(assigneeTitle).join(', ')}>+{assignees.length-3}</span>
          {/if}
         </div>
        {:else}
@@ -176,4 +190,7 @@
  :global(.report-row:hover) .report-avatar-stack .report-avatar-more{box-shadow:0 0 0 2px var(--fn-canvas)}
  .report-avatar-more{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--fn-soft);color:var(--fn-ink);font-size:11px;font-weight:700;box-shadow:0 0 0 2px var(--fn-surface);flex-shrink:0}
  .report-unassigned{color:var(--fn-muted);font-size:13px}
+ .report-status-stack{display:flex;flex-direction:column;align-items:flex-start;gap:4px}
+ .approval-pill{display:inline-flex;align-items:center;padding:1px 6px;border-radius:999px;background:var(--fn-soft);color:var(--fn-muted);font-size:11px;font-weight:600;white-space:nowrap}
+ .approval-pill.complete{color:var(--fn-ink)}
 </style>

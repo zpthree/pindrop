@@ -1,6 +1,6 @@
 <script lang="ts">
  import { useConfirmation } from '#lib/app/ConfirmationDialog.svelte';
- import { assigneeIds, formatDate, projectName, statusLabels } from '#lib/app/feedback.ts';
+ import { assigneeIds, formatDate, pendingApproverIds, projectName, reportApprovals, requiredApproverIds, statusLabels } from '#lib/app/feedback.ts';
  import { createFormAction } from '#lib/app/action.ts';
  import CommentComposer from '#lib/app/CommentComposer.svelte';
  import FormMessages from '#lib/app/FormMessages.svelte';
@@ -25,6 +25,8 @@
  type Item = Record<string, any>;
 
  let reportId = '';
+ let statusSync = 0;
+ let preview: ScreenshotPreview;
  let replyingTo: Item | null = null;
  let editingId = '';
  let editingRevision = 0;
@@ -51,6 +53,7 @@
  $: mentionable = data.detail.mentionable || [];
  $: if (selected._id !== reportId) {
   reportId = selected._id;
+  statusSync = 0;
   editingId = '';
   deletingId = '';
   deletion.clear();
@@ -58,8 +61,16 @@
   action.clear();
  }
  $: users = data.users;
+ $: assignableUsers = users.filter((u: Item) => !u.reviewer);
+ $: activeMemberIds = new Set(assignableUsers.filter((u: Item) => !u.guest).map((u: Item) => u._id));
  $: projects = data.projects;
  $: selectedAssigneeIds = assigneeIds(selected);
+ $: selectedRequiredIds = requiredApproverIds(selected);
+ $: selectedApprovals = reportApprovals(selected);
+ $: pendingIds = pendingApproverIds(selected);
+ $: resolveBlocked = selected.status !== 'resolved' && pendingIds.length > 0;
+ $: myApprovalRequired = selectedRequiredIds.includes(data.user._id);
+ $: myApproval = selectedApprovals.find((entry) => entry.userId === data.user._id) || null;
 
  const userById = (id: string) => users.find((u: Item) => u._id === id) || null;
  const person = (id: string) => {
@@ -74,6 +85,22 @@
   await invalidate('app:detail');
  }
 
+ function toggleRequiredApprover(userId: string, required: boolean) {
+  if (required && !activeMemberIds.has(userId)) return;
+  const activeRequired = selectedRequiredIds.filter((id) => activeMemberIds.has(id));
+  const next = required
+   ? (activeRequired.includes(userId) ? activeRequired : [...activeRequired, userId])
+   : activeRequired.filter((id) => id !== userId);
+  return action.run(() => update({ requiredApproverIds: next }));
+ }
+
+ function setMyApproval(approved: boolean) {
+  return action.run(async () => {
+   await api('reports/' + selected._id + '/approval', 'POST', { approved });
+   await invalidate('app:detail');
+  });
+ }
+
  function changeStatus(select: HTMLSelectElement) {
   if ($action.busy) return;
   const previous = selected.status;
@@ -81,6 +108,7 @@
    try { await update({status: select.value}); }
    catch (cause) {
     select.value = previous;
+    statusSync += 1;
     throw cause;
    }
   });
@@ -181,13 +209,17 @@
 
       <p class="description">{selected.description || 'No description provided.'}</p>
 
-      {#if selected.hasScreenshot}
-       <ScreenshotPreview
-        number={selected.feedbackNumber ?? '–'}
-        src={'/api/reports/' + selected._id + '/screenshot'}
-        position={selected.screenshotPin || null}
-       />
-      {/if}
+      <ScreenshotPreview
+       bind:this={preview}
+       {reportId}
+       {person}
+       number={selected.feedbackNumber ?? '–'}
+       screenshots={data.detail.screenshots}
+       issueUrl={data.detail.guest?null:issueUrl}
+       projectId={selected.projectId}
+       widgetEnabled={!!projects.find((item:Item)=>item._id===selected.projectId)?.visitorFeedback}
+       pdf={!!selected.pdfPin&&!data.detail.guest}
+      />
      </div>
     </section>
 
@@ -205,6 +237,16 @@
          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           {#if c.kind === 'status'}
            <path d="M4 12h16m-6-6 6 6-6 6" />
+          {:else if c.kind === 'screenshot'}
+           <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m21 15-5-5L5 21"/>
+          {:else if c.kind === 'approval'}
+           {#if c.approved}
+            <circle cx="12" cy="12" r="9" /><path d="m8.5 12.5 2.5 2.5 4.5-5" />
+           {:else}
+            <circle cx="12" cy="12" r="9" /><path d="m9 9 6 6m0-6-6 6" />
+           {/if}
+          {:else if c.kind === 'approval_requirement'}
+           <path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6l-7-3Z" /><path d="m9 12 2 2 4-4" />
           {:else}
            <circle cx="9" cy="7" r="4" />
            <path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2m0-11 2 2 4-4" />
@@ -251,10 +293,24 @@
         </div>
         {#if c.kind === 'status'}
          <div class="change">Changed status from <strong>{statusLabels[c.from]}</strong> to <strong>{statusLabels[c.to]}</strong></div>
+        {:else if c.kind === 'screenshot'}
+         <div class="change">
+          {c.version === 1 ? 'Added a screenshot.' : 'Updated the screenshot.'}
+          <button type="button" class="view-version" aria-haspopup="dialog" onclick={() => preview.showVersion(c.version)}>View version {c.version}</button>
+         </div>
         {:else if c.kind === 'assignment'}
          <div class="change">
           {#if c.removed.length}Unassigned <strong>{c.removed.map(person).join(', ')}</strong>{/if}
           {#if c.added.length}{c.removed.length ? ' and assigned ' : 'Assigned to '}<strong>{c.added.map(person).join(', ')}</strong>{/if}
+         </div>
+        {:else if c.kind === 'approval_requirement'}
+         <div class="change">
+          {#if c.removed.length}Removed approval requirement for <strong>{c.removed.map(person).join(', ')}</strong>{/if}
+          {#if c.added.length}{c.removed.length ? ' and required approval from ' : 'Required approval from '}<strong>{c.added.map(person).join(', ')}</strong>{/if}
+         </div>
+        {:else if c.kind === 'approval'}
+         <div class="change">
+          {c.approved ? 'Approved changes for resolution.' : 'Revoked approval.'}
          </div>
         {:else if editingId === c._id}
          <CommentComposer {reportId} {mentionable} {editingId} initialBody={c.body} cancel={() => editingId = ''}
@@ -296,7 +352,6 @@
       <a href={inboxUrl(selected._id,threadSearch($pageUrl.search,offset-limit))+'#conversation'}>Newer activity</a>
      {/if}
      <CommentComposer {reportId} {mentionable} submit={postComment} />
-     <FormMessages error={$action.error} />
     </section>
    </div>
 
@@ -309,21 +364,83 @@
      <label>
       Status
       <select
-       use:searchSelect={selected.status}
+       use:searchSelect={`${selected.status}:${resolveBlocked}:${statusSync}`}
        value={selected.status}
        disabled={$action.busy}
        onchange={(e) => changeStatus(e.currentTarget)}
       >
-       {#each Object.entries(statusLabels) as [value, label]}<option {value}>{label}</option>{/each}
+       {#each Object.entries(statusLabels) as [value, label]}
+        <option {value} disabled={value === 'resolved' && resolveBlocked}>
+         {value === 'resolved' && resolveBlocked ? `${label} (approval required)` : label}
+        </option>
+       {/each}
       </select>
      </label>
 
+     {#if selectedRequiredIds.length}
+      <div class="approval-box">
+       <div class="approval-box-header">
+        <span class="approval-box-title">
+         {pendingIds.length ? 'Approval required' : 'Approvals complete'}
+        </span>
+        <span class="approval-progress" class:complete={!pendingIds.length}>
+         {selectedApprovals.length}/{selectedRequiredIds.length}
+        </span>
+       </div>
+       {#if pendingIds.length}
+        <p class="approval-note">
+         Waiting on {pendingIds.map(person).join(', ')} before this issue can be resolved.
+        </p>
+       {:else if selected.status === 'resolved'}
+        <p class="approval-note">
+         Approved by {selectedApprovals.map((entry) => person(entry.userId)).join(', ')}.
+        </p>
+       {:else}
+        <p class="approval-note">
+         All required approvers have signed off. This issue can now be resolved.
+        </p>
+       {/if}
+       {#if myApprovalRequired && !data.detail.guest}
+        {#if myApproval}
+         <div class="approval-mine">
+          <span class="approval-mine-label">You approved · {formatDate(myApproval.approvedAt)}</span>
+          {#if selected.status !== 'resolved'}
+           <button
+            type="button"
+            class="secondary approval-btn"
+            disabled={$action.busy}
+            onclick={() => setMyApproval(false)}
+           >
+            Revoke approval
+           </button>
+          {/if}
+         </div>
+        {:else if selected.status !== 'resolved'}
+         <button
+          type="button"
+          class="approval-btn"
+          disabled={$action.busy}
+          onclick={() => setMyApproval(true)}
+         >
+          Approve changes
+         </button>
+        {/if}
+       {/if}
+      </div>
+     {/if}
+
      <AssigneePicker
-      users={users.filter((u:Record<string,any>)=>!u.reviewer)}
+      users={assignableUsers}
       selectedIds={selectedAssigneeIds}
+      requiredApproverIds={selectedRequiredIds}
+      approvals={selectedApprovals}
+      canAddRequiredApprover={selected.status !== 'resolved'}
       disabled={$action.busy}
       onChange={(assigneeIds) => action.run(() => update({ assigneeIds }))}
+      onToggleRequired={data.detail.guest ? undefined : toggleRequiredApprover}
      />
+
+     <FormMessages error={$action.error} />
     </div>
 
     {#if selected.externalUrl || selected.pdfPin || selected.pin || (selected.metadata && Object.keys(selected.metadata).length)}
@@ -433,6 +550,69 @@
   margin-bottom: 0;
  }
 
+ .approval-box {
+  margin-top: 14px;
+  padding: 12px;
+  border: 1px dashed var(--fn-border);
+  border-radius: var(--fn-radius);
+  background: transparent;
+  display: grid;
+  gap: 8px;
+ }
+
+ .approval-box-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+ }
+
+ .approval-box-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fn-ink);
+ }
+
+ .approval-progress {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--fn-soft);
+  color: var(--fn-muted);
+  font-size: 11px;
+  font-weight: 700;
+ }
+
+ .approval-progress.complete {
+  color: var(--fn-ink);
+ }
+
+ .approval-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--fn-muted);
+ }
+
+ .approval-mine {
+  display: grid;
+  gap: 6px;
+ }
+
+ .approval-mine-label {
+  font-size: 11px;
+  color: var(--fn-muted);
+ }
+
+ .approval-btn {
+  width: 100%;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+ }
+
  .sidebar-extra {
   margin-top: 20px;
   padding-top: 16px;
@@ -528,6 +708,15 @@
   color: var(--fn-body);
   font-size: 13px;
  }
+
+ .change .view-version {
+  padding: 0;
+  background: transparent;
+  color: var(--fn-accent-ink);
+  font-size: inherit;
+ }
+
+ .view-version:hover { text-decoration: underline; }
 
  .message-heading {
   display: flex;

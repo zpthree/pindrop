@@ -90,6 +90,20 @@ export function serializeIssue(report:Record<string,any>,portal:string){
  const assigneeIds:string[]=Array.isArray(report.assigneeIds)
   ?[...new Set(report.assigneeIds.filter((v:unknown):v is string=>typeof v==='string'&&v.length>0))]
   :(typeof report.assigneeId==='string'&&report.assigneeId?[report.assigneeId]:[]);
+ const assigneeSet=new Set(assigneeIds);
+ const requiredApproverIds:string[]=Array.isArray(report.requiredApproverIds)
+  ?[...new Set(report.requiredApproverIds.filter((v:unknown):v is string=>typeof v==='string'&&assigneeSet.has(v)))]
+  :[];
+ const requiredSet=new Set(requiredApproverIds);
+ const seenApprovals=new Set<string>();
+ const approvals:Array<{userId:string;approvedAt:unknown}>=[];
+ if(Array.isArray(report.approvals)){
+  for(const entry of report.approvals){
+   if(!entry||typeof entry.userId!=='string'||!requiredSet.has(entry.userId)||seenApprovals.has(entry.userId))continue;
+   seenApprovals.add(entry.userId);
+   approvals.push({userId:entry.userId,approvedAt:entry.approvedAt});
+  }
+ }
  return {
   id,
   projectId:report.projectId as string,
@@ -103,6 +117,8 @@ export function serializeIssue(report:Record<string,any>,portal:string){
   reporterId:report.reporterId as string,
   assigneeId:assigneeIds[0]??null,
   assigneeIds,
+  requiredApproverIds,
+  approvals,
   source:report.source??null,
   externalId:report.externalId??null,
   externalUrl:report.externalUrl??null,
@@ -205,6 +221,8 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true,description:'Workspace member email addresses (up to 20).'},
       assigneeId:{type:'string',nullable:true,description:'Single workspace member user ID (shorthand for assigneeIds).'},
       assigneeEmail:{type:'string',format:'email',nullable:true,description:'Single workspace member email address (shorthand for assigneeEmails).'},
+      requiredApproverIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true,description:'Assigned workspace member user IDs whose approval is required before the issue can be resolved.'},
+      requiredApproverEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true,description:'Assigned workspace member email addresses whose approval is required before the issue can be resolved.'},
       reporter:{
        type:'object',
        required:['email'],
@@ -245,6 +263,8 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       reporterId:{type:'string'},
       assigneeId:{type:'string',nullable:true,description:'Primary (first) assignee user ID, or null when unassigned.'},
       assigneeIds:{type:'array',items:{type:'string'},description:'Assigned workspace member user IDs.'},
+      requiredApproverIds:{type:'array',items:{type:'string'},description:'Assigned workspace member user IDs required to approve before resolving.'},
+      approvals:{type:'array',items:{type:'object',required:['userId','approvedAt'],properties:{userId:{type:'string'},approvedAt:{type:'string',format:'date-time'}}},description:'Recorded approvals from required approvers.'},
       source:{type:'string',nullable:true},
       externalId:{type:'string',nullable:true},
       externalUrl:{type:'string',nullable:true},
@@ -328,7 +348,8 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       '200':{description:'Duplicate externalId or Idempotency-Key. Only the issue ID is returned without issues:read.'},
       '400':{description:'Validation error'},
       '401':{description:'Invalid or missing API key'},
-      '403':{description:'Missing issues:write scope or project restriction'}
+      '403':{description:'Missing issues:write scope or project restriction'},
+      '409':{description:'Missing required approvals to resolve'}
      }
     }
    },
@@ -342,10 +363,18 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
      responses:{'200':{description:'Issue detail and comments'},'404':{description:'Issue not found'}}
     },
     patch:{
-     summary:'Update issue status or assignees (requires issues:write)',
+     summary:'Update issue status, assignees, or approval requirements (requires issues:write)',
      parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
-     requestBody:{required:true,content:{'application/json':{schema:{type:'object',properties:{status:{type:'string',enum:['open','in_progress','resolved']},assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true},assigneeId:{type:'string',nullable:true},assigneeEmail:{type:'string',format:'email',nullable:true}}}}}},
-     responses:{'200':{description:'Updated issue. Only the issue ID is returned without issues:read.'},'404':{description:'Issue not found'}}
+     requestBody:{required:true,content:{'application/json':{schema:{type:'object',properties:{status:{type:'string',enum:['open','in_progress','resolved']},assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true},assigneeId:{type:'string',nullable:true},assigneeEmail:{type:'string',format:'email',nullable:true},requiredApproverIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},requiredApproverEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true}}}}}},
+     responses:{'200':{description:'Updated issue. Only the issue ID is returned without issues:read.'},'404':{description:'Issue not found'},'409':{description:'Missing required approvals to resolve'}}
+    }
+   },
+   '/issues/{id}/approval':{
+    post:{
+     summary:'Approve or revoke approval for an issue as the authenticated member (requires issues:write)',
+     parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
+     requestBody:{required:true,content:{'application/json':{schema:{type:'object',required:['approved'],properties:{approved:{type:'boolean'}}}}}},
+     responses:{'200':{description:'Updated issue. Only the issue ID is returned without issues:read.'},'403':{description:'Authenticated member is not a required approver'},'404':{description:'Issue not found'},'409':{description:'Issue must be reopened before revoking approval'}}
     }
    },
    '/issues/{id}/comments':{

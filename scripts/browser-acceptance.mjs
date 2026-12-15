@@ -178,6 +178,23 @@ try{
   },target.url());
   await wait(()=>shadow("!!this.querySelector('.pindrop-toolbar') && !!this.querySelector('button.pin')"));
   await shot(target,'extension-capture');
+  // Recapture on a differently sized display after a layout change.
+  await target.setViewportSize({width:1120,height:800});
+  await target.locator('#save').evaluate(button=>button.style.marginLeft='160px');
+  await shadow("this.querySelector('button.pin').click()");
+  await wait(()=>shadow("!!this.querySelector('.screenshot-action button')"));
+  await shadow("this.querySelector('.screenshot-action button').click()");
+  await wait(()=>shadow("!!this.querySelector('.screenshot-action .notice, .screenshot-action .error')"));
+  assert.equal(await shadow("this.querySelector('.screenshot-action .error')?.textContent ?? ''"),'');
+  const reportPath=origin+'/api/reports/'+captured._id;
+  const {screenshots}=await (await page.request.get(reportPath+'?activity=1')).json();
+  assert.deepEqual(screenshots.map(shot=>shot.version),[2,1]);
+  assert.equal(screenshots[0].viewport.width,1120);
+  assert.equal(screenshots[0].viewport.height,800);
+  assert.deepEqual(screenshots[1].viewport,captured.viewport);
+  assert.ok(screenshots[0].screenshotPin.x>screenshots[1].screenshotPin.x);
+  assert.deepEqual(await (await page.request.get(reportPath+'/screenshot?version=1')).body(),bytes);
+  assert.notDeepEqual(await (await page.request.get(reportPath+'/screenshot')).body(),bytes);
   await logout.click();
   await settings.getByRole('button',{name:'Sign in',exact:true}).waitFor();
   await checkpoint(phase,'passed');

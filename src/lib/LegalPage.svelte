@@ -5,6 +5,7 @@
 
  export let title: string;
  export let description: string;
+ export let updated = '2026-12-12';
 </script>
 
 <svelte:head>
@@ -16,7 +17,7 @@
  <MarketingHeader />
  <main>
   <h1><span class="highlight">{title}</span></h1>
-  <p class="updated">Last updated <time datetime="2026-12-12">December 12, 2026</time></p>
+  <p class="updated">Last updated <time datetime={updated}>{new Date(updated).toLocaleDateString('en-US', {dateStyle:'long', timeZone:'UTC'})}</time></p>
   <article><slot /></article>
  </main>
  <MarketingFooter />

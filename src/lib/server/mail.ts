@@ -2,9 +2,8 @@ import type { NotificationRecord } from './store.js';
 import {DEFAULT_BRANDING} from '../branding.js';
 import {normalizeEmail} from './policy.js';
 import {reviewEmailText,type ReviewEmail} from '../review-email.js';
-import {notificationHtml,accessRequestHtml,accessApprovalHtml,emailImages,loginHtml,organizationInviteHtml,reviewEmailHtml} from '../email-html.js';
-import {existsSync} from 'node:fs';
-import {mkdir,writeFile,chmod,readFile} from 'node:fs/promises';
+import {notificationHtml,accessRequestHtml,accessApprovalHtml,loginHtml,organizationInviteHtml,reviewEmailHtml} from '../email-html.js';
+import {mkdir,writeFile,chmod} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 
@@ -42,14 +41,6 @@ export async function sendReviewRequest(email:string,review:ReviewEmail){
  });
 }
 
-// SvelteKit copies static assets into build/client in the standalone Node deployment.
-const imageDir=resolve(existsSync('static/email')?'static/email':'build/client/email');
-async function inlineImages(appName:string) {
- return Promise.all(emailImages(appName).map(async filename=>({
-  filename,cid:filename+'@pindrop',contentType:'image/png',content:await readFile(resolve(imageDir,filename))
- })));
-}
-
 type Message = {subject:string;appName?:string;text:string;html:string;link?:string;code?:string};
 async function deliver(email:string,message:Message) {
  const {subject,appName=DEFAULT_BRANDING.appName,text,html,...metadata}=message;
@@ -64,10 +55,7 @@ async function deliver(email:string,message:Message) {
   const from=process.env.MAIL_FROM?.trim()||`${appName} <staging@example.test>`;
   const match=from.match(/^(.*?)\s*<([^<>]+)>$/);const sender=match?.[2]||from;
   if(/[\r\n]/.test(from+email)||!/^[^\s<>@,]+@[^\s<>@,]+$/.test(sender)||!/^[^\s<>@,]+@[^\s<>@,]+$/.test(email))throw new Error('Invalid Mailpit email address');
-  const attachments=(await inlineImages(appName)).map(image=>({
-   Filename:image.filename,ContentID:image.cid,ContentType:image.contentType,Content:image.content.toString('base64')
-  }));
-  const response=await fetch(base.origin+'/api/v1/send',{method:'POST',redirect:'error',headers:{Accept:'application/json','Content-Type':'application/json'},signal:AbortSignal.timeout(15_000),body:JSON.stringify({From:{Email:sender,Name:match?.[1]?.trim()||appName},To:[{Email:email}],Subject:subject,Text:text,HTML:html,Attachments:attachments,Tags:[mode==='staging'?'field-notes-staging':'field-notes-dev']})});
+  const response=await fetch(base.origin+'/api/v1/send',{method:'POST',redirect:'error',headers:{Accept:'application/json','Content-Type':'application/json'},signal:AbortSignal.timeout(15_000),body:JSON.stringify({From:{Email:sender,Name:match?.[1]?.trim()||appName},To:[{Email:email}],Subject:subject,Text:text,HTML:html,Tags:[mode==='staging'?'field-notes-staging':'field-notes-dev']})});
   if(!response.ok)throw new Error('Mailpit rejected captured email; real email was not attempted');
   const result=await response.json();if(typeof result.ID!=='string'||!result.ID.trim())throw new Error('Mailpit returned no captured message ID');
   return {transport:'mailpit' as const,id:result.ID};
@@ -75,24 +63,17 @@ async function deliver(email:string,message:Message) {
  if(process.env.DEV_FILE_MAIL==='true') {
   if(mode!=='development'||process.env.NODE_ENV!=='development'||process.env.PRIVATE_DEV_SETUP!=='true')throw new Error('File mail requires explicit private development setup');
   const dir=resolve(process.env.DEV_MAIL_DIR || '.private-mail');await mkdir(dir,{recursive:true,mode:0o700});await chmod(dir,0o700);
-  let preview=html;
-  for(const image of await inlineImages(appName)){
-   preview=preview.replace('cid:'+image.cid,'data:'+image.contentType+';base64,'+image.content.toString('base64'));
-  }
-  await writeFile(resolve(dir,`${Date.now()}-${randomUUID()}.json`),JSON.stringify({to:email,subject,text,html:preview,...metadata}),{mode:0o600});return {transport:'file' as const};
+  await writeFile(resolve(dir,`${Date.now()}-${randomUUID()}.json`),JSON.stringify({to:email,subject,text,html,...metadata}),{mode:0o600});return {transport:'file' as const};
  }
  if(mode==='test')throw new Error('Real email is disabled in test mode');
  const token=process.env.POSTMARK_SERVER_TOKEN?.trim();
  const from=process.env.MAIL_FROM?.trim();
  if(!token||!from)throw new Error('Email delivery requires POSTMARK_SERVER_TOKEN and MAIL_FROM');
- const attachments=(await inlineImages(appName)).map(image=>({
-  Name:image.filename,ContentID:'cid:'+image.cid,ContentType:image.contentType,Content:image.content.toString('base64')
- }));
  const response=await fetch('https://api.postmarkapp.com/email',{
   method:'POST',redirect:'error',signal:AbortSignal.timeout(15_000),
   headers:{Accept:'application/json','Content-Type':'application/json','X-Postmark-Server-Token':token},
   body:JSON.stringify({
-   From:from,To:email,Subject:subject,TextBody:text,HtmlBody:html,Attachments:attachments,
+   From:from,To:email,Subject:subject,TextBody:text,HtmlBody:html,
    TrackLinks:'None',TrackOpens:false
   })
  });

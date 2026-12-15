@@ -58,6 +58,9 @@ test('delivery uses organization defaults, member overrides and persistent recip
   assert.match(message.html,/&lt;Layout&gt; &amp; nav/);
   assert.ok(message.text.includes('https://portal.example.test/inbox/'+id+'?comment='+first._id));
   assert.ok(message.html.includes('/settings/email-notifications'));
+  assert.ok(message.html.includes('src="https://portal.example.test/email/pindrop.png"'));
+  assert.ok(message.html.includes('src="https://portal.example.test/email/landscape.png"'));
+  assert.ok(!message.html.includes('cid:'));
   assert.equal(await store.unreadNotificationCount(sam),2);
   await store.editComment(admin,id,String(first._id),'Another change @'+sam.username);
   assert.equal(await next(),undefined,'editing a sent mention never queues another message');
@@ -176,6 +179,8 @@ test('delivery uses organization defaults, member overrides and persistent recip
   const separate=messages.find(m=>m.to===owner.email);
   assert.match(separate.subject,/Other brand/);
   assert.doesNotMatch(separate.text,/Original/);
+  assert.ok(separate.html.includes('src="https://portal.example.test/email/landscape.png"'));
+  assert.ok(!separate.html.includes('/email/pindrop.png'));
  } finally {
   process.env=before;
   await client.close();await mongo.stop();await rm(mail,{recursive:true,force:true});

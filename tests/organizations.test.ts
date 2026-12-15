@@ -212,6 +212,8 @@ test('church team only sees its website, including direct URLs, API keys and fil
   const office = (await api(owner, 'me')).organization.id;
   const officeSite = await api(owner, 'projects', 'POST', { name: 'Office secrets' });
   const issue = await api(owner, 'reports', 'POST', { projectId: officeSite._id, title: 'Confidential issue', page: 'https://office.test/', environment: 'test', screenshot: 'data:image/png;base64,' + png });
+  const progress = { screenshot: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=' };
+  await denied(owner, '/api/reports/' + issue._id + '/screenshot', 'POST', progress);
   await api(owner, 'reports/' + issue._id + '/comments', 'POST', { body: 'Private comment' });
   await api(owner, 'branding', 'PATCH', { appName: 'Private Office Brand' });
   const key = await api(owner, 'api-keys', 'POST', { name: 'Office API' });
@@ -337,8 +339,12 @@ test('church team only sees its website, including direct URLs, API keys and fil
   assert.doesNotMatch(inbox,/Office secrets|Confidential issue|Private Office Brand/);
   for (const path of ['/inbox/'+issue._id, '/users/'+ownerId, '/api/users/'+ownerId, '/api/users/'+ownerId+'/avatar',
     '/api/reports/'+issue._id, '/api/reports/'+issue._id+'/screenshot', '/files/'+file.id, '/files/'+file.id+'/content']) await denied(team,path);
+  await denied(team,'/api/reports/'+issue._id+'/screenshot?version=1');
+  await denied(pastor,'/api/reports/'+issue._id+'/screenshot','POST',progress);
+  await denied(team,'/api/reports/'+note._id+'/screenshot','POST',progress);
   await denied(pastor,'/api/reports/'+issue._id+'/comments','POST',{body:'Cross-team'});
   await denied(pastor,'/api/reports/'+issue._id,'PATCH',{status:'resolved'});
+  await denied(pastor,'/api/reports/'+issue._id+'/approval','POST',{approved:true});
   await denied(pastor,'/api/projects/'+officeSite._id,'PATCH',{visitorFeedback:true});
   await denied(pastor,'/api/review-requests','POST',{projectId:officeSite._id,pages:[file.page],recipients:[volunteer]});
   await denied(pastor,'/api/api-keys/'+key.key._id,'DELETE',{});
@@ -349,6 +355,7 @@ test('church team only sees its website, including direct URLs, API keys and fil
   assert.equal((await api(integration,'v1/projects')).projects.length,1);
   await denied(integration,'/api/v1/issues/'+note._id);
   await denied(integration,'/api/v1/issues/'+note._id+'/comments','POST',{body:'External'});
+  await denied(integration,'/api/v1/issues/'+note._id+'/approval','POST',{approved:true});
   await denied(integration,'/api/v1/issues','POST',{projectId:churchSite._id,title:'Wrong'});
 
   // Visitors sharing a verified account address cannot expose that account or

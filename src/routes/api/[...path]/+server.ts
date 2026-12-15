@@ -237,8 +237,12 @@ const handler:RequestHandler=async(event)=>{
     return reply({ok:true});
    }
   }
-  const match=/^reports\/([a-f0-9]{24})(?:\/(comments|screenshot|mentions))?$/.exec(path);
+  const match=/^reports\/([a-f0-9]{24})(?:\/(comments|screenshot|mentions|approval))?$/.exec(path);
   if(match){const [,id,sub]=match;
+   if(method==='POST'&&sub==='approval'){
+    if(user.guest)throw new Problem(403,'Guest access cannot approve feedback');
+    return reply(await store.setApproval(user,id,body.approved));
+   }
    if(method==='POST'&&sub==='mentions'){
     if(user.guest)throw new Problem(403,'Account required');
     if(!deviceOrigin&&body.preview!==undefined)return reply(await store.previewMentions(user,id,body.preview,body.commentId));
@@ -246,16 +250,26 @@ const handler:RequestHandler=async(event)=>{
     if(typeof body.query!=='string'||typeof body.after!=='string')throw new Problem(400,'Invalid mention search');
     return reply({report:{projectId,page},...await store.mentionGuestPage(projectId,body.query,body.after)});
    }
-   const report=method==='GET'?await store.report(id):null;
-   if(method==='GET'&&sub==='screenshot'){const shot=await store.screenshot(id);if(!shot)throw new Problem(404,'No screenshot');return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline'}});}
-   if(method==='GET'&&!sub&&report){
+   if(method==='POST'&&sub==='screenshot')return reply(await store.updateScreenshot(user,id,body,deviceOrigin?'extension':'widget'),201);
+   if(method==='GET'&&sub==='screenshot'){
+    const version=url.searchParams.get('version');
+    const shot=await store.screenshot(id,version===null?undefined:Number(version));
+    if(!shot)throw new Problem(404,'No screenshot');
+    return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline'}});
+   }
+   if(method==='GET'&&!sub){
     const offset=Number(url.searchParams.get('commentOffset')||0);
-    const [thread,mentionable]=await Promise.all([
-     url.searchParams.get('activity')==='1'?store.reportActivity(id,offset,300,url.searchParams.get('comment')):store.reportComments(id,offset),
-     user.guest?[]:store.mentionableUsers(report.projectId)
+    const activity=url.searchParams.get('activity')==='1';
+    // Read the report after the events so every linked version is in the history,
+    // even when a teammate uploads while this request is in flight.
+    const thread=activity?await store.reportActivity(id,offset,300,url.searchParams.get('comment')):await store.reportComments(id,offset);
+    const report=await store.report(id);
+    const [mentionable,screenshots]=await Promise.all([
+     user.guest?[]:store.mentionableUsers(report.projectId),
+     activity?store.screenshotHistory(report):undefined
     ]);
     const extensionId=report.page.startsWith('file:')?primaryExtensionId(bundledExtensionOrigin):undefined;
-    return reply({report,...thread,extensionId,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
+    return reply({report,...thread,screenshots,extensionId,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
    }
    if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot change feedback status or assignment');return reply(await store.updateReport(user,id,body));}
    if(method==='POST'&&sub==='comments')return reply(await store.addComment(user,id,body.body,{replyToId:body.replyToId}),201);

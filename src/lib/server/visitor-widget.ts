@@ -7,7 +7,7 @@ type WidgetConfig={projectId:string;portal:string;accentColor?:string;accentCont
 type CaptureDevices=MediaDevices&{setCaptureHandleConfig(config:{handle?:string;permittedOrigins?:string[]}):void};
 type CaptureTrack=MediaStreamTrack&{getCaptureHandle():{handle:string}|null};
 
-async function captureViewport(anchor:Element,pin:PagePin,host:HTMLElement,isCurrentPage:()=>boolean,encode:typeof feedbackPng,project:typeof viewportPin,scroll:typeof scrollToPin,measure:typeof pinBounds){
+async function captureViewport(anchor:Element,pin:PinPosition,host:HTMLElement,isCurrentPage:()=>boolean,encode:typeof feedbackPng,project:typeof viewportPin,scroll:typeof scrollToPin,measure:typeof pinBounds){
  const devices=navigator.mediaDevices as CaptureDevices|undefined;
  if(window!==window.top||!devices?.getDisplayMedia||!devices.setCaptureHandleConfig)throw new Error('Tab capture is unavailable here. You can send feedback without a screenshot.');
  const handle=crypto.randomUUID();
@@ -26,13 +26,15 @@ async function captureViewport(anchor:Element,pin:PagePin,host:HTMLElement,isCur
   if(!isCurrentPage()||!anchor.isConnected)throw new Error('The pinned page changed. Place the pin again.');
   video.srcObject=stream;
   await Promise.race([
-   video.play(),
+   // Let the browser settle after showing the tab-sharing bar.
+   video.play().then(async()=>{
+    await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
+   }),
    new Promise<never>((_,reject)=>{timer=window.setTimeout(()=>reject(new Error('Could not read the tab screenshot. Try again.')),5000);})
   ]);
   if(!isCurrentPage()||!anchor.isConnected||track.getCaptureHandle()?.handle!==handle)throw new Error('The pinned page changed. Place the pin again.');
-  const rect=measure(anchor,pin);
-  const viewport={width:innerWidth,height:innerHeight};
-  const screenshotPin=project(rect,pin,viewport);
+  const viewport={width:innerWidth,height:innerHeight,scrollX,scrollY};
+  const screenshotPin=project(measure(anchor,pin),pin,viewport);
   if(screenshotPin.x<0||screenshotPin.x>1||screenshotPin.y<0||screenshotPin.y>1)throw new Error('Scroll the pin into view and try again.');
   const screenshot=encode(video,video.videoWidth,video.videoHeight);
   return {screenshot,screenshotPin,viewport};
@@ -88,6 +90,46 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
  let draft:PagePin|undefined,positionFrame=0;
  let activeCapture:{id:number;cancelled:boolean}|undefined;
  let issue=readLocation(location.hash),issueTarget:Element|null=null,locateTimer=0;
+ // Only a matching request from the inbox can start a review. The widget has
+ // no account credentials or write access to the issue.
+ const panel=document.createElement('section');panel.className='picker-panel';panel.hidden=true;
+ const status=document.createElement('p');status.setAttribute('role','status');
+ const take=document.createElement('button');take.type='button';take.textContent='Capture screenshot';
+ const dismiss=document.createElement('button');dismiss.type='button';dismiss.textContent='Cancel';
+ dismiss.style.cssText='background:white;color:#2a2324;box-shadow:none';
+ panel.append(status,take,dismiss);
+ let inbox:Window|null=null;
+ function endUpdate(){
+  inbox=null;panel.hidden=true;button.hidden=false;
+ }
+ dismiss.onclick=endUpdate;
+ window.addEventListener('message',event=>{
+  const data=event.data;
+  if(event.origin!==config.portal||!event.source||!issue?.reportId||issue.reportId!==data?.reportId)return;
+  if(data.type==='fieldnotes-stop-update'&&event.source===inbox){endUpdate();return;}
+  if(data.type!=='fieldnotes-start-update'||host.hidden||inbox||!frame.inert||!pickerPanel.hidden||
+   issue.projectId!==config.projectId||data.projectId!==config.projectId||data.page!==currentPage())return;
+  const pin=issue,source=event.source as Window;
+  inbox=source;
+  const reply=(type:string,details={})=>source.postMessage({type,reportId:pin.reportId,projectId:config.projectId,page:data.page,...details},config.portal);
+  reply('fieldnotes-update-ready');
+  panel.hidden=false;button.hidden=true;
+  status.textContent='Share this tab to update issue #'+pin.feedbackNumber+'. Review the screenshot in the inbox before saving.';
+  take.onclick=async()=>{
+   const current=()=>source===inbox&&!source.closed&&!host.hidden&&issue===pin&&currentPage()===data.page;
+   take.disabled=true;
+   try{
+    const target=current()?findAnchor(document,pin,host):null;
+    if(!target)throw new Error('The pinned element is no longer available. Reopen the issue from the inbox.');
+    const image=await capture(target,pin,host,current,encode,project,scroll,measure);
+    if(!current())return;
+    reply('fieldnotes-update-result',image);
+    endUpdate();
+    source.focus();
+   }catch(error){status.textContent=(error as Error).message;}
+   finally{take.disabled=false;}
+  };
+ });
  function positionIssue(){
   issuePin.hidden=!issue||!issueTarget?.isConnected;
   if(issuePin.hidden||!issue||!issueTarget)return;
@@ -106,6 +148,7 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
  }
  function readIssue(){
   if(host.hidden)return;
+  if(inbox)endUpdate();
   findIssue.disconnect();window.clearTimeout(locateTimer);
   issue=readLocation(location.hash);issueTarget=null;issuePin.hidden=true;
   if(!issue)return;
@@ -235,8 +278,9 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
   if(event.key==='Escape'&&!pickerPanel.hidden){event.preventDefault();event.stopPropagation();finishPicking();}
  },{capture:true});
  shadow.addEventListener('keydown',event=>{if((event as KeyboardEvent).key==='Escape'&&!frame.inert&&(!activeCapture||activeCapture.cancelled))close();});
- shadow.append(style,drawer,cursorPin,draftPin,issuePin,pickerPanel);document.documentElement.append(host);
+ shadow.append(style,drawer,cursorPin,draftPin,issuePin,pickerPanel,panel);document.documentElement.append(host);
  function suppress(){
+  endUpdate();
   host.hidden=true;
   selection.cancel();pickerPanel.hidden=cursorPin.hidden=true;
   button.hidden=false;button.setAttribute('aria-expanded','false');

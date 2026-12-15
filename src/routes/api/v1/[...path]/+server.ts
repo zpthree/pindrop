@@ -40,6 +40,7 @@ const handler:RequestHandler=async(event)=>{
      createIssue:'POST /api/v1/issues',
      getIssue:'GET /api/v1/issues/:id',
      updateIssue:'PATCH /api/v1/issues/:id',
+     setApproval:'POST /api/v1/issues/:id/approval',
      addComment:'POST /api/v1/issues/:id/comments',
      screenshot:'GET /api/v1/issues/:id/screenshot'
     }
@@ -82,7 +83,7 @@ const handler:RequestHandler=async(event)=>{
    }
   }
 
-  const issueMatch=/^issues\/([a-f0-9]{24})(?:\/(comments|screenshot))?$/.exec(path);
+  const issueMatch=/^issues\/([a-f0-9]{24})(?:\/(comments|screenshot|approval))?$/.exec(path);
   if(issueMatch){
    const [,id,sub]=issueMatch;
    if(method==='GET'&&!sub){
@@ -101,6 +102,11 @@ const handler:RequestHandler=async(event)=>{
    if(method==='PATCH'&&!sub){
     requireScope(apiKey,'issues:write');
     const updated=await store.updateExternalIssue(apiKey,user,id,body);
+    return reply({issue:canRead?serializeIssue(updated,portal):{id}});
+   }
+   if(method==='POST'&&sub==='approval'){
+    requireScope(apiKey,'issues:write');
+    const updated=await store.setExternalApproval(apiKey,user,id,body.approved);
     return reply({issue:canRead?serializeIssue(updated,portal):{id}});
    }
    if(method==='POST'&&sub==='comments'){

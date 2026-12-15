@@ -2,7 +2,7 @@
  import LegalPage from '#lib/LegalPage.svelte';
 </script>
 
-<LegalPage title="Chrome Extension Privacy Policy" description="Learn what the pindrop Chrome extension reads, when it sends page addresses and screenshots to your workspace, and how to manage access or request deletion.">
+<LegalPage updated="2026-12-14" title="Chrome Extension Privacy Policy" description="Learn what the pindrop Chrome extension reads, when it sends page addresses and screenshots to your workspace, and how to manage access or request deletion.">
  <p>The pindrop Chrome extension lets you pin feedback to websites and local PDFs. Your organization can see the reports you submit. The extension also contacts pindrop to find existing feedback, even before you create a report.</p>
 
  <h2>When you visit a website</h2>
@@ -11,6 +11,7 @@
 
  <h2>What your team receives</h2>
  <p>When you select <strong>Capture &amp; submit</strong>, pindrop scrolls the pin into view and captures the entire visible area of the tab. The screenshot can include private information elsewhere on the page. Check the page and its address for sensitive details before submitting.</p>
+ <p>When you select <strong>Add screenshot</strong> or <strong>Update screenshot</strong> on an existing pin, the extension sends a new image of the visible tab or the entire pinned PDF page. Website captures include the viewport size and scroll position at capture time. Your organization can see each version, who added it and when.</p>
  <p>The extension sends the full page address, which can contain search terms or private links. It also sends the pin coordinates, a selector that identifies the element, up to 120 characters of its text and the size of the visible page area.</p>
  <p>pindrop links your title, description, project and environment to your account. It saves comments, mentions and status changes with the report.</p>
 

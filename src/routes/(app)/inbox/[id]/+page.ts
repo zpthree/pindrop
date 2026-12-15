@@ -8,5 +8,10 @@ export const load:PageLoad=async({fetch,url,params,parent,depends})=>{
  if(focus)query.set('comment',focus);
  if(offset)query.set('commentOffset',offset);
  const detail=await loadApi(fetch,'reports/'+encodeURIComponent(params.id)+'?'+query,url);
- return {detail,users:await withPeople(fetch,url,users,[detail.report.reporterId,...detail.activity.map((item:{authorId?:string})=>item.authorId)])};
+ return {detail,users:await withPeople(fetch,url,users,[
+  detail.report.reporterId,
+  ...(detail.report.requiredApproverIds||[]),
+  ...(detail.report.approvals||[]).map((a:{userId:string})=>a.userId),
+  ...[...detail.activity,...detail.screenshots].flatMap(item=>[item.authorId,...(item.added||[]),...(item.removed||[])])
+ ])};
 };
