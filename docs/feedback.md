@@ -18,7 +18,7 @@ Save the full page URL on the report. pindrop ignores the fragment after `#` whe
 ## Install the website widget
 
 1. In **Projects**, open the setting in the **Visitor feedback** column. Turn on **Allow feedback from anyone**.
-2. Select **Copy embed code** and add the script to the HTML of your website.
+2. Select **Copy embed code** and add the script to the HTML of your website. Set the `environment` query parameter on the script `src` (for example `?environment=staging`) to tag reports from non-production deployments; omitting it defaults to `production`.
 3. Visit that site, open the feedback button, and send a test note. Check **All feedback** for the report.
 
 Visitors supply an email address and a summary. They can add their name, details, a pin, and an optional screenshot. The form remembers their email and name in browser storage when available. Visitor addresses are unverified. Visitors cannot browse the inbox or be assigned reports.

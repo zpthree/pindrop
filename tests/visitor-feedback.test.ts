@@ -9,10 +9,14 @@ import {issueDevice} from '../src/lib/server/extension-api.js';
 import {bundledExtensionOrigin} from '../src/lib/server/bundled-extension.js';
 import {addTeammate} from './team-fixture.js';
 
-async function withVisitorApp(
+type AdminSession=NonNullable<Awaited<ReturnType<Store['consumeLogin']>>>;
+type Post=(path:string,body:any,extra?:Record<string,string>,method?:string)=>Promise<Response>;
+
+async function withVisitorApp<T=void>(
  dbName:string,
  port:number,
- fn:(ctx:{origin:string;store:Store;admin:NonNullable<Awaited<ReturnType<Store['consumeLogin']>>>;post:(path:string,body:any,extra?:Record<string,string>,method?:string)=>Promise<Response>})=>Promise<void>,
+ setup:(ctx:{store:Store;admin:AdminSession})=>Promise<T>,
+ run:(ctx:{origin:string;store:Store;admin:AdminSession;post:Post;state:T})=>Promise<void>,
  extraEnv:Record<string,string>={}
 ){
  const origin=`http://localhost:${port}`;
@@ -23,27 +27,30 @@ async function withVisitorApp(
  const pepper=`synthetic-${dbName}-secret-32-bytes`;
  process.env.AUTH_CODE_SECRET=pepper;
  const admin=(await store.consumeLogin(await store.issueLogin('admin@example.test'),'admin@example.test'))!;
- const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port',String(port),'--strictPort'],{
-  env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:dbName,ALLOWED_EMAIL_DOMAINS:'example.test',...extraEnv},
-  stdio:'ignore'
- });
- const post=(path:string,body:any,extra:Record<string,string>={},method='POST')=>fetch(origin+'/api/'+path,{method,headers:{Origin:origin,'Content-Type':'application/json',...extra},body:JSON.stringify(body)});
+ let app:ReturnType<typeof spawn>|undefined;
  try{
+  const state=await setup({store,admin});
+  app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port',String(port),'--strictPort'],{
+   env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:dbName,ALLOWED_EMAIL_DOMAINS:'example.test',...extraEnv},
+   stdio:'ignore'
+  });
+  const post:Post=(path,body,extra={},method='POST')=>fetch(origin+'/api/'+path,{method,headers:{Origin:origin,'Content-Type':'application/json',...extra},body:JSON.stringify(body)});
   let ready=false;
   for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(resolve=>setTimeout(resolve,100));}
   assert.ok(ready);
-  await fn({origin,store,admin,post});
+  await run({origin,store,admin,post,state});
  }finally{
-  if(app.exitCode===null){const done=new Promise(resolve=>app.once('exit',resolve));app.kill('SIGTERM');await done;}
+  if(app&&app.exitCode===null){const done=new Promise(resolve=>app!.once('exit',resolve));app.kill('SIGTERM');await done;}
   await client.close();await mongo.stop();
  }
 }
 
-test('website visitors can submit only to enabled projects without access to private feedback',()=>withVisitorApp('visitor_feedback',5178,async({origin,store,admin,post})=>{
+test('website visitors can submit only to enabled projects without access to private feedback',()=>withVisitorApp('visitor_feedback',5178,async({store,admin})=>{
  const project=await store.createProject(admin.user,{name:'Visitor project'});
  const other=await store.createProject(admin.user,{name:'Private project'});
- const id=String(project._id);
  await store.db.collection('projects').updateOne({_id:project._id},{$set:{origins:['https://old.test']}});
+ return {project,other,id:String(project._id)};
+},async({origin,store,admin,post,state:{project,other,id}})=>{
  const submission={title:'The button is hard to read',description:'Please increase contrast.',page:'https://website.test/products',email:'Alex@EXAMPLE.TEST',name:'Alex'};
   assert.equal((await post('visitor-feedback/'+id,submission)).status,404);
   assert.equal((await fetch(origin+'/widget/'+id)).status,404);
@@ -54,15 +61,28 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.ok(!Object.hasOwn(await store.project(id),'origins'));
   const script=await fetch(origin+'/widget/'+id);assert.equal(script.status,200);assert.match(script.headers.get('content-type')||'',/javascript/);
   const scriptText=await script.text();assert.ok(scriptText.includes('Visitor project')===false);assert.ok(!scriptText.includes(admin.token));assert.doesNotMatch(scriptText,/Created by|zachpatrick\.com|Zach Patrick/);
-  const landing=await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(submission.page));assert.equal(landing.status,200);
+  assert.ok(scriptText.includes('"environment":"production"'));
+  const stagingScript=await fetch(origin+'/widget/'+id+'?environment='+encodeURIComponent(' staging '));assert.equal(stagingScript.status,200);
+  const stagingScriptText=await stagingScript.text();
+  assert.ok(stagingScriptText.includes('"environment":"staging"'));
+  assert.ok((await (await fetch(origin+'/widget/'+id+'?environment=')).text()).includes('"environment":"production"'));
+  assert.equal((await fetch(origin+'/widget/'+id+'?environment=review')).status,400);
+  assert.equal((await fetch(origin+'/widget/'+id+'?environment='+'x'.repeat(81))).status,400);
+  const projectsHtml=await (await fetch(origin+'/projects',{headers:cookie})).text();
+  assert.ok(projectsHtml.includes('/widget/'+id+'?environment=production'));
+  const landing=await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(submission.page)+'&environment=staging');assert.equal(landing.status,200);
   assert.match(landing.headers.get('content-security-policy')||'',/frame-ancestors 'self' https:\/\/website.test/);
   const html=await landing.text();assert.ok(html.includes('No account needed'));assert.ok(!html.includes('Email code'));
+  assert.equal((await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(submission.page)+'&environment=review')).status,400);
   assert.equal((await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent('https://other.test/'))).status,200);
   assert.equal((await post('visitor-feedback/'+id,{...submission,page:'javascript:alert(1)'})).status,400);
   assert.equal((await post('visitor-feedback/'+id,submission,{Origin:'https://evil.test'})).status,403);
   assert.equal((await post('visitor-feedback/'+id,{...submission,title:''})).status,400);
   assert.equal((await post('visitor-feedback/'+id,{...submission,email:undefined})).status,400);
   assert.equal((await post('visitor-feedback/'+id,{...submission,email:'invalid'})).status,400);
+  assert.equal((await post('visitor-feedback/'+id,{...submission,environment:'review'})).status,400);
+  assert.equal((await post('visitor-feedback/'+id,{...submission,environment:'x'.repeat(81)})).status,400);
+  assert.equal((await post('visitor-feedback/'+id,{...submission,environment:123})).status,400);
   const pin={selector:'#checkout',x:0.25,y:0.75,width:.4,height:.2};
   const screenshot='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
   const screenshotPin={x:0.5,y:0.6,width:.2,height:.1};
@@ -75,7 +95,7 @@ test('website visitors can submit only to enabled projects without access to pri
   const response=await post('visitor-feedback/'+id,{...submission,pin,screenshot,screenshotPin,viewport,projectId:String(other._id),status:'resolved',assigneeId:String(admin.user._id)});
   assert.equal(response.status,201);assert.deepEqual(await response.json(),{ok:true});assert.equal(response.headers.get('set-cookie'),null);
   const report=await store.db.collection('reports').findOne({title:submission.title});assert.ok(report);
-  assert.equal(report.projectId,id);assert.equal(report.status,'open');assert.equal(report.assigneeId,null);
+  assert.equal(report.projectId,id);assert.equal(report.status,'open');assert.equal(report.assigneeId,null);assert.equal(report.environment,'production');
   assert.deepEqual(report.pin,pin);
   assert.deepEqual(report.screenshotPin,screenshotPin);
   assert.deepEqual(report.viewport,viewport);
@@ -185,7 +205,8 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.ok(!embedded.includes(admin.token));
   await store.db.collection('projects').updateOne({_id:project._id},{$unset:{shareWebsiteIssues:1}});
   assert.deepEqual(await store.widgetIssues(id,submission.page),[{page:submission.page,current:true,issues:[]}]);
-  assert.equal((await post('visitor-feedback/'+id,{...submission,title:'Public widget note',widgetPublic:true})).status,201);
+  assert.equal((await post('visitor-feedback/'+id,{...submission,title:'Public widget note',widgetPublic:true,environment:'  staging  '})).status,201);
+  assert.equal((await store.db.collection('reports').findOne({title:'Public widget note'}))?.environment,'staging');
   assert.deepEqual((await store.widgetIssues(id,submission.page))[0].issues,[{title:'Public widget note',status:'open'}]);
   await store.updateProject(admin.user,id,{shareWebsiteIssues:true});
   assert.equal((await store.widgetIssues(id,submission.page))[0].issues.length,5);
@@ -231,12 +252,14 @@ test('existing visitor records merge by email and keep old profile links',async(
  }finally{await client.close();await mongo.stop();}
 });
 
-test('admins can name guests and the name persists across feedback and pages',()=>withVisitorApp('guest_naming',5179,async({origin,store,admin,post})=>{
+test('admins can name guests and the name persists across feedback and pages',()=>withVisitorApp('guest_naming',5179,async({store,admin})=>{
  await addTeammate(store,'member@example.test');
  const member=(await store.consumeLogin(await store.issueLogin('member@example.test'),'member@example.test'))!;
  const project=await store.createProject(admin.user,{name:'Client Portal'});
  const projectId=String(project._id);
  await store.updateProject(admin.user,projectId,{visitorFeedback:true});
+ return {member,projectId};
+},async({origin,store,admin,post,state:{member,projectId}})=>{
  const adminCookie={Cookie:'feedback_session='+admin.token};
  const memberCookie={Cookie:'feedback_session='+member.token};
 

@@ -115,3 +115,12 @@ export function reviewEmailHint(url:URL):string {
  if(!email)return '';
  try{return normalizeEmail(email);}catch{return '';}
 }
+
+export function visitorEnvironment(value:unknown):string {
+ if(value===undefined||value===null)return 'production';
+ if(typeof value!=='string')throw new Problem(400,'Invalid environment');
+ const trimmed=value.trim();
+ if(!trimmed)return 'production';
+ if(value.length>80||/[\x00-\x1f\x7f]/.test(trimmed)||trimmed.toLowerCase()==='review')throw new Problem(400,'Invalid environment');
+ return trimmed;
+}

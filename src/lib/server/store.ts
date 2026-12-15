@@ -10,7 +10,7 @@ import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
 import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAccess} from './extension-access.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
-import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, requireAdmin, reportFilter, isStatus, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
+import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, requireAdmin, reportFilter, isStatus, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
 import { type Db, ObjectId, Binary } from 'mongodb';
 import { checkRecapture, currentScreenshot, screenshotInput } from './screenshots.js';
@@ -506,8 +506,9 @@ export class Store {
   const project=await this.visitorProject(id),page=canonicalPage(input.page);
   const email=normalizeEmail(input.email);
   const title=textInput(input.title,'title',200),description=textInput(input.description??'','description',10000,0);
+  const environment=visitorEnvironment(input.environment);
   const store=this.forOrganization(project.organizationId);
-  return store.createReport(()=>store.visitorUser(email,input.name),{projectId:id,page,title,description,widgetPublic:input.widgetPublic===true,pin:input.pin,environment:'production',screenshot:input.screenshot,screenshotPin:input.screenshotPin,viewport:input.viewport});
+  return store.createReport(()=>store.visitorUser(email,input.name),{projectId:id,page,title,description,widgetPublic:input.widgetPublic===true,pin:input.pin,environment,screenshot:input.screenshot,screenshotPin:input.screenshotPin,viewport:input.viewport});
  }
  async portalExtensionCode(user:User,projectId:string) {
   if(user.guest||!await this.organizations.role(this.organizationId,user.email))throw new Problem(403,'Workspace sign-in required');

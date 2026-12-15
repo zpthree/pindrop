@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {pdfPinInput, canonicalPage, strictOrigin, pinInput, requireAdmin, reportFilter} from '../src/lib/server/policy.js';
+import {pdfPinInput, canonicalPage, strictOrigin, pinInput, requireAdmin, reportFilter, visitorEnvironment} from '../src/lib/server/policy.js';
 test('strict origins and canonical page identity preserve query and drop hash; pins bounded; roles and filters',()=>{
  assert.equal(canonicalPage('https://EXAMPLE.test:443/path?x=1#pin'),'https://example.test/path?x=1');
  assert.equal(strictOrigin('https://example.test'),'https://example.test');
@@ -33,4 +33,16 @@ test('title search accepts a complete title and ignores whitespace',()=>{
  const title='x'.repeat(200);
  assert.deepEqual(reportFilter(new URLSearchParams({q:title})),{title:{$regex:title,$options:'i'}});
  assert.deepEqual(reportFilter(new URLSearchParams({q:'   '})),{});
+});
+
+test('visitorEnvironment defaults to production and validates custom environments',()=>{
+ assert.equal(visitorEnvironment(undefined),'production');
+ assert.equal(visitorEnvironment(null),'production');
+ assert.equal(visitorEnvironment(''),'production');
+ assert.equal(visitorEnvironment('   '),'production');
+ assert.equal(visitorEnvironment('  staging  '),'staging');
+ assert.equal(visitorEnvironment('a'.repeat(80)),'a'.repeat(80));
+ for(const bad of ['review','Review',' REVIEW ','x'.repeat(81),'bad\nenv',123,{}]){
+  assert.throws(()=>visitorEnvironment(bad));
+ }
 });

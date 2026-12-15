@@ -4,7 +4,7 @@ import {feedbackPng} from '../feedback-image';
 import {readIssueLocation} from '../issue-location';
 import workspaceCSS from '../app/workspace.css?raw';
 
-type WidgetConfig={projectId:string;portal:string;accentColor?:string;accentContrast?:string;borderColor?:string};
+type WidgetConfig={projectId:string;portal:string;environment?:string;accentColor?:string;accentContrast?:string;borderColor?:string};
 type CaptureDevices=MediaDevices&{setCaptureHandleConfig(config:{handle?:string;permittedOrigins?:string[]}):void};
 type CaptureTrack=MediaStreamTrack&{getCaptureHandle():{handle:string}|null};
 
@@ -211,6 +211,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
    draft=undefined;
    const url=new URL('/feedback/'+config.projectId,config.portal);
    url.searchParams.set('page',currentPage());url.searchParams.set('embed','1');
+   if(config.environment)url.searchParams.set('environment',config.environment);
    if(reviewerEmail)url.searchParams.set('email',reviewerEmail);
    const devices=navigator.mediaDevices as CaptureDevices|undefined;
    if(window===window.top&&typeof devices?.getDisplayMedia==='function'&&typeof devices.setCaptureHandleConfig==='function')url.searchParams.set('capture','1');
