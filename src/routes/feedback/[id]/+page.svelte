@@ -12,6 +12,7 @@
    if(!email&&typeof contact?.email==='string')email=contact.email;
    if(typeof contact?.name==='string'&&(!data.reviewerEmail||contact.email===data.reviewerEmail))name=contact.name;
   }catch{/* Feedback works even when browser storage is unavailable. */}
+  if(data.reviewerEmail)rememberContact(email,name);
   return ()=>window.clearTimeout(captureTimer);
  });
  type Capture={screenshot:string;screenshotPin:{x:number;y:number};viewport:{width:number;height:number}};

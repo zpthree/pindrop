@@ -22,7 +22,17 @@ export const load:PageServerLoad=async({params,url,setHeaders})=>{
   if(!id)query.set('page',page);
   if(email)query.set('email',email);
   if(id)return {uploaded:true,link:'/files/'+id+'?'+query,label:String(fileLabels[id]||'Uploaded file')};
-  return {uploaded:false,link:page,feedbackUrl:'/feedback/'+project._id+'?'+query};
+  let link=page;
+  if(email&&project.visitorFeedback){
+   try{
+    const target=new URL(page);
+    if((target.protocol==='http:'||target.protocol==='https:')&&!target.hash){
+     target.hash='fieldnotes-email='+encodeURIComponent(email);
+     link=target.href;
+    }
+   }catch{}
+  }
+  return {uploaded:false,link,label:page,feedbackUrl:'/feedback/'+project._id+'?'+query};
  });
  return {
   branding,reviewPages,canReviewPages:canReviewPages(invite.reviewMode,project.visitorFeedback),

@@ -59,11 +59,17 @@ test('review emails validate pages, capture separate deliveries and provide revo
    }
    const urls=links(guideHtml,origin);
    const forms=urls.filter(url=>url.pathname==='/feedback/'+id);
-   assert.deepEqual(urls.filter(url=>url.origin==='https://website.test').map(url=>url.href),payload.pages);
+   const pageLinks=urls.filter(url=>url.origin==='https://website.test');
+   assert.deepEqual(pageLinks.map(url=>url.href),payload.pages.map(page=>page+'#fieldnotes-email='+encodeURIComponent(email)));
+   assert.ok(guideHtml.includes('>'+payload.pages[0]+'</a>'));
    assert.deepEqual(forms.map(url=>url.searchParams.get('page')),payload.pages);
    assert.ok(forms.every(url=>url.searchParams.get('email')===email));
    const formHtml=await (await fetch(forms[0])).text();
    assert.ok(formHtml.match(/<input[^>]*type="email"[^>]*>/)?.[0].includes('value="'+email+'"'));
+   const embeddedHtml=await (await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(payload.pages[0])+'&embed=1&email='+encodeURIComponent(email))).text();
+   assert.ok(embeddedHtml.match(/<input[^>]*type="email"[^>]*>/)?.[0].includes('value="'+email+'"'));
+   const invalidEmbeddedHtml=await (await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(payload.pages[0])+'&embed=1&email=not-an-email')).text();
+   assert.ok(!invalidEmbeddedHtml.match(/<input[^>]*type="email"[^>]*>/)?.[0].includes('not-an-email'));
   }
   const reviewer=(await store.consumeLogin(await store.issueLogin(payload.recipients[0]),''))!.user;
   const other=await store.createProject(admin.user,{name:'Home'});
@@ -78,6 +84,8 @@ test('review emails validate pages, capture separate deliveries and provide revo
   await store.setVisitorFeedback(admin.user,id,false);
   const disabled=await (await fetch(result.url)).text();
   assert.match(disabled,/Leave feedback/);
+  const disabledPersonalized=await (await fetch(result.url+'?email='+encodeURIComponent(payload.recipients[0]))).text();
+  assert.deepEqual(links(disabledPersonalized,origin).filter(url=>url.origin==='https://website.test').map(url=>url.href),payload.pages);
   const legacyVisitor=await store.createReviewRequest(admin.user,payload);
   await store.db.collection('invitations').updateOne({hash:hash(legacyVisitor.token)},{$set:{reviewMode:'visitor'}});
   const legacyVisitorGuide=await (await fetch(origin+'/join/'+legacyVisitor.token)).text();

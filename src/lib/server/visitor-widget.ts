@@ -89,6 +89,19 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
  const currentPage=()=>location.href.split('#')[0];
  let draft:PagePin|undefined,positionFrame=0;
  let activeCapture:{id:number;cancelled:boolean}|undefined;
+ let reviewerEmail='';
+ function readEmailHint(){
+  const prefix='#fieldnotes-email=';
+  if(!location.hash.startsWith(prefix)||location.hash.length>1000)return;
+  try{
+   const value=decodeURIComponent(location.hash.slice(prefix.length)).trim().toLowerCase();
+   if(value.length<=254&&/^[^\s@<> ,;:]+@[^\s@<> ,;:]+\.[^\s@<> ,;:]+$/.test(value)){
+    reviewerEmail=value;
+    try{history.replaceState(history.state,'',location.pathname+location.search);}catch{}
+   }
+  }catch{}
+ }
+ readEmailHint();
  let issue=readLocation(location.hash),issueTarget:Element|null=null,locateTimer=0;
  // Only a matching request from the inbox can start a review. The widget has
  // no account credentials or write access to the issue.
@@ -185,6 +198,7 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
    draft=undefined;
    const url=new URL('/feedback/'+config.projectId,config.portal);
    url.searchParams.set('page',currentPage());url.searchParams.set('embed','1');
+   if(reviewerEmail)url.searchParams.set('email',reviewerEmail);
    const devices=navigator.mediaDevices as CaptureDevices|undefined;
    if(window===window.top&&typeof devices?.getDisplayMedia==='function'&&typeof devices.setCaptureHandleConfig==='function')url.searchParams.set('capture','1');
    frame.src=url.href;loadedPage=currentPage();
@@ -212,7 +226,7 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
  window.addEventListener('blur',()=>{cursorPin.hidden=true;});
  window.addEventListener('scroll',positionDraft,{capture:true,passive:true});
  window.addEventListener('resize',positionDraft);
- window.addEventListener('hashchange',readIssue);
+ window.addEventListener('hashchange',()=>{readEmailHint();readIssue();});
  window.addEventListener('scroll',positionIssue,{capture:true,passive:true});
  window.addEventListener('resize',positionIssue);
  document.addEventListener('click',event=>{
