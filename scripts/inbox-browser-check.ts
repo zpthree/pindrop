@@ -90,14 +90,19 @@ try {
  await dialog.getByRole('button', {name:'Close', exact:true}).click();
  assert.equal(await pageOverflow(), initialOverflow);
  await page.locator('button.fn-select[aria-label="Status filter"]').click();await page.getByRole('option',{name:'All statuses',exact:true}).click();
- await page.getByRole('button',{name:'Filter',exact:true}).click();await page.waitForTimeout(500);
+ await page.getByRole('button',{name:'Save filter',exact:true}).click();await page.waitForTimeout(500);
+ assert.deepEqual(new Set(await page.locator('.report-row b').allTextContents()),new Set(['Open Alpha','Resolved Alpha','Open Beta']));
+ // Navigating back to /inbox remembers the saved view from the user's profile.
+ await page.goto(origin+'/inbox');await page.locator('.report-row').first().waitFor();
  assert.deepEqual(new Set(await page.locator('.report-row b').allTextContents()),new Set(['Open Alpha','Resolved Alpha','Open Beta']));
  await page.locator('button.fn-select[aria-label="Status filter"]').click();await page.getByRole('option',{name:'Done',exact:true}).click();
 
- await page.getByRole('button',{name:'Filter',exact:true}).click();await page.waitForTimeout(1000);
+ await page.getByRole('button',{name:'Save filter',exact:true}).click();await page.waitForTimeout(1000);
  assert.deepEqual(await page.locator('.report-row b').allTextContents(),['Resolved Alpha']);
- await page.locator('button.fn-select[aria-label="Project filter"]').click();await page.getByRole('option',{name:'Beta',exact:true}).click();await page.getByRole('button',{name:'Filter',exact:true}).click();await page.waitForTimeout(500);assert.equal(await page.locator('.report-row').count(),0);
+ await page.locator('button.fn-select[aria-label="Project filter"]').click();await page.getByRole('option',{name:'Beta',exact:true}).click();await page.getByRole('button',{name:'Save filter',exact:true}).click();await page.waitForTimeout(500);assert.equal(await page.locator('.report-row').count(),0);
  await page.goBack();await page.locator('.report-row').waitFor();assert.deepEqual(await page.locator('.report-row b').allTextContents(),['Resolved Alpha']);
+ await page.getByRole('button',{name:'Reset',exact:true}).click();await page.waitForTimeout(500);
+ assert.deepEqual(new Set(await page.locator('.report-row b').allTextContents()),new Set(['Open Alpha','Open Beta']));
  // Use a short viewport so both the inbox and the review form can scroll.
  const viewport = page.viewportSize()!;
  await page.setViewportSize({width:viewport.width, height:320});

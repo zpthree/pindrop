@@ -175,6 +175,8 @@ test('dashboard routes render directly, preserve login destinations, and leave p
     assert.ok(!html.includes('report-person-name'),'reported by column shows avatar only without inline name text');
     assert.ok(!html.includes('A resolved observation'),'default inbox hides resolved feedback');
     assert.match(html,/<option[^>]*value=""[^>]*>Unresolved<\/option>/,'status filter defaults to Unresolved');
+    assert.match(html,/<button[^>]*type="submit"[^>]*>Save filter<\/button>/,'inbox renders Save filter button');
+    assert.match(html,/<button[^>]*type="button"[^>]*>Reset<\/button>/,'inbox renders Reset button');
    }
    if(path===detail){
     assert.match(html,/id="feedback-detail"[\s\S]*?<h1[^>]*>A linked observation<\/h1>/,'detail route renders feedback in its own page heading');
@@ -195,6 +197,31 @@ test('dashboard routes render directly, preserve login destinations, and leave p
     assert.ok(html.includes('Assignees')&&html.includes('Sam Lee'),'detail route renders multiple assigned members');
    }
   }
+  // Saving a feedback view to profile remembers it on /inbox and resets cleanly.
+  let viewRes=await fetch(origin+'/api/me/feedback-view',{
+   method:'PATCH',
+   headers:{...headers,Origin:origin,'Content-Type':'application/json'},
+   body:JSON.stringify({status:'resolved'})
+  });
+  assert.equal(viewRes.status,200);
+  assert.deepEqual((await viewRes.json()).feedbackView,{projectId:'',status:'resolved',assigneeId:'',q:'',environment:''});
+  const meAfterSave=await (await fetch(origin+'/api/me',{headers})).json();
+  assert.deepEqual(meAfterSave.user.feedbackView,{projectId:'',status:'resolved',assigneeId:'',q:'',environment:''});
+  const rememberedInbox=await (await fetch(origin+'/inbox',{headers})).text();
+  assert.ok(rememberedInbox.includes('A resolved observation'),'/inbox applies saved feedback view from profile');
+  assert.ok(!rememberedInbox.includes('A linked observation'),'/inbox excludes unresolved items when saved view is resolved');
+  const explicitOverride=await (await fetch(origin+'/inbox?status=in_progress',{headers})).text();
+  assert.ok(explicitOverride.includes('A linked observation'),'explicit URL filter overrides saved view without mutating it');
+  viewRes=await fetch(origin+'/api/me/feedback-view',{
+   method:'DELETE',
+   headers:{...headers,Origin:origin,'Content-Type':'application/json'},
+   body:'{}'
+  });
+  assert.equal(viewRes.status,200);
+  assert.equal((await viewRes.json()).feedbackView,null);
+  const resetInbox=await (await fetch(origin+'/inbox',{headers})).text();
+  assert.ok(resetInbox.includes('A linked observation'),'/inbox returns to default unresolved view after reset');
+  assert.ok(!resetInbox.includes('A resolved observation'));
   const changeComment=(method:string,id:string,body='',token=auth.token,issueId=reportId)=>
    fetch(origin+'/api/reports/'+issueId+'/comments/'+id,{
     method,headers:{Cookie:'feedback_session='+token,Origin:origin,'Content-Type':'application/json'},

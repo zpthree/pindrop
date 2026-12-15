@@ -147,9 +147,11 @@ const handler:RequestHandler=async(event)=>{
   if(!organization)return reply({error:'Join or create an organization',code:'ORGANIZATION_REQUIRED'},403);
   store=root.forOrganization(organization.id);
   await store.rate(`user:${user._id}`,180);
-  if(path==='me'&&method==='PATCH')return reply({user:await store.updateProfile(user,body)});
+  if(path==='me'&&method==='PATCH')return reply({user:{...await store.updateProfile(user,body),feedbackView:store.feedbackViewOf(user)}});
+  if(path==='me/feedback-view'&&method==='PATCH')return reply({feedbackView:await store.updateFeedbackView(user,body)});
+  if(path==='me/feedback-view'&&method==='DELETE')return reply({feedbackView:await store.updateFeedbackView(user,null)});
   const siteOwner=!deviceOrigin&&isSiteOwner(user.email,organization);
-  if(path==='me'&&method==='GET')return reply({user:presentUser(user),organization,siteOwner});
+  if(path==='me'&&method==='GET')return reply({user:{...presentUser(user),feedbackView:store.feedbackViewOf(user)},organization,siteOwner});
   if(path==='access-requests'&&method==='GET'){
    if(!siteOwner)throw new Problem(403,'Site owner access required');
    return reply(await teams.accessOverview(Number(url.searchParams.get('page')||1)));

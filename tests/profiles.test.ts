@@ -83,3 +83,36 @@ test('usernames are unique, normalized, editable and keep stored mention identit
   await store.init();const migrated=await store.db.collection('users').findOne({_id:member._id});assert.equal(migrated?.username,'user_'+member._id);
  }finally{if(previous===undefined)delete process.env.ALLOWED_EMAIL_DOMAINS;else process.env.ALLOWED_EMAIL_DOMAINS=previous;await client.close();await mongo.stop();}
 });
+
+test('saved feedback view is persisted on user profile, scoped by organization, and omitted from directory responses',async()=>{
+ const mongo=await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}}),client=await new MongoClient(mongo.getUri()).connect();
+ process.env.AUTH_CODE_SECRET='synthetic-profiles-test-secret-32-bytes';
+ const previous=process.env.ALLOWED_EMAIL_DOMAINS;process.env.ALLOWED_EMAIL_DOMAINS='example.test';
+ try{
+  const store=new Store(client.db('feedback_views'));await store.init();
+  const login=async(email:string)=>(await store.consumeLogin(await store.issueLogin(email),'admin@example.test'))!.user;
+  const admin=await login('admin@example.test');
+  await addTeammate(store,'member@example.test');
+  const member=await login('member@example.test');
+  assert.equal(store.feedbackViewOf(member),null);
+  const saved=await store.updateFeedbackView(member,{projectId:'proj1',status:'resolved',assigneeId:String(member._id),q:'  nav  ',environment:'staging'});
+  assert.deepEqual(saved,{projectId:'proj1',status:'resolved',assigneeId:String(member._id),q:'nav',environment:'staging'});
+  const reloaded=await store.db.collection('users').findOne({_id:member._id});
+  assert.deepEqual(store.feedbackViewOf(reloaded as any),saved);
+  assert.equal(store.forOrganization('b'.repeat(24)).feedbackViewOf(reloaded as any),null);
+  // Directory and public team profile must never expose another user's private feedbackViews.
+  const directory=await store.users();
+  assert.ok(directory.every(entry=>!('feedbackViews' in entry)&&!('feedbackView' in entry)));
+  const publicProfile=await store.userProfile(String(member._id));
+  assert.ok(!('feedbackViews' in publicProfile.person)&&!('feedbackView' in publicProfile.person));
+  // Updating profile fields must preserve saved feedback view.
+  await store.updateProfile(member,{firstName:'Sam',lastName:'Lee',username:'sam_view'});
+  const afterProfile=await store.db.collection('users').findOne({_id:member._id});
+  assert.deepEqual(store.feedbackViewOf(afterProfile as any),saved);
+  // Resetting clears the saved view.
+  assert.equal(await store.updateFeedbackView(member,null),null);
+  const afterReset=await store.db.collection('users').findOne({_id:member._id});
+  assert.equal(store.feedbackViewOf(afterReset as any),null);
+  await assert.rejects(()=>store.updateFeedbackView(member,{status:'bogus'}),/Invalid status/);
+ }finally{if(previous===undefined)delete process.env.ALLOWED_EMAIL_DOMAINS;else process.env.ALLOWED_EMAIL_DOMAINS=previous;await client.close();await mongo.stop();}
+});

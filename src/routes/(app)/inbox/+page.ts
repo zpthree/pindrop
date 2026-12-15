@@ -1,14 +1,18 @@
 import {loadApi,withPeople,requestedPage,checkLastPage} from '#lib/app/api.ts';
 import type {PageLoad} from './$types';
+const filterKeys=['projectId','status','assigneeId','q','environment'] as const;
 export const load:PageLoad=async({fetch,url,parent,depends})=>{
- const {users}=await parent();depends('app:reports');
- const rawStatus=url.searchParams.get('status')||'';
+ const {user,users}=await parent();depends('app:reports');
+ const hasUrlFilters=filterKeys.some(key=>url.searchParams.has(key));
+ const saved=hasUrlFilters?null:(user?.feedbackView??null);
+ const read=(key:(typeof filterKeys)[number])=>(hasUrlFilters?url.searchParams.get(key):saved?.[key])||'';
+ const rawStatus=read('status');
  const filters={
-  projectId:url.searchParams.get('projectId')||'',
+  projectId:read('projectId'),
   status:rawStatus==='unresolved'?'':rawStatus,
-  assigneeId:url.searchParams.get('assigneeId')||'',
-  q:url.searchParams.get('q')?.trim().slice(0,200)||'',
-  environment:url.searchParams.get('environment')?.trim().slice(0,100)||''
+  assigneeId:read('assigneeId'),
+  q:read('q').trim().slice(0,200),
+  environment:read('environment').trim().slice(0,100)
  };
  const params=new URLSearchParams(Object.entries(filters).filter(([,value])=>value));
  if(!filters.status)params.set('status','unresolved');

@@ -2,17 +2,21 @@
  import Pagination from '#lib/app/Pagination.svelte';
  import EmptyState from '#lib/app/EmptyState.svelte';
  import FeedbackTable from '#lib/app/FeedbackTable.svelte';
+ import FormMessages from '#lib/app/FormMessages.svelte';
  import ProjectSelect from '#lib/app/ProjectSelect.svelte';
+ import { createFormAction } from '#lib/app/action.ts';
  import { statusLabels } from '#lib/app/feedback.ts';
  import {page} from '$app/state';
  import { toStore } from 'svelte/store';
- import {goto} from '$app/navigation';
+ import {goto, invalidate} from '$app/navigation';
  import {searchSelect} from '#lib/search-select.ts';
- import {inboxUrl} from '#lib/app/api.ts';
+ import {api, inboxUrl} from '#lib/app/api.ts';
  import NewFeedback from '#lib/app/NewFeedback.svelte';
 
  const pageUrl = toStore(() => page.url);
+ const filterAction = createFormAction();
  export let data;
+ const defaultFilters = { projectId: '', status: '', assigneeId: '', q: '', environment: '' };
  let projectId='',status='',assigneeId='',query='',environment='',showNew=false;
  let appliedFilters = '';
  $: if (JSON.stringify(data.filters) !== appliedFilters) {
@@ -20,14 +24,33 @@
   ({projectId,status,assigneeId,environment,q:query}=data.filters);
  }
  $: ({projects,users,reports}=data);
- $: resolvedSearch=(()=>{const params=new URLSearchParams($pageUrl.search);params.delete('page');params.set('status','resolved');return params.toString();})();
- async function applyFilters(){
+ const filterParams=(filters:Record<string,string>)=>{
   const params=new URLSearchParams();
-  for(const [key,value] of Object.entries({projectId,status,assigneeId,q:query.trim(),environment:environment.trim()}))if(value)params.set(key,value);
-  await goto(inboxUrl('',params.toString()),{reset:false});
+  for(const [key,value] of Object.entries(filters))if(value)params.set(key,value);
+  return params;
+ };
+ $: resolvedSearch=(()=>{
+  const params=filterParams(data.filters);
+  params.set('status','resolved');
+  return params.toString();
+ })();
+ async function persistView(next:typeof defaultFilters){
+  await filterAction.run(async()=>{
+   const params=filterParams(next);
+   await api('me/feedback-view',params.size?'PATCH':'DELETE',params.size?next:{});
+   ({projectId,status,assigneeId,environment,q:query}=next);
+   const target=inboxUrl('',params.toString());
+   if($pageUrl.pathname+$pageUrl.search===target){
+    await Promise.all([invalidate('app:session'),invalidate('app:reports')]);
+   }else{
+    await goto(target,{reset:false,invalidate:['app:session','app:reports']});
+   }
+  });
  }
+ const saveFilters=()=>persistView({projectId,status,assigneeId,q:query.trim(),environment:environment.trim()});
+ const resetFilters=()=>persistView(defaultFilters);
 </script>
-<form class="filters" onsubmit={(e) => { e.preventDefault(); applyFilters(); }}>
+<form class="filters" onsubmit={(e) => { e.preventDefault(); saveFilters(); }}>
  <input aria-label="Search titles" placeholder="Search feedback" maxlength="200" bind:value={query} />
  <ProjectSelect {projects} label="Project filter" hideLabel bind:value={projectId} placeholder="All projects" />
  <select use:searchSelect={status} aria-label="Status filter" bind:value={status}>
@@ -42,8 +65,12 @@
   {/each}
  </select>
  <input aria-label="Environment filter" maxlength="100" placeholder="Environment" bind:value={environment} />
- <button class="secondary">Filter</button>
+ <div class="filter-actions">
+  <button type="submit" class="secondary" disabled={$filterAction.busy}>Save filter</button>
+  <button type="button" class="secondary" disabled={$filterAction.busy} onclick={resetFilters}>Reset</button>
+ </div>
 </form>
+<FormMessages error={$filterAction.error} />
 {#if reports.length}
  <FeedbackTable {reports} {projects} {users} search={$pageUrl.search} />
 {:else}
