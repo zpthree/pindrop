@@ -16,7 +16,7 @@ export const load:PageServerLoad=async({params,url,setHeaders})=>{
   const embedded=review===null&&url.searchParams.get('embed')==='1';
   // The launcher already publishes the accent. Keep private branding out of the frame.
   const branding=embedded?{...DEFAULT_BRANDING,accentColor:(await store.forOrganization(project.organizationId).getBranding()).accentColor}:DEFAULT_BRANDING;
-  return {branding,review,projectId:params.id,projectName:project.name,page,parentOrigin,embedded,reviewerEmail:embedded?'':reviewEmailHint(url),captureSupported:url.searchParams.get('capture')==='1'};
+  return {branding,review,projectId:params.id,projectName:project.name,page,parentOrigin,embedded,reviewerEmail:reviewEmailHint(url),captureSupported:url.searchParams.get('capture')==='1'};
  }catch(cause){
   if(cause instanceof Problem)error(cause.status,cause.message);
   error(503,'Feedback is temporarily unavailable. Please try again later.');
