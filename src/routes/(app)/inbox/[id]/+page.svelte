@@ -276,7 +276,17 @@
        </div>
       {/if}
 
-      <p class="description">{selected.description || 'No description provided.'}</p>
+      {#if selected.description}
+       <div class="description">
+        <CommentMarkdown
+         linkImages={Boolean(selected.apiSubmitted || selected.visitorSubmitted)}
+         docId={'report-' + selected._id}
+         body={selected.description}
+        />
+       </div>
+      {:else}
+       <p class="description">No description provided.</p>
+      {/if}
 
       <ScreenshotPreview
        bind:this={preview}
@@ -772,6 +782,10 @@
  .guest-rename-trigger:hover {
   background: rgba(255, 255, 255, 0.12);
   border-color: rgba(255, 255, 255, 0.45);
+ }
+
+ .detail-card .description {
+  --fn-markdown-surface: var(--fn-canvas);
  }
 
  .detail-card > .description:first-child {

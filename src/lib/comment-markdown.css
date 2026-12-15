@@ -33,7 +33,7 @@
 }
 .comment-markdown code, .comment-markdown pre {
  font: .92em/1.55 ui-monospace, monospace;
- background: var(--fn-surface);
+ background: var(--fn-markdown-surface, var(--fn-surface));
  border-radius: 5px;
  padding: .15em .35em;
 }
@@ -45,7 +45,7 @@
 .comment-markdown pre code { padding: 0; font-size: inherit; }
 .comment-markdown table { display: block; overflow-x: auto; border-collapse: collapse; }
 .comment-markdown :is(td,th) { border: 1px solid var(--fn-border); padding: 6px 10px; }
-.comment-markdown th { background: var(--fn-surface); }
+.comment-markdown th { background: var(--fn-markdown-surface, var(--fn-surface)); }
 .comment-markdown img { max-width: 100%; height: auto; border-radius: 6px; }
 .comment-markdown .footnotes { font-size: .9em; }
 .comment-markdown .mention {
