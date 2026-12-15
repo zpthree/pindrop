@@ -21,7 +21,7 @@
 
  <h2>Sign-in and Chrome permissions</h2>
  <p>The web app uses your email address to sign you in or reuses your existing session. If you edit your name or username in the extension, it updates your pindrop profile.</p>
- <p>Tab access lets the extension recognize its sign-in tab and accept the result once, within 15 minutes. Chrome stores your account ID and a separate seven-day access token. Only trusted parts of the extension can read this storage. The extension uses the token to contact the pindrop API without sending your web session cookies. Hosted portals use HTTPS. Local development can use HTTP on localhost.</p>
+ <p>Tab access lets the extension recognize its sign-in tab and accept the result once, within 15 minutes. Chrome stores your account ID and a separate access token (seven days by default, or the session length set by your organization). Only trusted parts of the extension can read this storage. The extension uses the token to contact the pindrop API without sending your web session cookies. Hosted portals use HTTPS. Local development can use HTTP on localhost.</p>
  <p>Active tab and scripting permissions let pindrop display and locate pins and capture screenshots. Chrome remembers your theme and activation preferences. Temporary session storage keeps track of open feedback tabs and their page or file addresses.</p>
 
  <h2>Who can access your information</h2>

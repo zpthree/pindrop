@@ -1,12 +1,13 @@
 import { reschedule } from './notification-email.js';
 import { events, personalEvents, effectiveFrequency, frequencies, inherited, initialDefaults, type NotificationSettings, type Overrides, type Preferences } from '../notification-settings.js';
+import { effectiveSessionDays, MAX_SESSION_DAYS, type SessionDays } from '../session-duration.js';
 import { MongoServerError, ObjectId, type Db } from 'mongodb';
 import { allowedEmail, normalizeEmail, Problem, textInput } from './policy.js';
 
 export const ORIGINAL_ORG = '000000000000000000000001';
 type Role = 'admin' | 'member';
 type Seat = { email: string; role: Role; expiresAt?: Date; notifications?: Overrides };
-type Organization = { _id: string; name: string; members: Seat[]; bootstrapped: boolean; notifications?: Preferences };
+type Organization = { _id: string; name: string; members: Seat[]; bootstrapped: boolean; notifications?: Preferences; sessionDays?: SessionDays };
 type AccessRequest = { email: string; requestedAt: Date; approvedAt?: Date };
 
 export function isSiteOwner(email: string, team?: {id: string; role: string}) {
@@ -27,6 +28,14 @@ function nameInput(value: unknown) {
  const name = textInput(value, 'organization name', 80);
  if (/[\x00-\x1f]/.test(name)) throw new Problem(400, 'Invalid organization name');
  return name;
+}
+
+function sessionDaysInput(value: unknown): SessionDays {
+ if (value === null) return null;
+ if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1 || value > MAX_SESSION_DAYS) {
+  throw new Problem(400, `Session duration must be between 1 and ${MAX_SESSION_DAYS} days, or no limit`);
+ }
+ return value;
 }
 
 function membershipConflict(error: unknown): never {
@@ -149,9 +158,10 @@ export class Organizations {
 
  async list(email: string) {
   const teams = await this.teams.find({ members: { $elemMatch: { email, ...live() } } },
-   { projection: { name: 1, 'members.$': 1 } }).sort({ name: 1, _id: 1 }).toArray();
-  return teams.map(({ _id, name, members: [seat] }) => ({
-   id: _id, name: organizationName(_id, name), role: seat.role, pending: !!seat.expiresAt
+   { projection: { name: 1, sessionDays: 1, 'members.$': 1 } }).sort({ name: 1, _id: 1 }).toArray();
+  return teams.map(({ _id, name, sessionDays, members: [seat] }) => ({
+   id: _id, name: organizationName(_id, name), role: seat.role, pending: !!seat.expiresAt,
+   sessionDays: effectiveSessionDays(sessionDays)
   }));
  }
 
@@ -236,6 +246,18 @@ export class Organizations {
  async rename(id: string, actor: string, name: unknown) {
   const result = await this.teams.updateOne({ _id: id, members: { $elemMatch: adminSeat(actor) } }, { $set: { name: nameInput(name) } });
   if (!result.matchedCount) throw new Problem(403, 'Admin role required');
+ }
+
+ async sessionDays(id: string): Promise<SessionDays> {
+  const team = await this.teams.findOne({ _id: id }, { projection: { sessionDays: 1 } });
+  return effectiveSessionDays(team?.sessionDays);
+ }
+
+ async updateSessionDuration(id: string, actor: string, value: unknown): Promise<SessionDays> {
+  const days = sessionDaysInput(value);
+  const result = await this.teams.updateOne({ _id: id, members: { $elemMatch: adminSeat(actor) } }, { $set: { sessionDays: days } });
+  if (!result.matchedCount) throw new Problem(403, 'Admin role required');
+  return days;
  }
 
  async invite(id: string, actor: string, address: unknown, role: unknown) {

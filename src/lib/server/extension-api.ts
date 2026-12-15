@@ -1,5 +1,6 @@
 import {Problem} from './policy.js';
 import {hash,secret,type Store,type User} from './store.js';
+import {sessionExpiry} from '../session-duration.js';
 
 const extensionIdPattern=/^[a-p]{32}$/;
 
@@ -39,9 +40,10 @@ export function allowDeviceRoute(method:string,path:string) {
 export async function issueDevice(root:Store,user:User,organizationId:string){
  await root.rate('browser-login:'+user._id,10,15*60e3);
  const token=secret();
+ const sessionDays=await root.organizations.sessionDays(organizationId);
  await root.db.collection('devices').insertOne({
   kind:'browser',hash:hash(token),organizationId,userId:user._id,email:user.email,
-  createdAt:new Date(),expiresAt:new Date(Date.now()+7*86400e3)
+  createdAt:new Date(),expiresAt:sessionExpiry(sessionDays)
  });
  return {token,user:String(user._id)};
 }
@@ -57,7 +59,7 @@ export async function revokeDevice(root:Store,request:Request){
 }
 
 export async function deviceIdentity(root:Store,request:Request) {
- const device=await root.db.collection('devices').findOne({...deviceFilter(request),expiresAt:{$gt:new Date()}});
+ const device=await root.db.collection('devices').findOne({...deviceFilter(request),$or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]});
  if(!device)return null;
  const active=(await root.organizations.list(device.email)).find(team=>!team.pending&&team.id===device.organizationId);
  if(!active)return null;

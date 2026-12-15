@@ -389,6 +389,20 @@ test('church team only sees its website, including direct URLs, API keys and fil
    assert.equal((await request(pastor,path)).status,200);
   }
   assert.equal((await api(team,'organizations')).members,undefined);
+  assert.equal((await api(pastor,'me')).organization.sessionDays,7);
+  await denied(team,'/api/organizations/'+church+'/session-duration','PATCH',{sessionDays:14});
+  await denied(owner,'/api/organizations/'+church+'/session-duration','PATCH',{sessionDays:14});
+  assert.equal((await request(pastor,'/api/organizations/'+church+'/session-duration','PATCH',{sessionDays:0})).status,400);
+  assert.deepEqual(await api(pastor,'organizations/'+church+'/session-duration','PATCH',{sessionDays:14}),{sessionDays:14});
+  assert.equal((await api(pastor,'me')).organization.sessionDays,14);
+  assert.equal((await api(owner,'me')).organization.sessionDays,7);
+  assert.deepEqual(await api(pastor,'organizations/'+church+'/session-duration','PATCH',{sessionDays:null}),{sessionDays:null});
+  assert.equal((await api(pastor,'me')).organization.sessionDays,null);
+  await api({},'auth/request','POST',{email:volunteer});
+  const unlimitedToken=new URL(mail.at(-1).Text.match(/https?:\/\/\S+/)![0]).searchParams.get('login');
+  const unlimitedRes=await request({},'/api/auth/consume','POST',{token:unlimitedToken});
+  assert.equal(unlimitedRes.status,200);
+  assert.match(unlimitedRes.headers.get('set-cookie')||'',/Max-Age=34560000/);
   await api(pastor,'branding','PATCH',{appName:'Grace Church Feedback'});
   assert.equal((await api(team,'branding')).appName,'Grace Church Feedback');
   assert.equal((await api(owner,'branding')).appName,'Private Office Brand');

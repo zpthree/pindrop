@@ -11,6 +11,7 @@ import {requestGate} from '#lib/server/security.ts';
 import {sendAccessRequest,sendAccessApproval,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
 import {isSiteOwner} from '#lib/server/organizations.ts';
 import {oid,presentUser} from '#lib/server/store.ts';
+import {sessionCookieMaxAge} from '#lib/session-duration.ts';
 const handler:RequestHandler=async(event)=>{
  const {request,cookies,params,url}=event;
  const headers:Record<string,string>={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
@@ -84,7 +85,7 @@ const handler:RequestHandler=async(event)=>{
    }
    if(!auth)return invalid();
    if(!await store.organizations.canSignIn(auth.user.email)){await store.logout(auth.token);throw new Problem(403,'Use an approved or invited email address');}
-   cookies.set('feedback_session',auth.token,{path:'/',httpOnly:true,secure:process.env.NODE_ENV==='production'||portal.startsWith('https:'),sameSite:'lax',maxAge:7*86400});return reply({user:presentUser(auth.user),needsOrganization:auth.needsOrganization});
+   cookies.set('feedback_session',auth.token,{path:'/',httpOnly:true,secure:process.env.NODE_ENV==='production'||portal.startsWith('https:'),sameSite:'lax',maxAge:sessionCookieMaxAge(auth.sessionDays)});return reply({user:presentUser(auth.user),needsOrganization:auth.needsOrganization});
   }
   const feedback=/^(visitor|review)-feedback\/([a-f0-9]{24})$/.exec(path);
   if(feedback&&method==='POST'){
@@ -111,19 +112,24 @@ const handler:RequestHandler=async(event)=>{
    await root.bindSessions(user,id);
    return reply({id},201);
   }
-  const action=/^organizations\/([a-f0-9]{24})\/(accept|members|rename)$/.exec(path);
+  const action=/^organizations\/([a-f0-9]{24})\/(accept|members|rename|session-duration)$/.exec(path);
   if(action){
    const [,id,op]=action;
    if(op==='accept'&&method==='POST'){
     if(organization)throw new Problem(403,'This account already belongs to an organization.');
     await teams.accept(id,user.email);
-    await root.bindSessions(user,id);
+    const sessionDays=await root.bindSessions(user,id);
+    if(session)cookies.set('feedback_session',session,{path:'/',httpOnly:true,secure:process.env.NODE_ENV==='production'||portal.startsWith('https:'),sameSite:'lax',maxAge:sessionCookieMaxAge(sessionDays)});
     return reply({ok:true});
    }
    if(organization?.id!==id||organization.role!=='admin')throw new Problem(403,'Organization admin required');
    if(op==='rename'&&method==='PATCH'){
     await teams.rename(id,user.email,body.name);
     return reply({ok:true});
+   }
+   if(op==='session-duration'&&method==='PATCH'){
+    const sessionDays=await teams.updateSessionDuration(id,user.email,body.sessionDays);
+    return reply({sessionDays});
    }
    if(op==='members'&&method==='POST'){
     await root.rate('organization-invite:'+user._id,30,3600000);
