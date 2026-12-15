@@ -4,6 +4,7 @@ import {mentionParts,mentionTokens,type Participant} from '../mentions.js';
 import {reviewTarget} from '../review-target.js';
 import {commentMentionText} from '../comment-markdown.js';
 import {defaultReviewHours,reviewGuideDays,reviewExpiry} from '../review-duration.js';
+import {DEFAULT_SESSION_DAYS,sessionExpiry} from '../session-duration.js';
 import {DEFAULT_BRANDING,normalizeHexColor,type PublicBranding} from '../branding.js';
 import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
@@ -320,12 +321,13 @@ export class Store {
   const teams=await this.organizations.list(email);
   const active=teams.find(team=>!team.pending);
   const session=secret();
-  await this.db.collection('sessions').insertOne({hash:hash(session),userId:account._id,organizationId:active?.id??null,expiresAt:new Date(Date.now()+7*86400e3)});
-  return {token:session,user:{...account,role:active?.role??'member' as const},needsOrganization:!active};
+  const sessionDays=active?active.sessionDays:DEFAULT_SESSION_DAYS;
+  await this.db.collection('sessions').insertOne({hash:hash(session),userId:account._id,organizationId:active?.id??null,expiresAt:sessionExpiry(sessionDays)});
+  return {token:session,sessionDays,user:{...account,role:active?.role??'member' as const},needsOrganization:!active};
  }
  async identity(token:string) {
   if(!token)return null;
-  const session=await this.db.collection('sessions').findOne({hash:hash(token),expiresAt:{$gt:new Date()}});
+  const session=await this.db.collection('sessions').findOne({hash:hash(token),$or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]});
   if(!session)return null;
   const account=await this.db.collection<User>('users').findOne({_id:session.userId,guest:{$ne:true},mergedInto:{$exists:false}});
   if(!account)return null;
@@ -340,7 +342,9 @@ export class Store {
   return identity?.active?identity.user:null;
  }
  async bindSessions(user:User,organizationId:string) {
-  await this.db.collection('sessions').updateMany({userId:user._id,organizationId:null},{$set:{organizationId}});
+  const sessionDays=await this.organizations.sessionDays(organizationId);
+  await this.db.collection('sessions').updateMany({userId:user._id,organizationId:null},{$set:{organizationId,expiresAt:sessionExpiry(sessionDays)}});
+  return sessionDays;
  }
  async logout(token:string) {await this.db.collection('sessions').deleteOne({hash:hash(token)});}
  async createProject(user:User,input:any) {
@@ -1040,7 +1044,7 @@ export class Store {
  private async directory(ids?:ObjectId[],includeContacts=true):Promise<Array<User & {reviewer?:boolean}>>{
   const team=await this.organizations.team(this.organizationId);
   const roles=new Map(team.members.filter(m=>!m.expiresAt).map(m=>[m.email,m.role]));
-  const paired=await this.db.collection('devices').distinct('userId',{...this.scope,expiresAt:{$gt:new Date()}});
+  const paired=await this.db.collection('devices').distinct('userId',{...this.scope,$or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]});
   const filter=ids?{_id:{$in:ids}}:{};
   const accounts=await this.db.collection<User>('users').find({...filter,guest:{$ne:true},mergedInto:{$exists:false},
    $or:[{email:{$in:[...roles.keys()]}},{_id:{$in:paired}}]
