@@ -1,6 +1,7 @@
 <script lang="ts">
  import {mentionMenu,type MenuChoice} from '../mention-menu';
- import { onMount } from 'svelte';
+ import type { CommentAction } from './feedback';
+ import { onMount, tick } from 'svelte';
  import { createFormAction } from './action';
  import FormMessages from './FormMessages.svelte';
  import CommentMarkdown from '../CommentMarkdown.svelte';
@@ -10,7 +11,9 @@
 
  export let reportId: string;
  export let mentionable: Participant[];
- export let submit: (body: string) => Promise<void>;
+ export let allowChanges = false;
+ export let allowApproval = false;
+ export let submit: (body: string, commentAction?: CommentAction) => Promise<void>;
  export let replyingTo = '';
  export let editingId: string | undefined = undefined;
  export let initialBody: string | undefined = undefined;
@@ -41,17 +44,56 @@
    if (preview && comment === body && reportId === id && editingId === commentId) previewMentions = people;
   } catch { /* Keep the local Markdown preview available offline. */ }
  }
+
+ let menuOpen = false;
+ let split: HTMLDivElement;
+ let toggle: HTMLButtonElement;
+ $: disabled = $action.busy || !comment.trim();
+
+ function post(commentAction?: CommentAction) {
+  menuOpen = false;
+  if (disabled) return;
+  action.run(async () => {
+   await submit(comment, commentAction);
+   preview = false;
+   comment = '';
+  });
+ }
+
+ function closeOutside(event: Event) {
+  if (menuOpen && (!split || !split.contains(event.target as Node))) menuOpen = false;
+ }
+
+ async function focusItem(direction: number) {
+  if (!split) return;
+  menuOpen = true;
+  await tick();
+  if (!split || !menuOpen) return;
+  const items = Array.from(split.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled'));
+  if (!items.length) return;
+  const index = items.findIndex(item => item === document.activeElement);
+  const next = index < 0 ? (direction > 0 ? 0 : items.length - 1) : (index + direction + items.length) % items.length;
+  items[next]?.focus();
+ }
+
+ function menuKey(event: KeyboardEvent) {
+  if (!menuOpen && event.target !== toggle) return;
+  if (event.key === 'Escape' && menuOpen) {
+   event.preventDefault();
+   menuOpen = false;
+   toggle?.focus();
+  } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+   event.preventDefault();
+   focusItem(event.key === 'ArrowDown' ? 1 : -1);
+  } else if (event.key === 'Tab') {
+   menuOpen = false;
+  }
+ }
 </script>
 
-<form onsubmit={(event) => {
- event.preventDefault();
- if ($action.busy || !comment.trim()) return;
- action.run(async () => {
-  await submit(comment);
-  preview = false;
-  comment = '';
- });
-}}>
+<svelte:window onpointerdown={closeOutside} onfocusin={closeOutside} />
+
+<form onsubmit={(event) => { event.preventDefault(); post(); }}>
  <div class="editor-bar">
   <button type="button" aria-pressed={!preview} onclick={() => preview = false}>Write</button>
   <button type="button" aria-pressed={preview} onclick={showPreview}>Preview</button>
@@ -85,7 +127,32 @@
   {#if cancel}
    <button type="button" class="secondary" onclick={cancel} disabled={$action.busy}>Cancel</button>
   {/if}
-  <button disabled={$action.busy || !comment.trim()}>{initialBody !== undefined ? 'Save changes' : replyingTo ? 'Post reply' : 'Post comment'}</button>
+  {#if initialBody === undefined && !replyingTo && (allowChanges || allowApproval)}
+   <div class="split" bind:this={split}>
+    <button class="primary" {disabled}>Post comment</button>
+    <button class="toggle" type="button" bind:this={toggle} {disabled}
+     aria-label="More comment actions" aria-haspopup="menu" aria-expanded={menuOpen}
+     onkeydown={menuKey}
+     onclick={() => { if (menuOpen) menuOpen = false; else focusItem(1); }}>
+     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+      <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />
+     </svg>
+    </button>
+    {#if menuOpen}
+     <div role="menu" aria-label="Comment actions" tabindex="-1" onkeydown={menuKey}>
+      <button type="button" role="menuitem" tabindex="-1" {disabled} onclick={() => post()}>Post comment</button>
+      {#if allowChanges}
+       <button type="button" role="menuitem" tabindex="-1" {disabled} onclick={() => post('require_changes')}>Post comment and require changes</button>
+      {/if}
+      {#if allowApproval}
+       <button type="button" role="menuitem" tabindex="-1" {disabled} onclick={() => post('approve')}>Post comment and approve</button>
+      {/if}
+     </div>
+    {/if}
+   </div>
+  {:else}
+   <button {disabled}>{initialBody !== undefined ? 'Save changes' : replyingTo ? 'Post reply' : 'Post comment'}</button>
+  {/if}
  </div>
  <FormMessages error={$action.error} />
 </form>
@@ -136,6 +203,37 @@
   align-items: center;
   flex-wrap: wrap;
  }
+ .split { position: relative; display: inline-flex; margin-left: auto; }
+ .split .primary { border-radius: var(--fn-radius) 0 0 var(--fn-radius); }
+ .split .toggle {
+  display: grid;
+  place-items: center;
+  border-radius: 0 var(--fn-radius) var(--fn-radius) 0;
+  border-left: 1px solid color-mix(in srgb, var(--fn-accent-contrast, white) 35%, transparent);
+  padding-inline: 8px;
+ }
+ [role="menu"] {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  z-index: 5;
+  width: max-content;
+  max-width: calc(100vw - 80px);
+  padding: 4px;
+  border: 1px solid var(--fn-border);
+  border-radius: 10px;
+  background: var(--fn-surface);
+  box-shadow: 0 6px 20px #0002;
+ }
+ .split [role="menuitem"] {
+  display: block;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  color: var(--fn-ink);
+  border-radius: 6px;
+ }
+ .split [role="menuitem"]:is(:hover, :focus) { background: var(--fn-canvas); }
  .actions small { margin-right: auto; }
  .suggestions { flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 4px; }
  .suggestions span { overflow-wrap: anywhere; text-align: left; }

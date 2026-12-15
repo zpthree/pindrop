@@ -5,22 +5,46 @@ import {MongoMemoryServer} from 'mongodb-memory-server';
 import {MongoClient,ObjectId} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store} from '../src/lib/server/store.js';
+import {issueDevice} from '../src/lib/server/extension-api.js';
+import {bundledExtensionOrigin} from '../src/lib/server/bundled-extension.js';
+import {addTeammate} from './team-fixture.js';
 
-test('website visitors can submit only to enabled projects without access to private feedback',async()=>{
- const origin='http://localhost:5178';
+async function withVisitorApp(
+ dbName:string,
+ port:number,
+ fn:(ctx:{origin:string;store:Store;admin:NonNullable<Awaited<ReturnType<Store['consumeLogin']>>>;post:(path:string,body:any,extra?:Record<string,string>,method?:string)=>Promise<Response>})=>Promise<void>,
+ extraEnv:Record<string,string>={}
+){
+ const origin=`http://localhost:${port}`;
  const mongo=await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}});
- const client=await new MongoClient(mongo.getUri()).connect();const store=new Store(client.db('visitor_feedback'));await store.init();
- const pepper='synthetic-visitor-test-secret-32-bytes';process.env.AUTH_CODE_SECRET=pepper;
+ const client=await new MongoClient(mongo.getUri()).connect();
+ const store=new Store(client.db(dbName));
+ await store.init();
+ const pepper=`synthetic-${dbName}-secret-32-bytes`;
+ process.env.AUTH_CODE_SECRET=pepper;
  const admin=(await store.consumeLogin(await store.issueLogin('admin@example.test'),'admin@example.test'))!;
+ const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port',String(port),'--strictPort'],{
+  env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:dbName,ALLOWED_EMAIL_DOMAINS:'example.test',...extraEnv},
+  stdio:'ignore'
+ });
+ const post=(path:string,body:any,extra:Record<string,string>={},method='POST')=>fetch(origin+'/api/'+path,{method,headers:{Origin:origin,'Content-Type':'application/json',...extra},body:JSON.stringify(body)});
+ try{
+  let ready=false;
+  for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(resolve=>setTimeout(resolve,100));}
+  assert.ok(ready);
+  await fn({origin,store,admin,post});
+ }finally{
+  if(app.exitCode===null){const done=new Promise(resolve=>app.once('exit',resolve));app.kill('SIGTERM');await done;}
+  await client.close();await mongo.stop();
+ }
+}
+
+test('website visitors can submit only to enabled projects without access to private feedback',()=>withVisitorApp('visitor_feedback',5178,async({origin,store,admin,post})=>{
  const project=await store.createProject(admin.user,{name:'Visitor project'});
  const other=await store.createProject(admin.user,{name:'Private project'});
  const id=String(project._id);
  await store.db.collection('projects').updateOne({_id:project._id},{$set:{origins:['https://old.test']}});
- const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5178','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'visitor_feedback',ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
- const post=(path:string,body:any,extra:Record<string,string>={},method='POST')=>fetch(origin+'/api/'+path,{method,headers:{Origin:origin,'Content-Type':'application/json',...extra},body:JSON.stringify(body)});
  const submission={title:'The button is hard to read',description:'Please increase contrast.',page:'https://website.test/products',email:'Alex@EXAMPLE.TEST',name:'Alex'};
- try{
-  let ready=false;for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(resolve=>setTimeout(resolve,100));}assert.ok(ready);
   assert.equal((await post('visitor-feedback/'+id,submission)).status,404);
   assert.equal((await fetch(origin+'/widget/'+id)).status,404);
   assert.equal((await post('projects/'+id,{visitorFeedback:true},{},'PATCH')).status,401);
@@ -173,11 +197,7 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.equal((await post('visitor-feedback/'+id,submission)).status,404);
   assert.equal((await fetch(origin+'/widget/'+id)).status,404);
   assert.equal((await fetch(widget)).status,404);
- }finally{
-  if(app.exitCode===null){const done=new Promise(resolve=>app.once('exit',resolve));app.kill('SIGTERM');await done;}
-  await client.close();await mongo.stop();
- }
-});
+}));
 
 test('existing visitor records merge by email and keep old profile links',async()=>{
  const mongo=await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}});
@@ -203,5 +223,89 @@ test('existing visitor records merge by email and keep old profile links',async(
   assert.equal(adminProfile.person.name,'Admin');
   assert.equal(adminProfile.total,1);
   assert.equal(adminProfile.feedback[0].visitorSubmitted,true);
+  const renamedLegacy=await store.updateGuestName({ _id:adminId, email:'admin@example.test', role:'admin' }, String(duplicateId), { name:'Alex Rivera' });
+  assert.ok(renamedLegacy._id.equals(guestId));
+  assert.equal(renamedLegacy.name,'Alex Rivera');
+  assert.equal(renamedLegacy.email,undefined);
+  assert.equal(renamedLegacy.contactEmail,'alex@example.test');
  }finally{await client.close();await mongo.stop();}
 });
+
+test('admins can name guests and the name persists across feedback and pages',()=>withVisitorApp('guest_naming',5179,async({origin,store,admin,post})=>{
+ await addTeammate(store,'member@example.test');
+ const member=(await store.consumeLogin(await store.issueLogin('member@example.test'),'member@example.test'))!;
+ const project=await store.createProject(admin.user,{name:'Client Portal'});
+ const projectId=String(project._id);
+ await store.updateProject(admin.user,projectId,{visitorFeedback:true});
+ const adminCookie={Cookie:'feedback_session='+admin.token};
+ const memberCookie={Cookie:'feedback_session='+member.token};
+
+  // Visitor submits feedback without a name -> defaults to Guest.
+  assert.equal((await post('visitor-feedback/'+projectId,{
+   title:'Logo looks blurry',description:'On retina screens.',page:'https://client.test/home',email:'client@external.test',name:''
+  })).status,201);
+  const report=await store.db.collection('reports').findOne({title:'Logo looks blurry'});
+  assert.ok(report);
+  const guestId=report.reporterId as string;
+  assert.equal((await store.userProfile(guestId)).person.name,'Guest');
+
+  const summary=(id:string,headers:Record<string,string>)=>fetch(origin+'/api/users/'+id+'?summary=1',{headers});
+  assert.deepEqual(await (await summary(guestId,adminCookie)).json(),{
+   person:{_id:guestId,guest:true,contactEmail:'client@external.test'}
+  });
+  assert.equal((await summary(guestId,memberCookie)).status,403);
+  const device=await issueDevice(store,admin.user,store.organizationId);
+  const deviceHeaders={Origin:bundledExtensionOrigin,Authorization:'Bearer '+device.token};
+  assert.equal((await fetch(origin+'/api/reports/'+report._id,{headers:deviceHeaders})).status,200);
+  assert.equal((await summary(guestId,deviceHeaders)).status,403);
+  assert.equal((await post('users/'+guestId,{name:'Device rename'},deviceHeaders,'PATCH')).status,403);
+
+  // Foreign organization guest cannot be renamed.
+  const foreignGuest=await store.db.collection('contacts').insertOne({
+   organizationId:String(new ObjectId()),email:'foreign@external.test',contactEmail:'foreign@external.test',role:'member',guest:true,name:'Guest'
+  });
+  assert.equal((await summary(String(foreignGuest.insertedId),adminCookie)).status,404);
+  assert.equal((await post('users/'+foreignGuest.insertedId,{name:'Nope'},adminCookie,'PATCH')).status,404);
+
+  // Non-admin member cannot rename a guest.
+  assert.equal((await post('users/'+guestId,{name:'Jane Doe'},memberCookie,'PATCH')).status,403);
+
+  // Admin cannot rename a verified member account.
+  assert.equal((await post('users/'+member.user._id,{name:'Renamed Member'},adminCookie,'PATCH')).status,400);
+
+  // Invalid names are rejected.
+  assert.equal((await post('users/'+guestId,{name:'   '},adminCookie,'PATCH')).status,400);
+  assert.equal((await post('users/'+guestId,{name:'x'.repeat(81)},adminCookie,'PATCH')).status,400);
+
+  // Before renaming, admin sees "Set name" button while member does not.
+  const adminProfileBefore=await (await fetch(origin+'/users/'+guestId,{headers:adminCookie})).text();
+  assert.match(adminProfileBefore,/Set name/);
+  const memberProfileBefore=await (await fetch(origin+'/users/'+guestId,{headers:memberCookie})).text();
+  assert.doesNotMatch(memberProfileBefore,/Set name|Edit name/);
+
+  // Admin names the guest.
+  const renamedRes=await post('users/'+guestId,{name:'  Jane Doe  '},adminCookie,'PATCH');
+  assert.equal(renamedRes.status,200);
+  const renamedBody=await renamedRes.json();
+  assert.equal(renamedBody.person.name,'Jane Doe');
+  assert.equal(renamedBody.person.email,undefined);
+  assert.equal(renamedBody.person.contactEmail,'client@external.test');
+  assert.equal(renamedBody.person.guest,true);
+
+  // Follow-up feedback from the same email keeps the admin-assigned name.
+  assert.equal((await post('visitor-feedback/'+projectId,{
+   title:'Footer typo',description:'Extra comma.',page:'https://client.test/about',email:'CLIENT@external.test',name:''
+  })).status,201);
+  assert.equal((await store.userProfile(guestId)).person.name,'Jane Doe');
+
+  // Updated name renders on feedback detail and profile pages, and admin sees "Edit name".
+  const detailHtml=await (await fetch(origin+'/inbox/'+report._id,{headers:adminCookie})).text();
+  assert.match(detailHtml,/Jane Doe · Visitor/);
+  assert.match(detailHtml,/Edit name/);
+  const memberDetailHtml=await (await fetch(origin+'/inbox/'+report._id,{headers:memberCookie})).text();
+  assert.match(memberDetailHtml,/Jane Doe · Visitor/);
+  assert.doesNotMatch(memberDetailHtml,/Set name|Edit name/);
+  const profileHtml=await (await fetch(origin+'/users/'+guestId,{headers:adminCookie})).text();
+  assert.match(profileHtml,/Jane Doe/);
+  assert.match(profileHtml,/Edit name/);
+},{PRIVATE_DEV_SETUP:'true'}));

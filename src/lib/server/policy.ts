@@ -39,7 +39,9 @@ export function screenshotPinInput(value:any){
  return {x:value.x,y:value.y,...pinDimensions(value)};
 }
 export function requireAdmin(user:{role:string}) {if(user.role!=='admin')throw new Problem(403,'Admin role required');}
-export const statuses=['open','in_progress','resolved'];
+export const statuses=['open','in_progress','changes_required','resolved'] as const;
+export type IssueStatus=(typeof statuses)[number];
+export function isStatus(value:unknown):value is IssueStatus{return typeof value==='string'&&(statuses as readonly string[]).includes(value);}
 export const apiKeyScopes=['issues:read','issues:write'] as const;
 export type ApiKeyScope=(typeof apiKeyScopes)[number];
 export function apiKeyScopesInput(value:unknown):ApiKeyScope[]{
@@ -91,7 +93,7 @@ export function reportFilter(params:URLSearchParams) {
  const status=params.get('status');
  if(status&&status!=='all'){
   if(status==='unresolved')result.status={$ne:'resolved'};
-  else{if(!statuses.includes(status))throw new Problem(400,'Invalid status');result.status=status;}
+  else{if(!isStatus(status))throw new Problem(400,'Invalid status');result.status=status;}
  }
  if(params.get('page'))result.page=canonicalPage(params.get('page'));
  if(params.get('origin')){const origin=strictOrigin(params.get('origin'));result.$and=[{page:{$regex:'^'+origin.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'/'}}];}

@@ -10,7 +10,7 @@ import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
 import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAccess} from './extension-access.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
-import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, requireAdmin, reportFilter, statuses, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
+import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, requireAdmin, reportFilter, isStatus, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, type ApiKeyScope } from './policy.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
 import { type Db, ObjectId, Binary } from 'mongodb';
 import { checkRecapture, currentScreenshot, screenshotInput } from './screenshots.js';
@@ -55,11 +55,12 @@ export function reportApprovals(report:Record<string,any>,required?:string[]):Re
  }
  return result;
 }
-export function presentReport<T extends Record<string,any>>(report:T):T&{assigneeIds:string[];assigneeId:string|null;requiredApproverIds:string[];approvals:ReportApproval[]}{
+export function presentReport<T extends Record<string,any>>(report:T):Omit<T,'stateVersion'>&{assigneeIds:string[];assigneeId:string|null;requiredApproverIds:string[];approvals:ReportApproval[]}{
+ const {stateVersion:_stateVersion,...rest}=report;
  const assigneeIds=reportAssigneeIds(report);
  const requiredApproverIds=reportRequiredApproverIds(report,assigneeIds);
  const approvals=reportApprovals(report,requiredApproverIds);
- return {...report,assigneeIds,assigneeId:assigneeIds[0]??null,requiredApproverIds,approvals};
+ return {...rest,assigneeIds,assigneeId:assigneeIds[0]??null,requiredApproverIds,approvals};
 }
 export type ApiKey = { mcpSlot?:number; organizationId:string; _id:ObjectId; name:string; prefix:string; hash?:string; projectId:string|null; scopes:ApiKeyScope[]; createdBy:ObjectId; createdAt:Date; expiresAt:Date|null; lastUsedAt:Date|null; revokedAt?:Date };
 export type NotificationKind = Kind;
@@ -115,6 +116,7 @@ export class Store {
    ...['reporterId','assigneeId','assigneeIds','requiredApproverIds'].map(field=>this.db.collection('reports').createIndex({organizationId:1,[field]:1})),
    this.db.collection('comments').createIndex({reportId:1,createdAt:-1,_id:-1}),
    this.db.collection('comments').createIndex({organizationId:1,reportId:1,parentId:1,createdAt:-1,_id:-1}),
+   this.db.collection('comments').createIndex({organizationId:1,reportId:1,changeRequired:1,changeResolvedAt:1},{partialFilterExpression:{changeRequired:true,deletedAt:null}}),
    this.db.collection('notifications').createIndex({'delivery.dueAt':1,_id:1},{partialFilterExpression:{'delivery.dueAt':{$exists:true}}}),
    this.db.collection('notifications').createIndex({organizationId:1,recipientId:1,'delivery.dueAt':1},{partialFilterExpression:{'delivery.dueAt':{$exists:true}}}),
    this.db.collection('notifications').createIndex({'delivery.claim':1},{partialFilterExpression:{'delivery.claim':{$exists:true}}}),
@@ -836,7 +838,7 @@ export class Store {
   const metadata=metadataInput(input.metadata);
   let status='open';
   if(input.status!==undefined&&input.status!==null&&input.status!==''){
-   if(!statuses.includes(input.status))throw new Problem(400,'Invalid status');
+   if(!isStatus(input.status))throw new Problem(400,'Invalid status');
    status=input.status;
   }
   const assigneeIds=(await this.resolveAssigneeIds(input,true))??[];
@@ -1068,6 +1070,11 @@ export class Store {
  async users(ids?:ObjectId[]){
   return (await this.directory(ids)).map(user=>({...presentUser(user),email:user.guest?undefined:user.email,contactEmail:undefined}));
  }
+ async userSummary(id:string){
+  const person=await this.directoryUser(oid(id));
+  if(!person)throw new Problem(404,'User not found');
+  return {_id:person._id,guest:!!person.guest,contactEmail:person.guest?person.contactEmail:undefined};
+ }
  async userProfile(id:string,page=1){
   const person=await this.directoryUser(oid(id));
   if(!person)throw new Problem(404,'User not found');
@@ -1102,6 +1109,20 @@ export class Store {
   for(const invite of invites)ids.add(invite.projectId);
   const projects=await this.db.collection('projects').find({...this.scope,$or:[{_id:{$in:[...ids].filter(id=>/^[a-f0-9]{24}$/.test(id)).map(id=>oid(id))}},{createdBy:{$in:[id,person._id]}},{memberEmails:person.email}]},{projection:{name:1}}).sort({name:1}).toArray();
   return {person:{...presentUser(person),email:person.guest?undefined:person.email},projects:projects.map(project=>({...project,feedbackCount:result.projects.find((item:any)=>item._id===String(project._id))?.feedbackCount||0})),feedback:result.feedback,total:result.total[0]?.count||0,page,pageSize:50};
+ }
+ async updateGuestName(user:User,id:string,input:any){
+  requireAdmin(user);
+  const name=textInput(input?.name,'name',80);
+  const person=await this.directoryUser(oid(id));
+  if(!person)throw new Problem(404,'User not found');
+  if(!person.guest)throw new Problem(400,'Only guest names can be edited');
+  const updated=await this.db.collection<User & {organizationId:string}>('contacts').findOneAndUpdate(
+   {...this.scope,_id:person._id,guest:true},
+   {$set:{name}},
+   {returnDocument:'after'}
+  );
+  if(!updated)throw new Problem(404,'User not found');
+  return {...presentUser(updated),email:undefined};
  }
  private async projectAccounts(projectId:string){
   const [project,invites,users]=await Promise.all([
@@ -1158,9 +1179,17 @@ export class Store {
   if(more)guests.pop();
   return {guests,next:more?guests.at(-1)!.email:undefined};
  }
- async addComment(user:User,id:string,body:unknown,options:{apiSubmitted?:true;unverifiedAuthor?:boolean;replyToId?:unknown}={}) {
+ async addComment(user:User,id:string,body:unknown,options:{apiSubmitted?:true;unverifiedAuthor?:boolean;replyToId?:unknown;action?:unknown}={}) {
   const text=commentText(body),report=await this.report(id);
-  const {replyToId,...source}=options;
+  const {replyToId,action,...source}=options;
+  if(action!==undefined){
+   if(action!=='require_changes'&&action!=='approve')throw new Problem(400,'Invalid comment action');
+   if(user.guest)throw new Problem(403,'Account required');
+   if(replyToId!==undefined)throw new Problem(400,'Comment actions cannot be used on replies');
+   if(action==='approve'&&!report.requiredApproverIds.includes(String(user._id))){
+    throw new Problem(403,'Only required approvers can approve this issue');
+   }
+  }
   let thread;
   if(replyToId!==undefined){
    const target=await this.db.collection('comments').findOne(
@@ -1171,8 +1200,19 @@ export class Store {
   }
   const mentions=await this.commentMentions(report.projectId,text);
   const now=new Date();
-  const comment={...this.scope,_id:new ObjectId(),reportId:id,authorId:String(user._id),body:text,mentions,createdAt:now,...source,...thread};
+  const changeFields=action==='require_changes'?{changeRequired:true,changeResolvedAt:null,changeResolvedBy:null}:{};
+  const comment={...this.scope,_id:new ObjectId(),reportId:id,authorId:String(user._id),body:text,mentions,createdAt:now,...changeFields,...source,...thread};
   await this.db.collection('comments').insertOne({...comment,projectId:report.projectId});
+  if(action){
+   try{
+    if(action==='approve')await this.setApproval(user,id,true);
+    else await this.applyReportUpdate(user,id,{status:'changes_required'},{revokeOwnApproval:true});
+   }catch(error){
+    // Approval requirements or the report itself may have changed since validation.
+    if(error instanceof Problem)await this.db.collection('comments').deleteOne({...this.scope,_id:comment._id});
+    throw error;
+   }
+  }
   await this.db.collection('reports').updateOne({...this.scope,_id:report._id},{$max:{updatedAt:now}});
   await this.syncCommentNotifications(report,comment);
   return comment;
@@ -1200,6 +1240,50 @@ export class Store {
   await this.syncCommentNotifications(report,comment);
   return comment;
  }
+ async openChangeRequestCount(id:string){
+  return this.db.collection('comments').countDocuments({
+   ...this.scope,reportId:id,deletedAt:null,changeRequired:true,changeResolvedAt:null
+  });
+ }
+ async reportRequestedChanges(id:string){
+  const items=await this.db.collection('comments').find(
+   {...this.scope,reportId:id,deletedAt:null,changeRequired:true},
+   {projection:{projectId:0}}
+  ).sort({createdAt:1,_id:1}).toArray();
+  await this.populateMentions(items);
+  return items;
+ }
+ async setCommentChangeState(user:User,id:string,commentId:string,done:unknown){
+  if(user.guest)throw new Problem(403,'Account required');
+  if(typeof done!=='boolean')throw new Problem(400,'done must be a boolean');
+  await this.report(id);
+  const now=new Date();
+  const update=done
+   ?{changeResolvedAt:now,changeResolvedBy:String(user._id)}
+   :{changeResolvedAt:null,changeResolvedBy:null};
+  const comments=this.db.collection('comments');
+  const filter={...this.scope,reportId:id,_id:oid(commentId),deletedAt:null,changeRequired:true};
+  const projection={projectId:0};
+  for(;;){
+   const comment=await comments.findOneAndUpdate(
+    {...filter,changeResolvedAt:done?null:{$ne:null}},
+    {$set:update},
+    {returnDocument:'after',projection}
+   );
+   if(!comment){
+    const existing=await comments.findOne(filter,{projection});
+    if(!existing)throw new Problem(404,'Requested change not found');
+    if(Boolean(existing.changeResolvedAt)!==done)continue;
+    await this.populateMentions([existing]);
+    return {comment:existing,report:await this.report(id)};
+   }
+   await this.db.collection('reports').updateOne({...this.scope,_id:oid(id)},{$max:{updatedAt:now}});
+   if(done)await this.applyReportUpdate(user,id,{},{restore:true});
+   else await this.applyReportUpdate(user,id,{status:'changes_required'},{revokeOwnApproval:true});
+   await this.populateMentions([comment]);
+   return {comment,report:await this.report(id)};
+  }
+ }
  async deleteComment(user:User,id:string,commentId:string) {
   const comments=this.db.collection('comments');
   const filter={...this.scope,reportId:id};
@@ -1207,13 +1291,16 @@ export class Store {
   // Strip the content first. Retain a content-free root even if a reply is still in flight.
   const previous=await comments.findOneAndUpdate(
    {...filter,_id:oid(commentId),authorId:String(user._id),deletedAt:null},
-   {$set:{deletedAt},$unset:{body:'',mentions:'',authorId:'',editedAt:''}},
-   {returnDocument:'before',projection:{parentId:1}}
+   {$set:{deletedAt},$unset:{body:'',mentions:'',authorId:'',editedAt:'',changeRequired:'',changeResolvedAt:'',changeResolvedBy:''}},
+   {returnDocument:'before',projection:{parentId:1,changeRequired:1,changeResolvedAt:1}}
   );
   if(!previous)throw new Problem(404,'Comment not found');
   if(previous.parentId)await comments.deleteOne({...filter,_id:previous._id});
   await this.db.collection('notifications').deleteMany({...filter,commentId,kind:'mention'});
   await this.db.collection('reports').updateOne({...this.scope,_id:oid(id)},{$max:{updatedAt:deletedAt}});
+  if(previous.changeRequired&&!previous.changeResolvedAt){
+   await this.applyReportUpdate(user,id,{},{restore:true});
+  }
  }
  async previewMentions(user:User,id:string,body:unknown,commentId?:unknown){
   const text=commentText(body);
@@ -1266,15 +1353,29 @@ export class Store {
    comment=latest;
   }
  }
+ private nextStateVersion(previous:Record<string,any>){
+  return (typeof previous.stateVersion==='number'?previous.stateVersion:0)+1;
+ }
+ private reportCasFilter(reportOid:ObjectId,previous:Record<string,any>,extra:string[]=[]){
+  const filter:Record<string,unknown>={...this.scope,_id:reportOid,status:previous.status};
+  for(const field of ['stateVersion','assigneeIds','assigneeId','requiredApproverIds','approvals',...extra]){
+   filter[field]=previous[field]===undefined?{$exists:false}:previous[field];
+  }
+  return filter;
+ }
  async updateReport(user:User,id:string,input:any,apiSubmitted=false) {
+  return this.applyReportUpdate(user,id,input,{apiSubmitted});
+ }
+ private async applyReportUpdate(user:User,id:string,input:any,{apiSubmitted=false,revokeOwnApproval=false,restore=false}:{apiSubmitted?:boolean;revokeOwnApproval?:boolean;restore?:boolean}={}) {
   if(input.pdfPin!==undefined)throw new Problem(400,'PDF pins are set when feedback is captured');
   if(input.screenshotPin!==undefined)throw new Problem(400,'Screenshot pin positions are set when feedback is captured');
-  if(input.status!==undefined&&!statuses.includes(input.status))throw new Problem(400,'Invalid status');
+  if(input.status!==undefined&&!isStatus(input.status))throw new Problem(400,'Invalid status');
   const nextAssignees=await this.resolveAssigneeIds(input,false);
   const nextRequired=await this.resolveRequiredApproverIds(input,false);
-  if(input.status===undefined&&nextAssignees===undefined&&nextRequired===undefined)throw new Problem(400,'Provide status or assignees to update');
+  if(!restore&&input.status===undefined&&nextAssignees===undefined&&nextRequired===undefined)throw new Problem(400,'Provide status or assignees to update');
   const reportOid=oid(id);
   const reports=this.db.collection('reports');
+  const changesRequired=(open:number)=>new Problem(409,`All requested changes must be finished before this issue can be marked done (${open} open)`,'CHANGES_REQUIRED');
   let activeMemberIds:Set<string>|undefined;
   const loadActiveMemberIds=async()=>{
    if(!activeMemberIds){
@@ -1291,7 +1392,12 @@ export class Store {
    const prevAssignees=reportAssigneeIds(previous);
    const prevRequired=reportRequiredApproverIds(previous,prevAssignees);
    const prevApprovals=reportApprovals(previous,prevRequired);
-   const nextStatus=input.status!==undefined?input.status:previous.status;
+   let nextStatus=input.status!==undefined?input.status:previous.status;
+   if(restore){
+    if(previous.status!=='changes_required'||await this.openChangeRequestCount(id)>0)return presentReport(previous);
+    const target=previous.statusBeforeChangesRequired;
+    nextStatus=isStatus(target)&&target!=='changes_required'?target:'open';
+   }
    const reopened=previous.status==='resolved'&&nextStatus!=='resolved';
    const effectiveAssignees=nextAssignees!==undefined?nextAssignees:prevAssignees;
    const effectiveAssigneeSet=new Set(effectiveAssignees);
@@ -1318,45 +1424,80 @@ export class Store {
     }
    }
    const effectiveRequiredSet=new Set(effectiveRequired);
-   const effectiveApprovals=reopened?[]:prevApprovals.filter(entry=>effectiveRequiredSet.has(entry.userId));
+   const actorId=String(user._id);
+   const revoked=revokeOwnApproval&&!reopened&&prevApprovals.some(entry=>entry.userId===actorId);
+   const effectiveApprovals=reopened?[]:prevApprovals.filter(entry=>
+    effectiveRequiredSet.has(entry.userId)&&(!revoked||entry.userId!==actorId)
+   );
    if(nextStatus==='resolved'){
+    const openChanges=restore?0:await this.openChangeRequestCount(id);
+    if(openChanges>0)throw changesRequired(openChanges);
     const approvedSet=new Set(effectiveApprovals.map(entry=>entry.userId));
     const missing=effectiveRequired.filter(uid=>!approvedSet.has(uid));
-    if(missing.length){
+    if(restore&&missing.length)nextStatus='in_progress';
+    else if(missing.length){
      const message=previous.status==='resolved'
       ?'Reopen this issue before requiring approval from additional assignees'
-      :`Approval is required before this issue can be resolved (waiting on ${missing.length} ${missing.length===1?'approver':'approvers'})`;
+      :`Approval is required before this issue can be marked done (waiting on ${missing.length} ${missing.length===1?'approver':'approvers'})`;
      throw new Problem(409,message,'APPROVAL_REQUIRED');
     }
    }
    const now=new Date();
-   const update:Record<string,unknown>={updatedAt:now};
-   if(input.status!==undefined)update.status=input.status;
+   const nextVersion=this.nextStateVersion(previous);
+   const update:Record<string,unknown>={updatedAt:now,stateVersion:nextVersion};
+   const unset:Record<string,string>={};
+   if(restore||input.status!==undefined){
+    update.status=nextStatus;
+    if(nextStatus==='changes_required'&&previous.status!=='changes_required'){
+     update.statusBeforeChangesRequired=previous.status;
+    }else if(nextStatus!=='changes_required'&&previous.statusBeforeChangesRequired!==undefined){
+     unset.statusBeforeChangesRequired='';
+    }
+   }
    if(nextAssignees!==undefined){
     update.assigneeIds=effectiveAssignees;
     update.assigneeId=effectiveAssignees[0]??null;
    }
-   if(nextRequired!==undefined||nextAssignees!==undefined||reopened){
+   if(nextRequired!==undefined||nextAssignees!==undefined||reopened||revoked){
     update.requiredApproverIds=effectiveRequired;
     update.approvals=effectiveApprovals;
    }
-   const casFilter:Record<string,unknown>={
-    ...this.scope,
-    _id:reportOid,
-    status:previous.status,
-    assigneeIds:previous.assigneeIds===undefined?{$exists:false}:previous.assigneeIds,
-    assigneeId:previous.assigneeId===undefined?{$exists:false}:previous.assigneeId,
-    requiredApproverIds:previous.requiredApproverIds===undefined?{$exists:false}:previous.requiredApproverIds,
-    approvals:previous.approvals===undefined?{$exists:false}:previous.approvals
-   };
-   const result=await reports.updateOne(casFilter,{$set:update});
+   const ops:Record<string,unknown>={$set:update};
+   if(Object.keys(unset).length)ops.$unset=unset;
+   const result=await reports.updateOne(this.reportCasFilter(reportOid,previous,['statusBeforeChangesRequired']),ops);
    if(!result.matchedCount)continue;
-   const updated=presentReport({...previous,...update});
-   const actorId=String(user._id);
+   // A request can open between the comment count and the report write on standalone MongoDB.
+   if(restore||nextStatus==='resolved'){
+    const openChangesAfter=await this.openChangeRequestCount(id);
+    if(openChangesAfter>0){
+     const rollback:Record<string,unknown>={stateVersion:nextVersion+1};
+     const remove:Record<string,string>={};
+     const fields=['status','statusBeforeChangesRequired'];
+     if(restore)rollback.updatedAt=new Date();
+     else fields.push('assigneeIds','assigneeId','requiredApproverIds','approvals','updatedAt');
+     for(const field of fields){
+      if(previous[field]===undefined)remove[field]='';
+      else rollback[field]=previous[field];
+     }
+     const undo=await reports.updateOne(
+      {...this.scope,_id:reportOid,stateVersion:nextVersion,...(restore?{status:nextStatus}:{})},
+      {$set:rollback,...(Object.keys(remove).length?{$unset:remove}:{})}
+     );
+     if(undo.matchedCount===1){
+      if(restore)continue;
+      throw changesRequired(openChangesAfter);
+     }
+     // A later writer built on this version, so keep our transition in the activity history.
+    }
+   }
+   const merged:Record<string,any>={...previous,...update};
+   if(unset.statusBeforeChangesRequired!==undefined)delete merged.statusBeforeChangesRequired;
+   const updated=presentReport(merged);
    const event={...this.scope,reportId:id,authorId:actorId,createdAt:now,apiSubmitted};
    const changes=[];
-   if(input.status!==undefined && previous.status!==input.status){
-    changes.push({...event,kind:'status',from:previous.status,to:input.status});
+   if(revoked)changes.push({...event,kind:'approval',approved:false});
+   if(previous.status!==nextStatus){
+    changes.push({...event,kind:'status',from:previous.status,to:nextStatus});
    }
    const prevAssigneeSet=new Set(prevAssignees);
    const added=nextAssignees?.filter(uid=>!prevAssigneeSet.has(uid))??[];
@@ -1398,19 +1539,14 @@ export class Store {
    }
    if(approved===alreadyApproved)return presentReport(previous);
    const now=new Date();
+   const nextVersion=this.nextStateVersion(previous);
    const nextApprovals=approved
     ?[...prevApprovals,{userId:actorId,approvedAt:now}]
     :prevApprovals.filter(entry=>entry.userId!==actorId);
-   const casFilter:Record<string,unknown>={
-    ...this.scope,
-    _id:reportOid,
-    status:previous.status,
-    assigneeIds:previous.assigneeIds===undefined?{$exists:false}:previous.assigneeIds,
-    assigneeId:previous.assigneeId===undefined?{$exists:false}:previous.assigneeId,
-    requiredApproverIds:previous.requiredApproverIds===undefined?{$exists:false}:previous.requiredApproverIds,
-    approvals:previous.approvals===undefined?{$exists:false}:previous.approvals
-   };
-   const result=await reports.updateOne(casFilter,{$set:{approvals:nextApprovals,updatedAt:now}});
+   const result=await reports.updateOne(
+    this.reportCasFilter(reportOid,previous),
+    {$set:{approvals:nextApprovals,updatedAt:now,stateVersion:nextVersion}}
+   );
    if(!result.matchedCount)continue;
    await this.db.collection('reportActivity').insertOne({
     ...this.scope,reportId:id,authorId:actorId,createdAt:now,kind:'approval',approved,apiSubmitted

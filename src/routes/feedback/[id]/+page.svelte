@@ -1,4 +1,5 @@
 <script lang="ts">
+ import {statusLabels} from '#lib/app/feedback.ts';
  import SiteFooter from '#lib/SiteFooter.svelte';
  import {invalidate} from '$app/navigation';
  import {onMount} from 'svelte';
@@ -144,7 +145,7 @@
      {#if group.issues.length}
       <ul>
        {#each group.issues as issue}
-        <li>{issue.title}<small>{issue.status==='in_progress'?'In progress':issue.status==='resolved'?'Resolved':'Open'}</small></li>
+        <li>{issue.title}<small>{statusLabels[issue.status] ?? 'Open'}</small></li>
        {/each}
       </ul>
      {:else}

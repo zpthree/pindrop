@@ -122,9 +122,9 @@ try {
     dot: dot.backgroundColor, width: dot.width, height: dot.height
    };
   }));
-  assert.deepEqual(tags.map(tag => tag.text), ['Open', 'In progress', 'Resolved']);
+  assert.deepEqual(tags.map(tag => tag.text), ['Open', 'In progress', 'Changes required', 'Done']);
   assert.equal(new Set(tags.map(tag => tag.color)).size, 1);
-  assert.equal(new Set(tags.map(tag => tag.dot)).size, 3);
+  assert.equal(new Set(tags.map(tag => tag.dot)).size, 4);
   for (const tag of tags) {
    assert.equal(tag.background, 'rgba(0, 0, 0, 0)');
    assert.notEqual(tag.dot, tag.background);
@@ -147,7 +147,7 @@ try {
    const pin=page.getByRole('button',{name:'Show feedback '+number});
    await pin.click();
    const bubble=page.locator('#sample-note');
-   assert.equal(await bubble.locator('.status-tag').textContent(), ['Open','Resolved','In progress'][number-1]);
+   assert.equal(await bubble.locator('.status-tag').textContent(), ['Open','Done','In progress'][number-1]);
    assert.equal(await bubble.getAttribute('data-pin'),String(number));
    assert.match(await bubble.innerText(),new RegExp('#'+number));
    const box=await bubble.boundingBox();
