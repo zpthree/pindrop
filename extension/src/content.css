@@ -11,6 +11,8 @@
 .dashboard h2 {margin:0 0 4px;line-height:1.25}
 .dashboard h3 {margin:20px 0 8px}
 .dashboard p {white-space:pre-wrap;color:var(--fn-body)}
+.dashboard .description {margin:8px 0 12px;color:var(--fn-body)}
+.dashboard .comment-markdown {--fn-markdown-surface:var(--fn-canvas)}
 .dashboard small {margin:4px 0 12px}
 
 .dashboard .form-actions {gap:8px}

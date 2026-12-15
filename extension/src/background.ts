@@ -394,7 +394,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
      await chrome.storage.session.set({['pdf:'+sender.tab.id]:s});
     }
     return {page:s.page,projectId:projectId||'',projectName:project?.name||'',projects:projectChoices(projects),
-     canCreateProjects:account.user?.role==='admin',reports,pendingReport:s.pendingReport,confirmFile:s.confirmFile};
+     canCreateProjects:account.user?.role==='admin',reports,pendingReport:s.pendingReport,confirmFile:s.confirmFile,profileBase:portal+'/users/'};
    }
    if(!projects.some((item:any)=>item._id===s.projectId)||message.projectId&&message.projectId!==s.projectId)
     throw new Error('Choose a project you can access.');

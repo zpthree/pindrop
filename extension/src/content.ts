@@ -287,7 +287,15 @@ import {pinPopoverPosition} from './pin-popover';
   const current=()=>currentRequest===detailRequest&&destination.isConnected;
   try{
    const data=await send({type:'detail',id});if(!current())return;
-   destination.replaceChildren(el('h2',data.report.title),el('p',data.report.description));
+   const heading=el('h2',data.report.title);
+   if(data.report.description){
+    const description=el('div');
+    description.className='description comment-markdown';
+    description.innerHTML=renderComment(data.report.description,[],'report-'+data.report._id,data.profileBase,Boolean(data.report.apiSubmitted||data.report.visitorSubmitted));
+    destination.replaceChildren(heading,description);
+   }else{
+    destination.replaceChildren(heading);
+   }
    if(!nearPin&&!anchor(data.report))destination.append(el('small',data.report.pin?'The pinned element could not be found on this page.':'This feedback has no pin on the page.'));
    const status=el('select');status.setAttribute('aria-label','Feedback status');
    let resolvedOption:HTMLOptionElement|undefined;

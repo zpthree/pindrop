@@ -73,6 +73,7 @@
   canCreateProjects=context.canCreateProjects;confirmFile=context.confirmFile===true;
   creating=!projects.length&&canCreateProjects;
   reports=context.reports||[];pendingReport=context.pendingReport||'';
+  profileBase=context.profileBase||'';
  }
  async function changeProject(next:string,select?:HTMLSelectElement){
   if(next==='__new__'){creating=true;return;}
@@ -258,7 +259,7 @@
    {#if resolvedCount}<label><input type="checkbox" bind:checked={showResolved}/> Show resolved ({resolvedCount})</label>{/if}
    {#each visibleReports as report (report._id)}
     <article><h3>{report.title}</h3><small>{statusLabels[report.status as keyof typeof statusLabels]}</small>
-     {#if report.description}<p>{report.description}</p>{/if}
+     {#if report.description}<div class="description"><CommentMarkdown linkImages={Boolean(report.apiSubmitted||report.visitorSubmitted)} docId={'report-list-'+report._id} body={report.description} {profileBase} /></div>{/if}
     </article>
    {:else}<p>{resolvedCount?'All feedback is resolved.':'No feedback yet.'}</p>{/each}
   </section>
@@ -309,7 +310,7 @@
   {#if placing}<p class="info" role="status">Click to drop a pin or drag to select an area.</p>{/if}
   {#if draft}<small>The PDF stays local. Saved pins include a screenshot of the page.</small>{/if}
   {#if draft}<form onsubmit={(event)=>{event.preventDefault();save();}}><h3>New pin · Page {draft.pageNumber}</h3><label>Title<input bind:value={title} required maxlength="200"/></label><label>Details<textarea bind:value={description} rows="4" maxlength="10000"></textarea></label><div class="form-actions"><button disabled={busy||creating||!projectId||!canvases[draft.pageNumber]}>Save feedback</button><button type="button" class="secondary" disabled={busy} onclick={()=>draft=null}>Cancel</button></div></form>{/if}
-  {#if selected}<section class="selected-feedback"><h3><span class="feedback-number">{feedbackNumber(selected)}</span> {selected.title}</h3><p class="description">{selected.description}</p>
+  {#if selected}<section class="selected-feedback"><h3><span class="feedback-number">{feedbackNumber(selected)}</span> {selected.title}</h3>{#if selected.description}<div class="description"><CommentMarkdown linkImages={Boolean(selected.apiSubmitted||selected.visitorSubmitted)} docId={'report-'+selected._id} body={selected.description} {profileBase} /></div>{/if}
    {#if doc&&selected.pdfPin&&selected.pdfPin.pageNumber<=doc.numPages}
     {@const number=selected.pdfPin.pageNumber}
     {#if pageNumber===number}
@@ -384,7 +385,8 @@
  .report:disabled {cursor:default}
  .report.active {border-color:var(--fn-accent);background:var(--fn-soft)}
  .selected-feedback,.reports {border-top:1px solid var(--fn-border);margin-top:16px;padding-top:6px}
- .description,.comment {white-space:pre-wrap;color:var(--fn-body)}
+ .description,.comment {color:var(--fn-body);--fn-markdown-surface:var(--fn-canvas)}
+ .description {margin:10px 0}
  .comment {border-top:1px solid var(--fn-border);padding-top:12px}
  .pin-connector {position:fixed;inset:0;width:100%;height:100%;pointer-events:none;z-index:10;overflow:visible}
  .pin-connector path {fill:none;stroke:var(--fn-accent-ink);stroke-width:2;opacity:.8}
