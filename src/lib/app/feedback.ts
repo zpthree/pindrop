@@ -1,7 +1,10 @@
+export type CommentAction = 'require_changes' | 'approve';
+
 export const statusLabels: Record<string, string> = {
  open: 'Open',
  in_progress: 'In progress',
- resolved: 'Resolved'
+ changes_required: 'Changes required',
+ resolved: 'Done'
 };
 
 export function formatDate(value: string) {
@@ -44,4 +47,15 @@ export function pendingApproverIds(report: { assigneeIds?: string[]; assigneeId?
  if (!required.length) return [];
  const approved = new Set(reportApprovals(report).map(item => item.userId));
  return required.filter(id => !approved.has(id));
+}
+
+export function resolveBlockReason(openChanges: number, pendingApprovals: number): string {
+ if (openChanges > 0 && pendingApprovals > 0) return 'changes & approval required';
+ if (openChanges > 0) return 'changes required';
+ if (pendingApprovals > 0) return 'approval required';
+ return '';
+}
+
+export function guestRenameLabel(user?: { name?: string } | null): string {
+ return user?.name && user.name !== 'Guest' ? 'Edit name' : 'Set name';
 }

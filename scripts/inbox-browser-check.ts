@@ -92,7 +92,7 @@ try {
  await page.locator('button.fn-select[aria-label="Status filter"]').click();await page.getByRole('option',{name:'All statuses',exact:true}).click();
  await page.getByRole('button',{name:'Filter',exact:true}).click();await page.waitForTimeout(500);
  assert.deepEqual(new Set(await page.locator('.report-row b').allTextContents()),new Set(['Open Alpha','Resolved Alpha','Open Beta']));
- await page.locator('button.fn-select[aria-label="Status filter"]').click();await page.getByRole('option',{name:'Resolved',exact:true}).click();
+ await page.locator('button.fn-select[aria-label="Status filter"]').click();await page.getByRole('option',{name:'Done',exact:true}).click();
 
  await page.getByRole('button',{name:'Filter',exact:true}).click();await page.waitForTimeout(1000);
  assert.deepEqual(await page.locator('.report-row b').allTextContents(),['Resolved Alpha']);
@@ -300,7 +300,7 @@ try {
  await page.route('**/api/reports/'+issue._id,(route:{fulfill(options:object):Promise<void>})=>route.fulfill({status:503,json:{error:'Status unavailable'}}),{times:1});
  const status=page.locator('.detail-sidebar .fn-select').first();
  await status.click();
- await page.getByRole('option',{name:'Resolved',exact:true}).click();
+ await page.getByRole('option',{name:'Done',exact:true}).click();
  await page.getByText('Status unavailable').waitFor();
  assert.equal(await status.innerText(),'Open');
  await page.locator('.assignee-clear').waitFor();

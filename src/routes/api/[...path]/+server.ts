@@ -189,7 +189,14 @@ const handler:RequestHandler=async(event)=>{
    return reply(await store.users(ids.length?ids.map(oid):undefined));
   }
   const profile=/^users\/([a-f0-9]{24})$/.exec(path);
-  if(profile&&method==='GET'){return reply(await store.userProfile(profile[1],Number(url.searchParams.get('page')||1)));}
+  if(profile&&method==='GET'){
+   if(url.searchParams.get('summary')==='1'){
+    requireAdmin(user);
+    return reply({person:await store.userSummary(profile[1])});
+   }
+   return reply(await store.userProfile(profile[1],Number(url.searchParams.get('page')||1)));
+  }
+  if(profile&&method==='PATCH'){return reply({person:await store.updateGuestName(user,profile[1],body)});}
   if(path==='projects'){
    if(method==='GET'){const projects=await store.projects();return reply(!deviceOrigin&&user.role==='admin'?projects:projects.map(({memberEmails,...project})=>project));}
    if(method==='POST'){requireAdmin(user);await store.rate(`create-project:${user._id}`,20,60*60e3);return reply(await store.createProject(user,body),201);}
@@ -234,6 +241,11 @@ const handler:RequestHandler=async(event)=>{
    if(method==='GET'){return reply(url.searchParams.get('paginated')==='1'?await store.reportPage(url.searchParams):await store.reports(url.searchParams));}
    if(method==='POST'){return reply(await store.createReport(user,body),201);}
   }
+  const commentChangeRoute=/^reports\/([a-f0-9]{24})\/comments\/([a-f0-9]{24})\/change$/.exec(path);
+  if(commentChangeRoute&&method==='POST'){
+   if(user.guest)throw new Problem(403,'Guest access cannot update requested changes');
+   return reply(await store.setCommentChangeState(user,commentChangeRoute[1],commentChangeRoute[2],body.done));
+  }
   const commentRoute=/^reports\/([a-f0-9]{24})\/comments\/([a-f0-9]{24})$/.exec(path);
   if(commentRoute){
    const [,id,commentId]=commentRoute;
@@ -270,15 +282,19 @@ const handler:RequestHandler=async(event)=>{
     // even when a teammate uploads while this request is in flight.
     const thread=activity?await store.reportActivity(id,offset,300,url.searchParams.get('comment')):await store.reportComments(id,offset);
     const report=await store.report(id);
-    const [mentionable,screenshots]=await Promise.all([
+    const [mentionable,screenshots,requestedChanges]=await Promise.all([
      user.guest?[]:store.mentionableUsers(report.projectId),
-     activity?store.screenshotHistory(report):undefined
+     activity?store.screenshotHistory(report):undefined,
+     store.reportRequestedChanges(id)
     ]);
     const extensionId=report.page.startsWith('file:')?primaryExtensionId(bundledExtensionOrigin):undefined;
-    return reply({report,...thread,screenshots,extensionId,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
+    return reply({report,...thread,screenshots,requestedChanges,extensionId,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
    }
    if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot change feedback status or assignment');return reply(await store.updateReport(user,id,body));}
-   if(method==='POST'&&sub==='comments')return reply(await store.addComment(user,id,body.body,{replyToId:body.replyToId}),201);
+   if(method==='POST'&&sub==='comments'){
+    if(deviceOrigin&&body.action!==undefined)throw new Problem(403,'Comment actions require workspace access');
+    return reply(await store.addComment(user,id,body.body,{replyToId:body.replyToId,action:body.action}),201);
+   }
   }
   throw new Problem(404,'Endpoint not found');
  }catch(error){

@@ -8,7 +8,7 @@ import markdownCSS from '../../src/lib/comment-markdown.css?raw';
 import {searchSelect} from '../../src/lib/search-select';
 import themeCSS from '../../src/lib/theme.css?raw';
 import workspaceCSS from '../../src/lib/app/workspace.css?raw';
-import {pendingApproverIds,statusLabels} from '../../src/lib/app/feedback';
+import {pendingApproverIds,resolveBlockReason,statusLabels} from '../../src/lib/app/feedback';
 import extensionCSS from './extension.css?raw';
 import contentCSS from './content.css?raw';
 import rubik from '@fontsource-variable/rubik/files/rubik-latin-wght-normal.woff2?inline';
@@ -293,9 +293,11 @@ import {pinPopoverPosition} from './pin-popover';
    let resolvedOption:HTMLOptionElement|undefined;
    const syncResolveOption=()=>{
     if(!resolvedOption)return;
-    const blocked=data.report.status!=='resolved'&&pendingApproverIds(data.report).length>0;
+    const openChanges=(data.requestedChanges||[]).filter((item:any)=>!item.changeResolvedAt).length;
+    const reason=resolveBlockReason(openChanges,pendingApproverIds(data.report).length);
+    const blocked=data.report.status!=='resolved'&&Boolean(reason);
     resolvedOption.disabled=blocked;
-    resolvedOption.textContent=blocked?statusLabels.resolved+' (approval required)':statusLabels.resolved;
+    resolvedOption.textContent=blocked?statusLabels.resolved+' ('+reason+')':statusLabels.resolved;
    };
    for(const [value,label] of Object.entries(statusLabels)){const option=el('option',label);option.value=value;if(value==='resolved')resolvedOption=option;status.append(option);}
    syncResolveOption();status.value=data.report.status;

@@ -1,8 +1,11 @@
 <script lang="ts">
+ import { onDestroy } from 'svelte';
  import { useConfirmation } from '#lib/app/ConfirmationDialog.svelte';
- import { assigneeIds, formatDate, pendingApproverIds, projectName, reportApprovals, requiredApproverIds, statusLabels } from '#lib/app/feedback.ts';
+ import { type CommentAction, assigneeIds, formatDate, guestRenameLabel, pendingApproverIds, projectName, reportApprovals, requiredApproverIds, resolveBlockReason as resolveBlocker, statusLabels } from '#lib/app/feedback.ts';
  import { createFormAction } from '#lib/app/action.ts';
  import CommentComposer from '#lib/app/CommentComposer.svelte';
+ import GuestNameForm from '#lib/app/GuestNameForm.svelte';
+ import RequestedChanges from '#lib/app/RequestedChanges.svelte';
  import FormMessages from '#lib/app/FormMessages.svelte';
  import { issueLocationUrl } from '#lib/issue-location.ts';
  import IssueFileActions from '#lib/app/IssueFileActions.svelte';
@@ -32,6 +35,9 @@
  let editingRevision = 0;
  const deletion = createFormAction();
  let deletingId = '';
+ let changeAction = createFormAction();
+ let changeCommentId = '';
+ let renamingGuest = false;
 
  const action = createFormAction();
 
@@ -50,6 +56,8 @@
  $: offset = data.detail.commentOffset;
  $: limit = data.detail.commentLimit;
  $: activity = data.detail.activity;
+ $: requestedChanges = data.detail.requestedChanges || [];
+ $: openChangesCount = requestedChanges.filter((item: Item) => !item.changeResolvedAt).length;
  $: mentionable = data.detail.mentionable || [];
  $: if (selected._id !== reportId) {
   reportId = selected._id;
@@ -57,10 +65,16 @@
   editingId = '';
   deletingId = '';
   deletion.clear();
+  clearHighlight();
+  changeAction = createFormAction();
+  changeCommentId = '';
   replyingTo = null;
   action.clear();
+  renamingGuest = false;
  }
  $: users = data.users;
+ $: reporter = users.find((u: Item) => u._id === selected.reporterId) || null;
+ $: canRenameReporter = data.user?.role === 'admin' && Boolean(reporter?.guest);
  $: assignableUsers = users.filter((u: Item) => !u.reviewer);
  $: activeMemberIds = new Set(assignableUsers.filter((u: Item) => !u.guest).map((u: Item) => u._id));
  $: projects = data.projects;
@@ -68,7 +82,8 @@
  $: selectedRequiredIds = requiredApproverIds(selected);
  $: selectedApprovals = reportApprovals(selected);
  $: pendingIds = pendingApproverIds(selected);
- $: resolveBlocked = selected.status !== 'resolved' && pendingIds.length > 0;
+ $: resolveBlockReason = resolveBlocker(openChangesCount, pendingIds.length);
+ $: resolveBlocked = selected.status !== 'resolved' && Boolean(resolveBlockReason);
  $: myApprovalRequired = selectedRequiredIds.includes(data.user._id);
  $: myApproval = selectedApprovals.find((entry) => entry.userId === data.user._id) || null;
 
@@ -83,6 +98,41 @@
  async function update(values: Item) {
   await api('reports/' + selected._id, 'PATCH', values);
   await invalidate('app:detail');
+ }
+
+ let highlightedCommentId = '';
+ let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+
+ function clearHighlight() {
+  clearTimeout(highlightTimer);
+  highlightedCommentId = '';
+ }
+ onDestroy(clearHighlight);
+
+ function toggleRequestedChange(commentId: string, done: boolean, fromComment = false) {
+  const targetId = selected._id;
+  return changeAction.run(async () => {
+   changeCommentId = fromComment ? commentId : '';
+   await api('reports/' + targetId + '/comments/' + commentId + '/change', 'POST', { done });
+   if (selected._id === targetId) await invalidate('app:detail');
+  });
+ }
+
+ function jumpToComment(commentId: string) {
+  const el = document.getElementById('comment-' + commentId);
+  if (el) {
+   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+   highlightedCommentId = commentId;
+   clearTimeout(highlightTimer);
+   highlightTimer = setTimeout(() => {
+    if (highlightedCommentId === commentId) highlightedCommentId = '';
+   }, 1200);
+   return;
+  }
+  const params = new URLSearchParams($pageUrl.search);
+  params.delete('commentOffset');
+  params.set('comment', commentId);
+  void goto(inboxUrl(selected._id, params.toString()) + '#comment-' + commentId);
  }
 
  function toggleRequiredApprover(userId: string, required: boolean) {
@@ -150,12 +200,12 @@
   });
  }
 
- async function postComment(body: string, replyToId?: string) {
+ async function postComment(body: string, replyToId?: string, commentAction?: CommentAction) {
   const id = selected._id;
-  const posted = await api('reports/' + id + '/comments', 'POST', { body, replyToId });
+  const posted = await api('reports/' + id + '/comments', 'POST', { body, replyToId, action: commentAction });
   if (id !== selected._id) return;
   if (offset > 0 && !replyToId) {
-   await goto(inboxUrl(id, threadSearch($pageUrl.search)) + '#conversation');
+   await goto(inboxUrl(id, threadSearch($pageUrl.search)) + '#conversation', { invalidate: ['app:detail'] });
   } else {
    await invalidate('app:detail');
   }
@@ -191,15 +241,34 @@
      <header class="reporter-line">
       Reported by
       <a class="person-chip" href={'/users/' + selected.reporterId}>
-       <UserAvatar user={userById(selected.reporterId)} size={20} />
+       <UserAvatar user={reporter} size={20} />
        <span>{person(selected.reporterId)}</span>
       </a>
+      {#if canRenameReporter && !renamingGuest}
+       <button type="button" class="guest-rename-trigger" onclick={() => renamingGuest = true}>
+        {guestRenameLabel(reporter)}
+       </button>
+      {/if}
       {#if selected.visitorSubmitted} · Email unverified{/if}
       {#if selected.apiSubmitted} · Via API{/if}
       {#if selected.source} · {selected.source}{/if}
       {#if selected.externalId} · <code>{selected.externalId}</code>{/if}
       <time datetime={selected.createdAt}>{formatDate(selected.createdAt)}</time>
      </header>
+     {#if renamingGuest && canRenameReporter && reporter}
+      {#key reporter._id}
+       <GuestNameForm
+        guest={reporter}
+        invalidateKeys={['app:detail', 'app:workspace']}
+        inputId="reporter-guest-name"
+        placeholder="e.g. Jane Doe"
+        variant="bar"
+        showEmail
+        onCancel={() => renamingGuest = false}
+        onSaved={() => renamingGuest = false}
+       />
+      {/key}
+     {/if}
      <div class="detail-card">
       {#if !issueUrl && !isFile}
        <div class="location-block">
@@ -223,6 +292,16 @@
      </div>
     </section>
 
+    <RequestedChanges
+     items={requestedChanges}
+     {person}
+     disabled={$changeAction.busy}
+     error={changeCommentId ? '' : $changeAction.error}
+     readOnly={data.detail.guest}
+     onToggle={toggleRequestedChange}
+     onJump={jumpToComment}
+    />
+
     <section id="conversation" aria-labelledby="activity-heading">
      <h2 class="section-heading" id="activity-heading">Issue activity</h2>
      {#if data.detail.hasOlderActivity}
@@ -231,7 +310,7 @@
       <p>Older activity is outside the display limit for this issue.</p>
      {/if}
      {#snippet message(c: Item)}
-      <article class="message" class:mine={c.authorId === data.user._id} id={'comment-' + c._id}>
+      <article class="message" class:mine={c.authorId === data.user._id} class:flash={highlightedCommentId === c._id} id={'comment-' + c._id}>
        {#if c.kind}
         <span class="activity-icon" aria-hidden="true">
          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -265,6 +344,21 @@
           <a class="muted" href={'#comment-' + c.replyToId}>to {person(authors.get(c.replyToId)!)}</a>
          {/if}
          <small>{#if c.apiSubmitted}Via API · {/if}{#if c.unverifiedAuthor}Email unverified · {/if}<time datetime={c.createdAt}>{formatDate(c.createdAt)}</time>{#if c.editedAt} · edited{/if}</small>
+         {#if !c.kind && c.changeRequired}
+          <span class="change-pill" class:done={Boolean(c.changeResolvedAt)}>
+           {c.changeResolvedAt ? 'Addressed' : 'Changes required'}
+          </span>
+          {#if !data.detail.guest}
+           <button
+            type="button"
+            class="secondary change-toggle"
+            disabled={$changeAction.busy}
+            onclick={() => toggleRequestedChange(c._id, !c.changeResolvedAt, true)}
+           >
+            {c.changeResolvedAt ? 'Reopen' : 'Mark done'}
+           </button>
+          {/if}
+         {/if}
          {#if !c.kind}
           <div class="comment-actions">
            {#if c.authorId === data.user._id && editingId !== c._id}
@@ -318,6 +412,7 @@
         {:else}
          <div class="bubble"><CommentMarkdown linkImages={!!c.apiSubmitted} docId={c._id} body={c.body} mentions={c.mentions || []} /></div>
         {/if}
+        {#if changeCommentId === c._id}<FormMessages error={$changeAction.error} />{/if}
         {#if deletingId === c._id}<FormMessages error={$deletion.error} />{/if}
        </div>
       </article>
@@ -351,7 +446,9 @@
      {#if offset>0}
       <a href={inboxUrl(selected._id,threadSearch($pageUrl.search,offset-limit))+'#conversation'}>Newer activity</a>
      {/if}
-     <CommentComposer {reportId} {mentionable} submit={postComment} />
+     <CommentComposer {reportId} {mentionable} allowChanges={!data.detail.guest}
+      allowApproval={myApprovalRequired && !myApproval && selected.status !== 'resolved'}
+      submit={(body, action) => postComment(body, undefined, action)} />
     </section>
    </div>
 
@@ -364,14 +461,14 @@
      <label>
       Status
       <select
-       use:searchSelect={`${selected.status}:${resolveBlocked}:${statusSync}`}
+       use:searchSelect={`${selected.status}:${resolveBlockReason}:${statusSync}`}
        value={selected.status}
        disabled={$action.busy}
        onchange={(e) => changeStatus(e.currentTarget)}
       >
        {#each Object.entries(statusLabels) as [value, label]}
         <option {value} disabled={value === 'resolved' && resolveBlocked}>
-         {value === 'resolved' && resolveBlocked ? `${label} (approval required)` : label}
+         {value === 'resolved' && resolveBlocked ? `${label} (${resolveBlockReason})` : label}
         </option>
        {/each}
       </select>
@@ -389,15 +486,19 @@
        </div>
        {#if pendingIds.length}
         <p class="approval-note">
-         Waiting on {pendingIds.map(person).join(', ')} before this issue can be resolved.
+         Waiting on {pendingIds.map(person).join(', ')} before this issue can be marked done.
         </p>
        {:else if selected.status === 'resolved'}
         <p class="approval-note">
          Approved by {selectedApprovals.map((entry) => person(entry.userId)).join(', ')}.
         </p>
+       {:else if openChangesCount > 0}
+        <p class="approval-note">
+         All required approvers have signed off. Finish open requested changes to mark this issue done.
+        </p>
        {:else}
         <p class="approval-note">
-         All required approvers have signed off. This issue can now be resolved.
+         All required approvers have signed off. This issue can now be marked done.
         </p>
        {/if}
        {#if myApprovalRequired && !data.detail.guest}
@@ -657,6 +758,22 @@
   font-size: 12px;
  }
 
+ .guest-rename-trigger {
+  padding: 2px 8px;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 999px;
+  background: transparent;
+  color: #f3f3f3;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+ }
+
+ .guest-rename-trigger:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.45);
+ }
+
  .detail-card > .description:first-child {
   margin-top: 0;
  }
@@ -741,6 +858,53 @@
  }
 
  .mine .bubble { background: var(--fn-soft); }
+ .message.flash .bubble {
+  outline: 2px solid var(--fn-focus);
+  outline-offset: 2px;
+ }
+
+ .change-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--fn-border);
+  background: var(--fn-soft);
+  color: var(--fn-ink);
+  font-size: 11px;
+  font-weight: 600;
+ }
+
+ .change-pill.done {
+  background: transparent;
+  color: var(--fn-muted);
+ }
+
+ .change-pill::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--fn-error-ink);
+ }
+
+ .change-pill.done::before {
+  background: var(--fn-success-ink);
+ }
+
+ button.change-toggle {
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+ }
+
+ button.change-toggle:hover:not(:disabled) {
+  background: var(--fn-soft);
+  color: var(--fn-ink);
+  filter: none;
+ }
 
  .deleted { padding-left: 44px; }
 

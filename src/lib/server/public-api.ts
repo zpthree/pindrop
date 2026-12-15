@@ -1,6 +1,6 @@
 import { mediaType } from './media-type.js';
 import {DEFAULT_BRANDING} from '../branding.js';
-import {Problem,type ApiKeyScope} from './policy.js';
+import {Problem,statuses,type ApiKeyScope} from './policy.js';
 import type {ApiKey,Store} from './store.js';
 
 export const publicApiHeaders:Record<string,string>={
@@ -134,6 +134,10 @@ export function serializeIssue(report:Record<string,any>,portal:string){
  };
 }
 
+export function commentChangeFields(comment:Record<string,any>){
+ return comment.changeRequired?{changeRequired:true,changeResolvedAt:comment.changeResolvedAt??null,changeResolvedBy:comment.changeResolvedBy??null}:{};
+}
+
 export function serializeComment(comment:Record<string,any>){
  return {
   ...(comment._id?{id:String(comment._id)}:{}),
@@ -144,6 +148,7 @@ export function serializeComment(comment:Record<string,any>){
   body:comment.body as string,
   mentions:comment.mentions||[],
   parentId:comment.parentId,replyToId:comment.replyToId,editedAt:comment.editedAt,
+  ...commentChangeFields(comment),
   createdAt:comment.createdAt
  };
 }
@@ -216,7 +221,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       page:{type:'string',maxLength:2048,description:'Page or file URL (alias: url). Defaults to the issue URL.'},
       url:{type:'string',maxLength:2048,description:'Alias for page.'},
       environment:{type:'string',maxLength:80,default:'api',description:'Environment label (e.g. production, staging, ios, api).'},
-      status:{type:'string',enum:['open','in_progress','resolved'],default:'open'},
+      status:{type:'string',enum:[...statuses],default:'open'},
       assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true,description:'Workspace member user IDs (up to 20).'},
       assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true,description:'Workspace member email addresses (up to 20).'},
       assigneeId:{type:'string',nullable:true,description:'Single workspace member user ID (shorthand for assigneeIds).'},
@@ -256,7 +261,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       feedbackNumber:{type:'integer',nullable:true},
       title:{type:'string'},
       description:{type:'string'},
-      status:{type:'string',enum:['open','in_progress','resolved']},
+      status:{type:'string',enum:[...statuses]},
       environment:{type:'string'},
       page:{type:'string'},
       url:{type:'string',format:'uri'},
@@ -289,6 +294,9 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       body:{type:'string'},
       parentId:{type:'string'},replyToId:{type:'string'},editedAt:{type:'string',format:'date-time'},
       mentions:{type:'array',items:{type:'object'}},
+      changeRequired:{type:'boolean',description:'True for requested changes.'},
+      changeResolvedAt:{type:'string',format:'date-time',nullable:true,description:'When the change was marked done, or null while open.'},
+      changeResolvedBy:{type:'string',nullable:true,description:'User ID of the person who marked the change done, or null while open.'},
       createdAt:{type:'string',format:'date-time'}
      }
     }
@@ -323,7 +331,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       {name:'assigneeIds',in:'query',style:'form',explode:false,schema:{type:'array',maxItems:20,items:{type:'string'}}},
       {name:'page',in:'query',schema:{type:'string',format:'uri'}},
       {name:'origin',in:'query',schema:{type:'string',format:'uri'}},
-      {name:'status',in:'query',schema:{type:'string',enum:['open','in_progress','resolved','unresolved','all']}},
+      {name:'status',in:'query',schema:{type:'string',enum:[...statuses,'unresolved','all']}},
       {name:'environment',in:'query',schema:{type:'string'}},
       {name:'source',in:'query',schema:{type:'string'}},
       {name:'externalId',in:'query',schema:{type:'string'}},
@@ -365,8 +373,8 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
     patch:{
      summary:'Update issue status, assignees, or approval requirements (requires issues:write)',
      parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
-     requestBody:{required:true,content:{'application/json':{schema:{type:'object',properties:{status:{type:'string',enum:['open','in_progress','resolved']},assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true},assigneeId:{type:'string',nullable:true},assigneeEmail:{type:'string',format:'email',nullable:true},requiredApproverIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},requiredApproverEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true}}}}}},
-     responses:{'200':{description:'Updated issue. Only the issue ID is returned without issues:read.'},'404':{description:'Issue not found'},'409':{description:'Missing required approvals to resolve'}}
+     requestBody:{required:true,content:{'application/json':{schema:{type:'object',properties:{status:{type:'string',enum:[...statuses]},assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true},assigneeId:{type:'string',nullable:true},assigneeEmail:{type:'string',format:'email',nullable:true},requiredApproverIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},requiredApproverEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true}}}}}},
+     responses:{'200':{description:'Updated issue. Only the issue ID is returned without issues:read.'},'404':{description:'Issue not found'},'409':{description:'Missing required approvals or open requested changes prevent resolution'}}
     }
    },
    '/issues/{id}/approval':{

@@ -54,7 +54,7 @@
  >
   {#if projects.length}
    <button onclick={() => showNew = true}>New feedback</button>
-   {#if !data.filters.status}<a class="secondary" href={inboxUrl('', resolvedSearch)}>Show resolved</a>{/if}
+   {#if !data.filters.status}<a class="secondary" href={inboxUrl('', resolvedSearch)}>Show done</a>{/if}
   {:else}
    <button onclick={() => goto('/projects')}>View projects</button>
   {/if}
