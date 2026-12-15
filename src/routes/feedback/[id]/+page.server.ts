@@ -4,7 +4,7 @@ import {getStore} from '#lib/server/db.ts';
 import {canonicalPage,Problem,reviewEmailHint} from '#lib/server/policy.ts';
 
 import type {PageServerLoad} from './$types';
-export const load:PageServerLoad=async({params,url,setHeaders})=>{
+export const load:PageServerLoad=async({params,url,setHeaders,depends})=>{
  setHeaders({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'});
  try{
   const store=await getStore();
@@ -16,7 +16,9 @@ export const load:PageServerLoad=async({params,url,setHeaders})=>{
   const embedded=review===null&&url.searchParams.get('embed')==='1';
   // The launcher already publishes the accent. Keep private branding out of the frame.
   const branding=embedded?{...DEFAULT_BRANDING,accentColor:(await store.forOrganization(project.organizationId).getBranding()).accentColor}:DEFAULT_BRANDING;
-  return {branding,review,projectId:params.id,projectName:project.name,page,parentOrigin,embedded,reviewerEmail:reviewEmailHint(url),captureSupported:url.searchParams.get('capture')==='1'};
+  depends('widget:issues');
+  const issueGroups=embedded&&!page.startsWith('file:')?await store.widgetIssues(params.id,page):null;
+  return {issueGroups,branding,review,projectId:params.id,projectName:project.name,page,parentOrigin,embedded,reviewerEmail:reviewEmailHint(url),captureSupported:url.searchParams.get('capture')==='1'};
  }catch(cause){
   if(cause instanceof Problem)error(cause.status,cause.message);
   error(503,'Feedback is temporarily unavailable. Please try again later.');

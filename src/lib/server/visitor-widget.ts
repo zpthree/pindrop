@@ -2,6 +2,7 @@ import {pinBounds,scrollToPin,selectArea,positionMarker,viewportPin,type PinPosi
 import {findPinAnchor,pinForPosition,selectorForPin,type PagePin} from '../pin-anchor';
 import {feedbackPng} from '../feedback-image';
 import {readIssueLocation} from '../issue-location';
+import workspaceCSS from '../app/workspace.css?raw';
 
 type WidgetConfig={projectId:string;portal:string;accentColor?:string;accentContrast?:string;borderColor?:string};
 type CaptureDevices=MediaDevices&{setCaptureHandleConfig(config:{handle?:string;permittedOrigins?:string[]}):void};
@@ -47,16 +48,17 @@ async function captureViewport(anchor:Element,pin:PinPosition,host:HTMLElement,i
  }
 }
 
-function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorForPin,makePin:typeof pinForPosition,findAnchor:typeof findPinAnchor,capture:typeof captureViewport,encode:typeof feedbackPng,readLocation:typeof readIssueLocation,select:typeof selectArea,position:typeof positionMarker,project:typeof viewportPin,scroll:typeof scrollToPin,measure:typeof pinBounds){
+function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElement:typeof selectorForPin,makePin:typeof pinForPosition,findAnchor:typeof findPinAnchor,capture:typeof captureViewport,encode:typeof feedbackPng,readLocation:typeof readIssueLocation,select:typeof selectArea,position:typeof positionMarker,project:typeof viewportPin,scroll:typeof scrollToPin,measure:typeof pinBounds){
  if(document.getElementById('fieldnotes-visitor-'+config.projectId))return;
  const host=document.createElement('div');host.id='fieldnotes-visitor-'+config.projectId;
  const shadow=host.attachShadow({mode:'open'});
  const accent=config.accentColor||'#ed020a';
  const accentContrast=config.accentContrast||'#ffffff';
  const border=config.borderColor||'#e7dede';
- const style=document.createElement('style');style.textContent=`
+ const style=document.createElement('style');style.textContent=config.workspaceCSS+`
  :host{all:initial;position:fixed;inset:0;overflow:clip;pointer-events:none;z-index:2147483646}
- *{box-sizing:border-box}button{display:flex;align-items:center;gap:9px;border:2px solid white;border-radius:28px;background:${accent};color:${accentContrast};padding:12px 18px;box-shadow:0 4px 24px #2b121433;cursor:pointer;font:600 14px system-ui}
+ *{box-sizing:border-box}
+ .launcher,.picker-panel>button{display:flex;align-items:center;gap:9px;border:2px solid white;border-radius:28px;background:${accent};color:${accentContrast};padding:12px 18px;box-shadow:0 4px 24px #2b121433;cursor:pointer;font:600 14px system-ui}
  button svg{width:22px;height:22px;flex:none}button:focus-visible{outline:3px solid ${accent};outline-offset:3px}
  .drawer{position:absolute;inset:0 0 0 auto;width:min(380px,calc(100vw - 48px));background:#fff;transform:translateX(100%);transition:transform 240ms ease}
  .drawer.open{transform:translateX(0)}
@@ -69,6 +71,15 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
  .issue-pin{font:12px system-ui;transform:translate(-50%,-50%);outline:3px solid ${accent};outline-offset:3px}
  .picker-panel{position:fixed;pointer-events:auto;bottom:20px;right:48px;width:min(380px,calc(100vw - 64px));padding:20px;border:1px solid ${border};border-radius:16px;background:white;color:#2a2324;box-shadow:0 12px 48px #2b121433;font:14px/1.5 system-ui}
  .picker-panel h2{font-size:19px;margin:0}
+ .capture-panel{--fn-accent:${accent};--fn-accent-contrast:${accentContrast};--fn-border:${border};--fn-surface:white;--fn-body:#5e5556;--fn-focus:${accent}}
+ .capture-panel p{margin:0;color:inherit}
+ .capture-panel .form-actions{flex-wrap:nowrap;align-items:stretch}
+ .capture-panel button{border-radius:8px}
+ @media(max-width:444px){
+  .picker-panel.capture-panel{right:12px;width:min(380px,calc(100vw - 24px));padding:16px}
+  .capture-panel .form-actions{gap:8px}
+  .capture-panel button{padding-inline:10px}
+ }
  :host([hidden]),[hidden]{display:none!important}`;
  const button=document.createElement('button');button.type='button';button.className='launcher';button.setAttribute('aria-expanded','false');button.setAttribute('aria-label','Leave feedback');
  button.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 0 1 .865-.501 48.172 48.172 0 0 0 3.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0 0 12 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018Z"/></svg><span>Feedback</span>';
@@ -105,12 +116,14 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
  let issue=readLocation(location.hash),issueTarget:Element|null=null,locateTimer=0;
  // Only a matching request from the inbox can start a review. The widget has
  // no account credentials or write access to the issue.
- const panel=document.createElement('section');panel.className='picker-panel';panel.hidden=true;
+ const panel=document.createElement('section');panel.className='dashboard picker-panel capture-panel';panel.hidden=true;
  const status=document.createElement('p');status.setAttribute('role','status');
  const take=document.createElement('button');take.type='button';take.textContent='Capture screenshot';
  const dismiss=document.createElement('button');dismiss.type='button';dismiss.textContent='Cancel';
- dismiss.style.cssText='background:white;color:#2a2324;box-shadow:none';
- panel.append(status,take,dismiss);
+ dismiss.className='secondary';
+ const actions=document.createElement('div');actions.className='form-actions';
+ actions.append(take,dismiss);
+ panel.append(status,actions);
  let inbox:Window|null=null;
  function endUpdate(){
   inbox=null;panel.hidden=true;button.hidden=false;
@@ -309,6 +322,6 @@ function mountVisitorWidget(config:WidgetConfig,selectElement:typeof selectorFor
 
 export function visitorWidget(config:WidgetConfig){
  // Some TypeScript transforms add a function-name helper outside serialized functions.
- const widgetArguments=[JSON.stringify(config),selectorForPin.toString(),pinForPosition.toString(),findPinAnchor.toString(),captureViewport.toString(),feedbackPng.toString(),readIssueLocation.toString(),selectArea.toString(),positionMarker.toString(),viewportPin.toString(),scrollToPin.toString(),pinBounds.toString()];
+ const widgetArguments=[JSON.stringify({...config,workspaceCSS}),selectorForPin.toString(),pinForPosition.toString(),findPinAnchor.toString(),captureViewport.toString(),feedbackPng.toString(),readIssueLocation.toString(),selectArea.toString(),positionMarker.toString(),viewportPin.toString(),scrollToPin.toString(),pinBounds.toString()];
  return '(()=>{const __name=value=>value;('+mountVisitorWidget.toString()+')('+widgetArguments.join(',')+');})();';
 }

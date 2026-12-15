@@ -10,12 +10,14 @@
 
 <footer class="marketing-bar dashed-divider" class:compact={!marketing} class:embedded>
  <div class="bar-inner">
-  <div class="identity">
-   {#if marketing || branding}
-    <a class="footer-brand" href={marketing ? '/' : '/inbox'}><BrandMark {branding} size="sm" /></a>
-   {/if}
-   <span>Created by <a href="https://zachpatrick.com/" target="_blank" rel="noopener noreferrer">Zach Patrick</a></span>
-  </div>
+  {#if !embedded || marketing || branding}
+   <div class="identity">
+    {#if marketing || branding}
+     <a class="footer-brand" href={marketing ? '/' : '/inbox'}><BrandMark {branding} size="sm" /></a>
+    {/if}
+    {#if !embedded}<span>Created by <a href="https://zachpatrick.com/" target="_blank" rel="noopener noreferrer">Zach Patrick</a></span>{/if}
+   </div>
+  {/if}
   <nav aria-label="Footer">
    <div class="legal">
     <a href="/privacy" target={embedded ? '_blank' : undefined} rel="noreferrer">Privacy Policy</a>

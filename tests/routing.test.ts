@@ -6,10 +6,11 @@ import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store} from '../src/lib/server/store.js';
 
-function assertFooter(html:string){
+function assertFooter(html:string,embedded=false){
  const footers=html.match(/<footer\b[\s\S]*?<\/footer>/g)??[];
  assert.equal(footers.length,1);
- assert.match(footers[0],/Created by\s*<a[^>]*href="https:\/\/zachpatrick\.com\/"[^>]*>Zach Patrick<\/a>/);
+ if(embedded)assert.doesNotMatch(html,/Created by|zachpatrick\.com|Zach Patrick/);
+ else assert.match(footers[0],/Created by\s*<a[^>]*href="https:\/\/zachpatrick\.com\/"[^>]*>Zach Patrick<\/a>/);
  assert.match(footers[0],/href="\/privacy"[^>]*>Privacy Policy<\/a>/);
  assert.match(footers[0],/href="\/terms"[^>]*>Terms and Conditions<\/a>/);
  return footers[0];
@@ -282,8 +283,8 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   }
   const feedbackUrl=origin+'/feedback/'+project._id+'?page='+encodeURIComponent('https://website.test/home');
   response=await fetch(feedbackUrl);assert.equal(response.status,200);assertFooter(await response.text());
-  const embeddedFooter=assertFooter(await (await fetch(feedbackUrl+'&embed=1')).text());
-  assert.equal(embeddedFooter.match(/target="_blank"/g)?.length,3);
+  const embeddedFooter=assertFooter(await (await fetch(feedbackUrl+'&embed=1')).text(),true);
+  assert.equal(embeddedFooter.match(/target="_blank"/g)?.length,2);
   const invitation=await store.createInvitation(auth.user,{projectId:String(project._id),rules:['reviewer@example.test']});
   assert.equal((await fetch(origin+'/join/'+invitation.token)).status,410);
   assert.equal((await fetch(origin+'/not-a-dashboard-route',{headers})).status,404);

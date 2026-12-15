@@ -15,6 +15,7 @@
 
  <h2>Who can see it</h2>
  <p>Members of the organization can see its projects, feedback and reporter details. Sending visitor feedback doesn’t give you access to the team’s inbox. Anyone with a valid review link can see the guide and open the files it includes until the link expires or is revoked.</p>
+ <p>When a website enables the feedback widget, anyone can see widget submissions’ summaries, page paths and issue statuses. The organization can also share these fields for other website issues. Keep personal information out of summaries. The public list omits query strings, contact fields, details and screenshots.</p>
  <p>Hosting and email providers process data to run the service and deliver messages. Connected apps can read or add project information according to the permissions granted to them. Their own privacy policies apply to information they receive.</p>
 
  <h2>Cookies and browser storage</h2>

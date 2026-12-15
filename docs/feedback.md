@@ -23,6 +23,10 @@ Save the full page URL on the report. pindrop ignores the fragment after `#` whe
 
 Visitors supply an email address and a summary. They can add their name, details, a pin, and an optional screenshot. The form remembers their email and name in browser storage when available. Visitor addresses are unverified. Visitors cannot browse the inbox or be assigned reports.
 
+The widget’s **Issues** view groups public summaries and statuses by website and path, ignoring query strings. It opens the current page first. New widget submissions appear automatically. The widget does not list review feedback or local files, and keeps details, screenshots and contact fields private.
+
+In **Projects → Visitor feedback**, admins can also publish summaries, paths and statuses for all other website issues. This option starts checked for new projects and unchecked for existing projects. Check summaries and paths for sensitive information before enabling sharing. Turning off visitor feedback hides the list.
+
 Visitors must be able to reach the widget script and feedback form through your proxy. The site's content security policy must allow scripts and frames from your pindrop origin. Disabling visitor feedback stops public widget submissions. Review guides remain active until revoked or expired.
 
 ## Request a review

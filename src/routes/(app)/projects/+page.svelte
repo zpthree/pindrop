@@ -21,7 +21,7 @@
   return invalidate('app:workspace');
  }
 
- async function updateProject(id: string, changes: { visitorFeedback: boolean }) {
+ async function updateProject(id: string, changes: { visitorFeedback?: boolean; shareWebsiteIssues?: boolean }) {
   await api('projects/' + id, 'PATCH', changes);
   await load();
  }
@@ -53,7 +53,16 @@
            }} />
           Allow feedback from anyone
          </label>
-         <small>Visitors can submit feedback without signing in. Existing feedback stays private.</small>
+         <small>Anyone can submit feedback. New widget summaries, page paths and statuses are public while enabled.</small>
+         <label class="visitor-toggle">
+          <input type="checkbox" checked={project.shareWebsiteIssues === true} disabled={$action.busy}
+           onchange={event => {
+            const shareWebsiteIssues = event.currentTarget.checked;
+            event.currentTarget.checked = project.shareWebsiteIssues === true;
+            action.run(() => updateProject(id, { shareWebsiteIssues }));
+           }} />
+          Also publish all other website issue summaries, paths and statuses in the widget
+         </label>
          {#if project.visitorFeedback}
           {@const embedCode = '<script data-fieldnotes-widget src="' + page.url.origin + '/widget/' + id + '" defer></' + 'script>'}
           <label>Website embed code<textarea readonly rows="3" value={embedCode}></textarea></label>
