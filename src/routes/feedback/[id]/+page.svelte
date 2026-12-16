@@ -1,5 +1,4 @@
 <script lang="ts">
- import {statusLabels} from '#lib/app/feedback.ts';
  import {issueLocationUrl} from '#lib/issue-location.ts';
  import SiteFooter from '#lib/SiteFooter.svelte';
  import {invalidate} from '$app/navigation';
@@ -13,8 +12,6 @@
   .filter((issue):issue is typeof issue & {pin:NonNullable<typeof issue.pin>}=>Boolean(issue.pin))
   .map(issue=>({
    title:issue.title,
-   status:issue.status,
-   statusLabel:statusLabels[issue.status]??'Open',
    feedbackNumber:issue.feedbackNumber,
    pin:issue.pin
   }));
@@ -197,13 +194,13 @@
         <li>
          <a class="issue-link" href={issueHref(group.page,issue)} target="_top" rel="noreferrer" onclick={(event)=>openIssue(event,group,issue)}>
           <span class="issue-title">{#if issue.feedbackNumber}<span class="issue-number">#{issue.feedbackNumber}</span> {/if}{issue.title}</span>
-          <small>{statusLabels[issue.status] ?? 'Open'}{#if issue.pin} · Pinned{/if}</small>
+          {#if issue.pin}<small>Pinned</small>{/if}
          </a>
         </li>
        {/each}
       </ul>
      {:else}
-      <p>No issues on this page yet.</p>
+      <p>No open issues on this page.</p>
      {/if}
     </details>
    {/each}
@@ -248,11 +245,12 @@
     </div>
    {/if}
    {#if !data.review&&!data.page.startsWith('file:')}
-    <small>Your summary, page path and issue status {data.issueGroups?'will':'may'} be public. Keep personal information out of the summary.</small>
+    <small>Your summary and page path {data.issueGroups?'will':'may'} be public while the issue is open. Keep personal information out of the summary.</small>
    {/if}
    <label>Summary<input bind:value={title} required maxlength="200" placeholder="What would you like us to know?"/></label>
    <label>Details <span>(optional)</span><textarea bind:value={description} maxlength={isProofCommentMode ? 4500 : 10000} rows="4" placeholder="A little context helps."></textarea></label>
-   <label>Email<input type="email" bind:value={email} required maxlength="254" autocomplete="email" oninput={(event)=>rememberContact(event.currentTarget.value,name)}/></label>
+   <label class:with-hint={!data.requireEmail}>Email{#if !data.requireEmail} <span>(optional)</span>{/if}<input type="email" bind:value={email} required={data.requireEmail} maxlength="254" autocomplete="email" aria-describedby={!data.requireEmail?'visitor-email-hint':undefined} oninput={(event)=>rememberContact(event.currentTarget.value,name)}/></label>
+   {#if !data.requireEmail}<small id="visitor-email-hint" class="field-hint">Add your email if you’d like us to follow up with you.</small>{/if}
    <label>Your name <span>(optional)</span><input bind:value={name} maxlength="80" autocomplete="name" oninput={(event)=>rememberContact(email,event.currentTarget.value)}/></label>
    {#if attachment}
     <div class="pin-controls"><span role="status">Screenshot attached</span><button type="button" onclick={()=>attachment=undefined} disabled={busy}>Remove screenshot</button></div>
@@ -299,6 +297,8 @@
  .proof-check input{width:16px;height:16px;margin:0;flex:none;accent-color:var(--fn-accent)}
  .proof-check span{color:var(--fn-ink)}
  .review-page{overflow-wrap:anywhere}
+ .with-hint{margin-bottom:6px}
+ .field-hint{margin:0 0 16px;font-weight:400}
  .capture-help{margin-top:8px}
  form>button.without-screenshot{margin-top:8px;background:var(--fn-soft);color:var(--fn-accent-ink)}
 

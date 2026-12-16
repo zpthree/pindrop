@@ -30,6 +30,7 @@
  import { normalizeProofPage, proofPageLabel, proofUploadId, type ProofUpload } from '#lib/app/proof-pages.ts';
  import { api, inboxUrl, threadSearch } from '#lib/app/api.ts';
  import { reviewTarget } from '#lib/review-target.ts';
+ import { reviewPageHref } from '#lib/review-email.ts';
 
  const ask = useConfirmation();
  const pageUrl = toStore(() => page.url);
@@ -104,6 +105,8 @@
  $: assignableUsers = users.filter((u: Item) => !u.reviewer);
  $: activeMemberIds = new Set(assignableUsers.filter((u: Item) => !u.guest).map((u: Item) => u._id));
  $: projects = data.projects;
+ $: widgetEnabled = projects.find((item: Item) => item._id === selected.projectId)?.visitorFeedback === true;
+ $: userEmail = !data.detail.guest && data.user?.email ? data.user.email : undefined;
  $: selectedAssigneeIds = assigneeIds(selected);
  $: selectedRequiredIds = requiredApproverIds(selected);
  $: selectedApprovals = reportApprovals(selected);
@@ -446,8 +449,9 @@
          {@const key = normalizeProofPage(target, $pageUrl.origin)}
          {@const count = pageIssueCounts.get(key) || 0}
          {@const activeFilter = pageFilter === key}
+         {@const targetHref = !isUpload ? reviewPageHref(target, userEmail, widgetEnabled) : target}
          <li class:filtered={activeFilter}>
-          <a class="page-target" href={target} target="_blank" rel="noreferrer">
+          <a class="page-target" href={targetHref} target="_blank" rel="noreferrer">
            {#if isUpload}
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
            {:else}
@@ -611,7 +615,7 @@
          {#if c.replyToId && c.replyToId !== c.parentId && authors.has(c.replyToId)}
           <a class="muted" href={'#comment-' + c.replyToId}>to {person(authors.get(c.replyToId)!)}</a>
          {/if}
-         <small>{#if c.unverifiedAuthor}Email unverified · {/if}<time datetime={c.createdAt}>{formatDate(c.createdAt)}</time>{#if c.editedAt} · edited{/if}</small>
+         <small>{#if c.unverifiedAuthor}{userById(c.authorId)?.hasContactEmail === false ? 'No email provided' : 'Email unverified'} · {/if}<time datetime={c.createdAt}>{formatDate(c.createdAt)}</time>{#if c.editedAt} · edited{/if}</small>
          {#if !c.kind && c.changeRequired}
           <span class="change-pill" class:done={Boolean(c.changeResolvedAt)}>
            {c.changeResolvedAt ? 'Addressed' : 'Changes required'}

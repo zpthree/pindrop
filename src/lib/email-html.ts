@@ -116,7 +116,17 @@ export function organizationInviteHtml(name: string, email: string, link: string
 export function reviewEmailHtml(review: ReviewEmail, preview = false) {
  const brand = review.appName || DEFAULT_BRANDING.appName;
  const {localFiles, uploadedFiles, steps} = reviewInstructions(review);
- const pages = (review.pageLabels??review.pages).map(page => `<li style="margin:4px 0;overflow-wrap:anywhere">${escape(page)}</li>`).join('');
+ const labels = review.pageLabels ?? review.pages;
+ const pages = labels.map((label, i) => {
+  const link = review.pageLinks?.[i];
+  const validLink = Boolean(link && /^https?:\/\//i.test(link));
+  const item = validLink
+   ? (preview
+    ? `<a style="color:${ink};text-decoration:underline">${escape(label)}</a>`
+    : `<a href="${href(link!)}" style="color:${ink}">${escape(label)}</a>`)
+   : escape(label);
+  return `<li style="margin:4px 0;overflow-wrap:anywhere">${item}</li>`;
+ }).join('');
  const instructions = steps.map(step => `<li style="margin:6px 0">${escape(step)}</li>`).join('');
  return layout(brand, `Please review ${review.projectName}.`, 'Review requested',
   `<p style="${paragraph}">${escape(review.projectName)}</p>

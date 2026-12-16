@@ -10,7 +10,8 @@ import {allowDeviceRoute,allowedExtensionOrigins,deviceIdentity,primaryExtension
 import {requestGate} from '#lib/server/security.ts';
 import {sendAccessRequest,sendAccessApproval,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
 import {isSiteOwner} from '#lib/server/organizations.ts';
-import {oid,presentUser} from '#lib/server/store.ts';
+import {oid,presentUser,reviewUploadId} from '#lib/server/store.ts';
+import {reviewPageHref} from '#lib/review-email.ts';
 import {sessionCookieMaxAge} from '#lib/session-duration.ts';
 const handler:RequestHandler=async(event)=>{
  const {request,cookies,params,url}=event;
@@ -213,7 +214,8 @@ const handler:RequestHandler=async(event)=>{
    const deliveries:{email:string;status:'sent'|'captured'|'failed'}[]=[];
    for(const email of review.recipients){
     let status:'sent'|'captured'|'failed';
-    try{const result=await sendReviewRequest(email,{...review,reviewUrl:guideUrl(email),expiresAt:review.expiresAt?.toISOString()??null,appName:branding.appName});status=result.transport==='postmark'?'sent':'captured';}
+    const pageLinks=review.pages.map(page=>reviewUploadId(page)||!/^https?:\/\//i.test(page)?null:reviewPageHref(page,email,review.visitorFeedback));
+    try{const result=await sendReviewRequest(email,{...review,pageLinks,reviewUrl:guideUrl(email),expiresAt:review.expiresAt?.toISOString()??null,appName:branding.appName});status=result.transport==='postmark'?'sent':'captured';}
     catch{status='failed';}
     await store.recordReviewDelivery(review.id,email,status);deliveries.push({email,status});
    }

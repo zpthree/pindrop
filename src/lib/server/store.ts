@@ -451,7 +451,7 @@ export class Store {
   if(proof&&!this.hasVisualFeedback(input)){
    const proofId=String(proof._id);
    const body=this.formatProofFeedbackComment(input.title,input.description,page,proof);
-   const comment=await this.addProofComment(typeof author==='function'?await author():author,proofId,body,{
+   const comment=await this.addProofComment(author,proofId,body,{
     action:input.requireChanges===true?'require_changes':undefined,
     ...(typeof author==='function'?{allowGuestAction:true,unverifiedAuthor:true}:{})
    });
@@ -586,7 +586,7 @@ export class Store {
    const id=reviewUploadId(page);
    return id?fileLabels[id]:page;
   });
-  return {...invitation,proofId:String(proofId),proofNumber,title,projectName:project.name as string,pages,pageLabels,recipients,notes,uploadedFiles:fileCount>0,filesOnly};
+  return {...invitation,proofId:String(proofId),proofNumber,title,projectName:project.name as string,visitorFeedback:project.visitorFeedback===true,pages,pageLabels,recipients,notes,uploadedFiles:fileCount>0,filesOnly};
  }
  async recordReviewDelivery(id:string,email:string,status:'sent'|'captured'|'failed'){
   await this.db.collection('invitations').updateOne({...this.scope,_id:oid(id)},{$push:{deliveries:{email,status,at:new Date()}}} as any);
@@ -607,6 +607,13 @@ export class Store {
   if(!contact)throw new Error('Could not save contact');
   return contact;
  }
+ private async anonymousVisitorUser(name:unknown){
+  const label=textInput(name??'','name',80,0)||'Guest';
+  const _id=new ObjectId();
+  const contact:User & {organizationId:string}={...this.scope,_id,email:`${_id}@guest.invalid`,role:'member',guest:true,name:label};
+  await this.db.collection<User & {organizationId:string}>('contacts').insertOne(contact);
+  return contact;
+ }
  async updateProject(user:User,id:string,input:any){
   requireAdmin(user);await this.project(id);
   const changes:Record<string,unknown>={};
@@ -621,6 +628,10 @@ export class Store {
   if(input.shareWebsiteIssues!==undefined){
    if(typeof input.shareWebsiteIssues!=='boolean')throw new Problem(400,'Choose whether to share website issues');
    changes.shareWebsiteIssues=input.shareWebsiteIssues;
+  }
+  if(input.requireVisitorEmail!==undefined){
+   if(typeof input.requireVisitorEmail!=='boolean')throw new Problem(400,'Choose whether visitor email is required');
+   changes.requireVisitorEmail=input.requireVisitorEmail;
   }
   if(!Object.keys(changes).length)throw new Problem(400,'No project settings provided');
   await this.db.collection('projects').updateOne({...this.scope,_id:oid(id)},{$set:changes});return this.project(id);
@@ -637,16 +648,16 @@ export class Store {
   // Older projects promised private feedback. Only show new public submissions
   // there until an admin enables sharing the rest of the website issues.
   const reports=this.db.collection('reports').find({
-   organizationId:project.organizationId,projectId:id,page:/^https?:\/\//,environment:{$ne:'review'},
+   organizationId:project.organizationId,projectId:id,page:/^https?:\/\//,environment:{$ne:'review'},status:{$ne:'resolved'},
    ...(project.shareWebsiteIssues===true?{}:{widgetPublic:true})
-  },{projection:{_id:0,page:1,title:1,status:1,feedbackNumber:1,pin:1}}).sort({createdAt:-1,_id:-1});
+  },{projection:{_id:0,page:1,title:1,feedbackNumber:1,pin:1}}).sort({createdAt:-1,_id:-1});
   function pageKey(value:string){
    const url=new URL(value);
    return url.origin+url.pathname;
   }
   const current=pageKey(currentPage);
   type WidgetPin={selector:string;x:number;y:number;width?:number;height?:number;scrollContent?:true;signature?:string};
-  type Issue={title:string;status:string;feedbackNumber?:number;pin?:WidgetPin};
+  type Issue={title:string;feedbackNumber?:number;pin?:WidgetPin};
   function widgetPin(raw:any):WidgetPin|undefined{
    if(!raw||typeof raw.selector!=='string'||!raw.selector||typeof raw.x!=='number'||typeof raw.y!=='number')return undefined;
    const result:WidgetPin={selector:raw.selector,x:raw.x,y:raw.y};
@@ -661,7 +672,7 @@ export class Store {
   for await(const report of reports){
    const page=pageKey(report.page);
    if(!groups.has(page))groups.set(page,[]);
-   const item:Issue={title:report.title,status:report.status};
+   const item:Issue={title:report.title};
    if(Number.isSafeInteger(report.feedbackNumber)&&report.feedbackNumber>0)item.feedbackNumber=report.feedbackNumber;
    const pin=widgetPin(report.pin);
    if(pin)item.pin=pin;
@@ -691,11 +702,14 @@ export class Store {
  }
  async submitVisitorFeedback(id:string,input:any){
   const project=await this.visitorProject(id),page=canonicalPage(input.page);
-  const email=normalizeEmail(input.email);
+  const rawEmail=input.email;
+  const hasEmail=rawEmail!==undefined&&rawEmail!==null&&(typeof rawEmail!=='string'||rawEmail.trim().length>0);
+  if(!hasEmail&&project.requireVisitorEmail===true)throw new Problem(400,'Email is required');
+  const email=hasEmail?normalizeEmail(rawEmail):null;
   const title=textInput(input.title,'title',200),description=textInput(input.description??'','description',10000,0);
   const environment=visitorEnvironment(input.environment);
   const store=this.forOrganization(project.organizationId);
-  return store.submitPageFeedback(()=>store.visitorUser(email,input.name),id,page,{
+  return store.submitPageFeedback(()=>email?store.visitorUser(email,input.name):store.anonymousVisitorUser(input.name),id,page,{
    title,description,widgetPublic:input.widgetPublic===true,
    pin:input.pin,environment,screenshot:input.screenshot,screenshotPin:input.screenshotPin,viewport:input.viewport,
    separateIssue:input.separateIssue,requireChanges:input.requireChanges
@@ -1283,7 +1297,7 @@ export class Store {
   return (await this.directory([id]))[0];
  }
  async users(ids?:ObjectId[]){
-  return (await this.directory(ids)).map(user=>({...presentUser(user),email:user.guest?undefined:user.email,contactEmail:undefined}));
+  return (await this.directory(ids)).map(user=>({...presentUser(user),email:user.guest?undefined:user.email,contactEmail:undefined,hasContactEmail:user.guest?Boolean(user.contactEmail):undefined}));
  }
  async userSummary(id:string){
   const person=await this.directoryUser(oid(id));
@@ -2269,16 +2283,12 @@ export class Store {
  async setProofApproval(user:User,id:string,approved:unknown){
   return this.applyApproval('proof',user,id,approved);
  }
- async addProofComment(user:User,id:string,body:unknown,options:{replyToId?:unknown;action?:unknown;allowGuestAction?:boolean;unverifiedAuthor?:boolean}={}){
+ async addProofComment(author:User|(()=>Promise<User>),id:string,body:unknown,options:{replyToId?:unknown;action?:unknown;allowGuestAction?:boolean;unverifiedAuthor?:boolean}={}){
   const text=commentText(body),proof=await this.proof(id);
   const {replyToId,action,allowGuestAction,...source}=options;
   if(action!==undefined){
    if(action!=='require_changes'&&action!=='approve')throw new Problem(400,'Invalid comment action');
-   if(user.guest&&!(allowGuestAction&&action==='require_changes'))throw new Problem(403,'Account required');
    if(replyToId!==undefined)throw new Problem(400,'Comment actions cannot be used on replies');
-   if(action==='approve'&&!proof.requiredApproverIds.includes(String(user._id))){
-    throw new Problem(403,'Only required approvers can approve this proof');
-   }
   }
   let thread;
   if(replyToId!==undefined){
@@ -2287,6 +2297,13 @@ export class Store {
    );
    if(!target)throw new Problem(404,'Comment not found');
    thread={parentId:target.parentId??String(target._id),replyToId:String(target._id)};
+  }
+  const user=typeof author==='function'?await author():author;
+  if(action!==undefined){
+   if(user.guest&&!(allowGuestAction&&action==='require_changes'))throw new Problem(403,'Account required');
+   if(action==='approve'&&!proof.requiredApproverIds.includes(String(user._id))){
+    throw new Problem(403,'Only required approvers can approve this proof');
+   }
   }
   const mentions=await this.commentMentions(proof.projectId,text);
   const now=new Date();

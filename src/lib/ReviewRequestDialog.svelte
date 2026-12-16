@@ -34,11 +34,18 @@
    return (id && proof?.fileLabels?.[id]) || p;
   })
   : (pageList.length ? [...reviewUrls,...projectUploads.map(file=>file.label.trim()||file.name)] : undefined);
+ $: previewPageLinks = pageList.length
+  ? pageList.map((p, index) => {
+   const isUpload = proof ? Boolean(proofUploadIds[index]) : (index >= reviewUrls.length || Boolean(proofUploadId(p, page.url.origin)));
+   return isUpload || !/^https?:\/\//i.test(p) ? null : p;
+  })
+  : undefined;
  $: preview = showPreview ? reviewEmailHtml({
   appName: page.data.branding?.appName,
   projectName: project?.name || 'your project',
   pages: pageList.length ? pageList : ['[Page URL]'],
   pageLabels: previewPageLabels,
+  pageLinks: previewPageLinks,
   notes,
   reviewUrl: '',
   expiresAt: reviewExpiry(hours)?.toISOString() ?? null,

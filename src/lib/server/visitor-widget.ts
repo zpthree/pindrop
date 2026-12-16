@@ -71,11 +71,9 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
  .issue-pin{z-index:2;font:12px system-ui;transform:translate(-50%,-50%);outline:3px solid ${accent};outline-offset:3px}
  .page-pins{position:fixed;inset:0;pointer-events:none;z-index:1}
  .page-pin{padding:0;pointer-events:auto;cursor:pointer;font:600 12px system-ui;transform:translate(-50%,-50%)}
- .page-pin.resolved{opacity:.65}
  .page-pin.selected{z-index:2;outline:3px solid ${accent};outline-offset:3px}
  .pin-card{position:fixed;z-index:3;pointer-events:auto;max-width:min(280px,calc(100vw - 24px));padding:10px 32px 10px 12px;border:1px solid ${border};border-radius:10px;background:white;color:#2a2324;box-shadow:0 8px 28px #2b12142b;font:13px/1.4 system-ui}
  .pin-card strong{display:block;overflow-wrap:anywhere}
- .pin-card small{display:block;margin-top:2px;color:#5e5556;font-size:12px}
  .pin-card-close{position:absolute;top:6px;right:6px;width:22px;height:22px;padding:0;border:0;border-radius:50%;background:transparent;color:#5e5556;cursor:pointer;display:grid;place-items:center}
  .pin-card-close svg{width:14px;height:14px}
  .pin-card-close:hover{background:#f3eeee;color:#2a2324}
@@ -102,9 +100,8 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
  const pagePinsLayer=document.createElement('div');pagePinsLayer.className='page-pins';pagePinsLayer.hidden=true;
  const pinCard=document.createElement('div');pinCard.className='pin-card';pinCard.hidden=true;pinCard.setAttribute('role','dialog');pinCard.setAttribute('aria-label','Issue details');
  const pinCardTitle=document.createElement('strong');
- const pinCardStatus=document.createElement('small');
  const pinCardClose=document.createElement('button');pinCardClose.type='button';pinCardClose.className='pin-card-close';pinCardClose.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg>';pinCardClose.setAttribute('aria-label','Close');
- pinCard.append(pinCardTitle,pinCardStatus,pinCardClose);
+ pinCard.append(pinCardTitle,pinCardClose);
  const pickerPanel=document.createElement('section');pickerPanel.className='picker-panel';pickerPanel.hidden=true;
  const heading=document.createElement('h2');heading.textContent='Place a pin';
  const prompt='Click to drop a pin or drag to select an area. Press Esc to cancel.';
@@ -112,10 +109,10 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
  instructions.setAttribute('role','status');
  const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancel';
  pickerPanel.append(heading,instructions,cancel);
- let loadedPage='';
+ let loadedPage='',loadedEmail='';
  const currentPage=()=>location.href.split('#')[0];
  let draft:PagePin|undefined,positionFrame=0;
- type WidgetPinItem={selector:string;signature?:string;x:number;y:number;width?:number;height?:number;scrollContent?:true;feedbackNumber?:number;title:string;status:string;statusLabel:string};
+ type WidgetPinItem={selector:string;signature?:string;x:number;y:number;width?:number;height?:number;scrollContent?:true;feedbackNumber?:number;title:string};
  let pagePinsVisible=false,pagePinsUrl='',pagePins:Array<{item:WidgetPinItem;marker:HTMLButtonElement}>=[],selectedPinIndex=-1,pagePinsFrame=0;
  function parsePin(raw:any){
   if(!raw||typeof raw.selector!=='string'||!raw.selector||raw.selector.length>1000||typeof raw.x!=='number'||!Number.isFinite(raw.x)||raw.x<0||raw.x>1||typeof raw.y!=='number'||!Number.isFinite(raw.y)||raw.y<0||raw.y>1)return null;
@@ -158,7 +155,6 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
   selectedPinIndex=index;
   for(let i=0;i<pagePins.length;i++)pagePins[i].marker.classList.toggle('selected',i===index);
   pinCardTitle.textContent=(entry.item.feedbackNumber?'#'+entry.item.feedbackNumber+' · ':'')+entry.item.title;
-  pinCardStatus.textContent=entry.item.statusLabel;
   pinCard.hidden=false;
   positionPinCard(rect,entry.item);
  }
@@ -213,8 +209,14 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
    }
   }catch{}
  }
+ function scrubIssueEmail(item:NonNullable<typeof issue>){
+  if(!item.email||host.hidden)return;
+  const {email:_email,...clean}=item;
+  try{history.replaceState(history.state,'',location.pathname+location.search+'#fieldnotes-pin='+encodeURIComponent(JSON.stringify(clean)));}catch{}
+ }
  readEmailHint();
  let issue=readLocation(location.hash),issueTarget:Element|null=null,locateTimer=0;
+ if(issue?.email){reviewerEmail=issue.email;scrubIssueEmail(issue);}
  // Only a matching request from the inbox can start a review. The widget has
  // no account credentials or write access to the issue.
  const panel=document.createElement('section');panel.className='dashboard picker-panel capture-panel';panel.hidden=true;
@@ -279,6 +281,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
   findIssue.disconnect();window.clearTimeout(locateTimer);
   issue=readLocation(location.hash);issueTarget=null;issuePin.hidden=true;
   if(!issue)return;
+  if(issue.email){reviewerEmail=issue.email;scrubIssueEmail(issue);}
   issuePin.textContent=String(issue.feedbackNumber??'–');
   locateIssue();
   if(!issueTarget&&document.body){
@@ -309,7 +312,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
  button.onclick=()=>{
   if(activeCapture&&!activeCapture.cancelled)return;
   if(!frame.inert){close();return;}
-  if(loadedPage!==currentPage()){
+  if(loadedPage!==currentPage()||loadedEmail!==reviewerEmail){
    draft=undefined;pagePinsVisible=false;clearPagePins();
    const url=new URL('/feedback/'+config.projectId,config.portal);
    url.searchParams.set('page',currentPage());url.searchParams.set('embed','1');
@@ -317,7 +320,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
    if(reviewerEmail)url.searchParams.set('email',reviewerEmail);
    const devices=navigator.mediaDevices as CaptureDevices|undefined;
    if(window===window.top&&typeof devices?.getDisplayMedia==='function'&&typeof devices.setCaptureHandleConfig==='function')url.searchParams.set('capture','1');
-   frame.src=url.href;loadedPage=currentPage();
+   frame.src=url.href;loadedPage=currentPage();loadedEmail=reviewerEmail;
   }
   openForm();
  };
@@ -419,12 +422,10 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
     if(!parsed)continue;
     const feedbackNumber=Number.isSafeInteger(raw.feedbackNumber)&&raw.feedbackNumber>0?raw.feedbackNumber:undefined;
     const title=typeof raw.title==='string'?raw.title:'';
-    const status=typeof raw.status==='string'?raw.status:'open';
-    const statusLabel=typeof raw.statusLabel==='string'?raw.statusLabel:'Open';
-    const item:WidgetPinItem={...parsed,feedbackNumber,title,status,statusLabel};
+    const item:WidgetPinItem={...parsed,feedbackNumber,title};
     const marker=document.createElement('button');
     marker.type='button';
-    marker.className='pin page-pin'+(status==='resolved'?' resolved':'');
+    marker.className='pin page-pin';
     marker.textContent=String(feedbackNumber??'•');
     const label=(feedbackNumber?'#'+feedbackNumber+' · ':'')+title;
     marker.title=label;

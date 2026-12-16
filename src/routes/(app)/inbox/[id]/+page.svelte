@@ -8,6 +8,7 @@
  import RequestedChanges from '#lib/app/RequestedChanges.svelte';
  import FormMessages from '#lib/app/FormMessages.svelte';
  import { issueLocationUrl } from '#lib/issue-location.ts';
+ import { reviewPageHref } from '#lib/review-email.ts';
  import IssueFileActions from '#lib/app/IssueFileActions.svelte';
  import PageLink from '#lib/PageLink.svelte';
  import CommentMarkdown from '#lib/CommentMarkdown.svelte';
@@ -44,8 +45,13 @@
 
  $: selected = data.detail.report;
  $: isFile = selected.page.startsWith('file:') || Boolean(proofUploadId(selected.page, $pageUrl.origin));
- $: issueUrl = selected.pin && !isFile
+ $: widgetEnabled = projects.find((item: Item) => item._id === selected.projectId)?.visitorFeedback === true;
+ $: userEmail = !data.detail.guest && data.user?.email ? data.user.email : undefined;
+ $: captureIssueUrl = selected.pin && !isFile
   ? issueLocationUrl(selected.page, selected.pin, selected.feedbackNumber, {projectId:selected.projectId, reportId:selected._id})
+  : null;
+ $: issueUrl = selected.pin && !isFile
+  ? issueLocationUrl(selected.page, selected.pin, selected.feedbackNumber, {projectId:selected.projectId, reportId:selected._id, ...(widgetEnabled && userEmail ? {email:userEmail} : {})})
   : null;
  $: offset = data.detail.commentOffset;
  $: limit = data.detail.commentLimit;
@@ -247,7 +253,7 @@
     <section class="detail-summary" aria-label="Feedback summary">
      {#if !issueUrl && !isFile}
       <div class="location-block">
-       <PageLink url={selected.page} />
+       <PageLink url={reviewPageHref(selected.page, userEmail, widgetEnabled)} label={selected.page} />
       </div>
      {/if}
 
@@ -257,9 +263,9 @@
       {person}
       number={selected.feedbackNumber ?? '–'}
       screenshots={data.detail.screenshots}
-      issueUrl={data.detail.guest?null:issueUrl}
+      issueUrl={data.detail.guest?null:captureIssueUrl}
       projectId={selected.projectId}
-      widgetEnabled={!!projects.find((item:Item)=>item._id===selected.projectId)?.visitorFeedback}
+      {widgetEnabled}
       pdf={!!selected.pdfPin&&!data.detail.guest}
      />
 
@@ -274,7 +280,7 @@
         {guestRenameLabel(reporter)}
        </button>
       {/if}
-      {#if selected.visitorSubmitted} · Email unverified{/if}
+      {#if selected.visitorSubmitted} · {reporter?.hasContactEmail === false ? 'No email provided' : 'Email unverified'}{/if}
       {#if selected.apiSubmitted} · Via API{/if}
       {#if selected.source} · {selected.source}{/if}
       {#if selected.externalId} · <code>{selected.externalId}</code>{/if}
@@ -348,7 +354,7 @@
          {#if c.replyToId && c.replyToId !== c.parentId && authors.has(c.replyToId)}
           <a class="muted" href={'#comment-' + c.replyToId}>to {person(authors.get(c.replyToId)!)}</a>
          {/if}
-         <small>{#if c.apiSubmitted}Via API · {/if}{#if c.unverifiedAuthor}Email unverified · {/if}<time datetime={c.createdAt}>{formatDate(c.createdAt)}</time>{#if c.editedAt} · edited{/if}</small>
+         <small>{#if c.apiSubmitted}Via API · {/if}{#if c.unverifiedAuthor}{userById(c.authorId)?.hasContactEmail === false ? 'No email provided' : 'Email unverified'} · {/if}<time datetime={c.createdAt}>{formatDate(c.createdAt)}</time>{#if c.editedAt} · edited{/if}</small>
          {#if !c.kind && c.changeRequired}
           <span class="change-pill" class:done={Boolean(c.changeResolvedAt)}>
            {c.changeResolvedAt ? 'Addressed' : 'Changes required'}
