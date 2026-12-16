@@ -1,12 +1,23 @@
 <script lang="ts">
  import {statusLabels} from '#lib/app/feedback.ts';
+ import {issueLocationUrl} from '#lib/issue-location.ts';
  import SiteFooter from '#lib/SiteFooter.svelte';
  import {invalidate} from '$app/navigation';
- import {onMount} from 'svelte';
+ import {onMount,tick} from 'svelte';
  import type {PagePin} from '#lib/pin-anchor.ts';
  export let data;
  let showingIssues=false;
+ let pinsVisible=false;
  let ready=false,canPin=false,canCapture=false;
+ $: currentPagePins=(data.issueGroups?.find(g=>g.current)?.issues??[])
+  .filter((issue):issue is typeof issue & {pin:NonNullable<typeof issue.pin>}=>Boolean(issue.pin))
+  .map(issue=>({
+   title:issue.title,
+   status:issue.status,
+   statusLabel:statusLabels[issue.status]??'Open',
+   feedbackNumber:issue.feedbackNumber,
+   pin:issue.pin
+  }));
  onMount(()=>{
   ready=true;canPin=data.embedded&&window.parent!==window;
   canCapture=canPin&&data.captureSupported;
@@ -35,6 +46,28 @@
   cancelCapture();
   window.parent.postMessage({type:'fieldnotes-close'},data.parentOrigin);
  }
+ function syncPins(visible=pinsVisible){
+  if(!canPin||!data.issueGroups)return;
+  window.parent.postMessage({type:'fieldnotes-set-pins',visible,pins:visible?currentPagePins:[]},data.parentOrigin);
+ }
+ function togglePins(){
+  if(!canPin||!data.issueGroups||busy||picking||capturing)return;
+  pinsVisible=!pinsVisible;
+  syncPins(pinsVisible);
+ }
+ function issueHref(page:string,issue:{pin?:{selector:string;x:number;y:number;width?:number;height?:number;scrollContent?:true;signature?:string};feedbackNumber?:number}){
+  return issue.pin?issueLocationUrl(page,issue.pin,issue.feedbackNumber):page;
+ }
+ function openIssue(event:MouseEvent,group:{page:string;current:boolean},issue:{feedbackNumber?:number;pin?:{selector:string;x:number;y:number;width?:number;height?:number;scrollContent?:true;signature?:string}}){
+  if(!group.current||!canPin)return;
+  if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button!==0)return;
+  event.preventDefault();
+  window.parent.postMessage({
+   type:'fieldnotes-focus-issue',
+   pin:issue.pin??null,
+   feedbackNumber:issue.feedbackNumber
+  },data.parentOrigin);
+ }
  function startPin(){
   picking=true;
   window.parent.postMessage({type:'fieldnotes-start-pin'},data.parentOrigin);
@@ -46,6 +79,7 @@
  }
  function receiveWidgetMessage(event:MessageEvent){
   if(event.source!==window.parent||event.origin!==data.parentOrigin)return;
+  if(event.data?.type==='fieldnotes-pins-hidden'){pinsVisible=false;return;}
   if(picking&&event.data?.type==='fieldnotes-pin-result'){
    if(event.data.pin){
     pin=event.data.pin;
@@ -118,7 +152,11 @@
     throw new Error(result?.error||(response.status===413?'The server rejected the screenshot size. Remove the screenshot, then try capturing with a smaller browser window.':'Could not send feedback. Try again.'));
    }
    sentWithScreenshot=!!image;sent=true;title='';description='';attachment=undefined;clearPin();
-   if(data.issueGroups)await invalidate('widget:issues');
+   if(data.issueGroups){
+    await invalidate('widget:issues');
+    await tick();
+    if(pinsVisible)syncPins(true);
+   }
   }catch(error){message=(error as Error).message;}finally{busy=false;}
  }
 </script>
@@ -133,6 +171,14 @@
    <button aria-pressed={!showingIssues} onclick={()=>showingIssues=false}>Feedback</button>
    <button aria-pressed={showingIssues} disabled={busy||picking||capturing} onclick={()=>showingIssues=true}>Issues</button>
   </div>
+  {#if canPin}
+   <div class="pin-visibility">
+    <button type="button" class="toggle-pins" aria-pressed={pinsVisible} disabled={busy||picking||capturing} onclick={togglePins}>
+     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1 1 15 0Z"/></svg>
+     <span>{pinsVisible?'Hide pins':'Show pins'}{#if currentPagePins.length} ({currentPagePins.length}){/if}</span>
+    </button>
+   </div>
+  {/if}
   <section hidden={!showingIssues} aria-label="Project issues">
    <h1>Issues by page</h1>
    {#each data.issueGroups as group (group.page)}
@@ -145,7 +191,12 @@
      {#if group.issues.length}
       <ul>
        {#each group.issues as issue}
-        <li>{issue.title}<small>{statusLabels[issue.status] ?? 'Open'}</small></li>
+        <li>
+         <a class="issue-link" href={issueHref(group.page,issue)} target="_top" rel="noreferrer" onclick={(event)=>openIssue(event,group,issue)}>
+          <span class="issue-title">{#if issue.feedbackNumber}<span class="issue-number">#{issue.feedbackNumber}</span> {/if}{issue.title}</span>
+          <small>{statusLabels[issue.status] ?? 'Open'}{#if issue.pin} · Pinned{/if}</small>
+         </a>
+        </li>
        {/each}
       </ul>
      {:else}
@@ -201,13 +252,22 @@
  .views{display:flex;gap:4px;padding:4px;background:var(--fn-soft);border-radius:9px}
  .views button{flex:1;background:transparent;color:var(--fn-body);border-radius:6px;padding:9px}
  .views button[aria-pressed=true]{background:var(--fn-surface);color:var(--fn-accent-ink);box-shadow:0 1px 3px #0002}
+ .pin-visibility{margin-top:10px}
+ .toggle-pins{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:8px 12px;border-radius:8px;background:var(--fn-soft);color:var(--fn-accent-ink);font-size:13px}
+ .toggle-pins[aria-pressed=true]{background:var(--fn-accent);color:var(--fn-accent-contrast,white)}
+ .toggle-pins svg{width:16px;height:16px;flex:none}
  details{border-bottom:1px solid var(--fn-border);overflow-wrap:anywhere}
  summary{cursor:pointer;padding:14px 0}
  summary:focus-visible{outline:2px solid var(--fn-focus)}
  summary span{font-size:12px;color:var(--fn-muted);white-space:nowrap}
  summary strong{margin-right:4px}
  ul{list-style:none;margin:0;padding:0 0 8px}
- li{padding:10px 12px;margin-bottom:6px;border-radius:7px;background:var(--fn-soft)}
+ li{margin-bottom:6px;border-radius:7px;background:var(--fn-soft)}
+ .issue-link{display:block;padding:10px 12px;border-radius:7px;color:inherit;text-decoration:none}
+ .issue-link:hover{background:color-mix(in srgb,var(--fn-accent) 10%,var(--fn-soft))}
+ .issue-link:focus-visible{outline:2px solid var(--fn-focus);outline-offset:2px}
+ .issue-title{display:block}
+ .issue-number{font-weight:700;color:var(--fn-accent-ink)}
  li small{margin-top:3px;color:var(--fn-accent-ink)}
  .pin-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:16px}
  .pin-controls button{background:var(--fn-soft);color:var(--fn-accent-ink)}
