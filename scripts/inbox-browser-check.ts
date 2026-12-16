@@ -390,13 +390,14 @@ try {
  await form.locator('button[type=submit]').first().click();
  await form.getByText('Thanks for your feedback!').waitFor({timeout:6000});
  console.log('PASS: widget blocks wrong page and preserves feedback draft');
- // Verify Show/Hide pins and clickable issues in the widget.
- await store.createReport(auth.user,{
-  projectId:String(other._id),page:siteUrl+'/first',title:'Pinned heading',environment:'production',
+ // Verify Show/Hide pins, clickable pins opening the issue thread, and threaded replies in the widget.
+ const pinnedHeading=await store.createReport(auth.user,{
+  projectId:String(other._id),page:siteUrl+'/first',title:'Pinned heading',description:'Heading text is clipped.',environment:'production',
   pin:{selector:'h1',x:0.5,y:0.5}
  });
+ await store.addComment(auth.user,String(pinnedHeading._id),'Initial team note on the pin.');
  await store.createReport(auth.user,{
-  projectId:String(other._id),page:siteUrl+'/second',title:'Second page pin',environment:'production',
+  projectId:String(other._id),page:siteUrl+'/second',title:'Second page pin',description:'Second page details.',environment:'production',
   pin:{selector:'h1',x:0.5,y:0.5}
  });
  await site.goto(siteUrl+'/first');
@@ -409,20 +410,43 @@ try {
  await form.getByRole('button',{name:/Hide pins/}).waitFor();
  const pagePin=site.locator('.page-pin').first();
  await pagePin.waitFor({timeout:6000});
+ // Close the drawer, then click the pin on the page to open the issue thread directly.
+ await form.getByRole('button',{name:'Close feedback'}).click();
+ assert.equal(await launcher.getAttribute('aria-expanded'),'false');
+ await pagePin.click();
+ assert.equal(await launcher.getAttribute('aria-expanded'),'true');
+ await form.getByRole('heading',{name:/Pinned heading/}).waitFor({timeout:6000});
+ await form.getByText('Heading text is clipped.').waitFor();
+ await form.getByText('Initial team note on the pin.').waitFor();
+ // Reply to the pin (top-level comment).
+ await form.getByLabel('Add a comment').fill('Visitor note on pin');
+ await form.getByRole('button',{name:'Post comment'}).click();
+ await form.getByText('Visitor note on pin').waitFor({timeout:6000});
+ // Reply to a specific comment.
+ await form.getByRole('button',{name:/^Reply to /}).first().click();
+ await form.getByLabel('Your reply').fill('Nested reply to team note');
+ await form.getByRole('button',{name:'Post reply'}).click();
+ await form.getByText('Nested reply to team note').waitFor({timeout:6000});
+ await form.getByRole('button',{name:'All issues'}).click();
  await form.getByRole('button',{name:/Hide pins/}).click();
  await pagePin.waitFor({state:'detached',timeout:6000});
- // Clicking a pinned issue on the current page focuses the pin and closes the drawer.
+ // Clicking a pinned issue on the current page focuses the pin and opens its thread.
  await form.getByRole('button',{name:'Issues',exact:true}).click();
  await form.getByRole('link',{name:/Pinned heading/}).click();
  await site.locator('.issue-pin').waitFor({state:'visible',timeout:6000});
- assert.equal(await launcher.getAttribute('aria-expanded'),'false');
- // Clicking a pinned issue on another page navigates to that page with the pin hash.
- await launcher.click();
- await form.getByRole('button',{name:'Issues',exact:true}).click();
+ await form.getByRole('heading',{name:/Pinned heading/}).waitFor({timeout:6000});
+ await form.getByRole('button',{name:'All issues'}).click();
+ // Clicking a pinned issue on another page navigates to that page with the pin hash, and clicking that pin opens the issue.
  await form.locator('summary').filter({hasText:'/second'}).click();
  await form.getByRole('link',{name:/Second page pin/}).click();
  await site.waitForURL((url:URL)=>url.pathname==='/second'&&url.hash.startsWith('#fieldnotes-pin='));
- console.log('PASS: widget show/hide pins and clickable issues');
+ await site.addScriptTag({url:origin+'/widget/'+other._id});
+ const secondIssuePin=site.locator('.issue-pin');
+ await secondIssuePin.waitFor({state:'visible',timeout:6000});
+ await secondIssuePin.click();
+ await form.getByRole('heading',{name:/Second page pin/}).waitFor({timeout:6000});
+ await form.getByText('Second page details.').waitFor();
+ console.log('PASS: widget show/hide pins, clickable pins opening issue threads, and threaded replies');
  console.log('PASS: dashboard filters, dialogs, review settings and theme preferences');
 }finally{fixture.close();await browser?.close();if(app&&app.exitCode===null&&app.signalCode===null){
   const done=once(app,'exit');app.kill('SIGTERM');await done;

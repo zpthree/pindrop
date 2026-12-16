@@ -1,4 +1,6 @@
 <script lang="ts">
+ import CommentMarkdown from '#lib/CommentMarkdown.svelte';
+ import {formatDate} from '#lib/app/feedback.ts';
  import {issueLocationUrl} from '#lib/issue-location.ts';
  import SiteFooter from '#lib/SiteFooter.svelte';
  import {invalidate} from '$app/navigation';
@@ -8,13 +10,36 @@
  let showingIssues=false;
  let pinsVisible=false;
  let ready=false,canPin=false,canCapture=false;
+ type WidgetComment={id:string;parentId:string|null;replyToId:string|null;authorName:string;body:string;deleted:boolean;createdAt:string;editedAt?:string;linkImages:boolean};
+ type WidgetIssueDetail={id:string;title:string;description:string;feedbackNumber?:number;createdAt:string;authorName:string;linkImages:boolean;pin?:PagePin;comments:WidgetComment[]};
+ let activeIssueId='';
+ let activeIssue:WidgetIssueDetail|null=null;
+ let loadingIssue=false,issueError='',issueLoadRequest=0;
+ let commentBody='',commentBusy=false,commentError='',commentRequest=0;
+ let replyingTo:WidgetComment|null=null;
+ let commentTextarea:HTMLTextAreaElement|null=null;
+ let issueHeading:HTMLHeadingElement|null=null;
+ let issuesListHeading:HTMLHeadingElement|null=null;
  $: currentPagePins=(data.issueGroups?.find(g=>g.current)?.issues??[])
   .filter((issue):issue is typeof issue & {pin:NonNullable<typeof issue.pin>}=>Boolean(issue.pin))
   .map(issue=>({
+   id:issue.id,
    title:issue.title,
    feedbackNumber:issue.feedbackNumber,
    pin:issue.pin
   }));
+ $: issueThreads=groupComments(activeIssue?.comments??[]);
+ $: commentAuthors=new Map((activeIssue?.comments??[]).map(c=>[c.id,c.authorName]));
+ function groupComments(items:WidgetComment[]){
+  const replies=new Map<string,WidgetComment[]>();
+  for(const item of items){
+   if(!item.parentId)continue;
+   const list=replies.get(item.parentId)??[];
+   list.push(item);
+   replies.set(item.parentId,list);
+  }
+  return items.filter(item=>!item.parentId).map(root=>({root,replies:replies.get(root.id)??[]}));
+ }
  onMount(()=>{
   ready=true;canPin=data.embedded&&window.parent!==window;
   canCapture=canPin&&data.captureSupported;
@@ -24,6 +49,7 @@
    if(typeof contact?.name==='string'&&(!data.reviewerEmail||contact.email===data.reviewerEmail))name=contact.name;
   }catch{/* Feedback works even when browser storage is unavailable. */}
   if(data.reviewerEmail)rememberContact(email,name);
+  if(canPin)window.parent.postMessage({type:'fieldnotes-ready',load:new URLSearchParams(location.search).get('load')},data.parentOrigin);
   return ()=>window.clearTimeout(captureTimer);
  });
  type Capture={screenshot:string;screenshotPin:{x:number;y:number};viewport:{width:number;height:number}};
@@ -41,7 +67,7 @@
   }catch{/* Browser storage may be disabled in an embedded form. */}
  }
  function close(){
-  if(busy||!canPin)return;
+  if(busy||commentBusy||!canPin)return;
   cancelCapture();
   window.parent.postMessage({type:'fieldnotes-close'},data.parentOrigin);
  }
@@ -50,22 +76,115 @@
   window.parent.postMessage({type:'fieldnotes-set-pins',visible,pins:visible?currentPagePins:[]},data.parentOrigin);
  }
  function togglePins(){
-  if(!canPin||!data.issueGroups||busy||picking||capturing)return;
+  if(!canPin||!data.issueGroups||busy||commentBusy||picking||capturing)return;
   pinsVisible=!pinsVisible;
   syncPins(pinsVisible);
  }
- function issueHref(page:string,issue:{pin?:{selector:string;x:number;y:number;width?:number;height?:number;scrollContent?:true;signature?:string};feedbackNumber?:number}){
-  return issue.pin?issueLocationUrl(page,issue.pin,issue.feedbackNumber):page;
+ function issueHref(page:string,issue:{id:string;pin?:{selector:string;x:number;y:number;width?:number;height?:number;scrollContent?:true;signature?:string};feedbackNumber?:number}){
+  return issue.pin?issueLocationUrl(page,issue.pin,issue.feedbackNumber,{projectId:data.projectId,reportId:issue.id}):page;
  }
- function openIssue(event:MouseEvent,group:{page:string;current:boolean},issue:{feedbackNumber?:number;pin?:{selector:string;x:number;y:number;width?:number;height?:number;scrollContent?:true;signature?:string}}){
-  if(!group.current||!canPin)return;
+ async function openIssueDetail(id:string){
+  if(!data.issueGroups||commentBusy)return;
+  const switching=activeIssueId!==id;
+  showingIssues=true;
+  activeIssueId=id;
+  issueError='';
+  if(switching){
+   commentError='';
+   replyingTo=null;
+   commentBody='';
+   activeIssue=null;
+  }
+  loadingIssue=true;
+  const request=++issueLoadRequest;
+  try{
+   const response=await fetch('/api/visitor-feedback/'+data.projectId+'/issues/'+id,{credentials:'omit'});
+   const result=await response.json().catch(()=>null);
+   if(request!==issueLoadRequest)return;
+   if(!response.ok)throw new Error(result?.error||'Could not load this issue.');
+   activeIssue=result;
+   if(replyingTo&&!result.comments.some((c:WidgetComment)=>c.id===replyingTo?.id&&!c.deleted)){
+    replyingTo=null;
+   }
+   await tick();
+   if(switching)issueHeading?.focus({preventScroll:true});
+  }catch(cause){
+   if(request===issueLoadRequest)issueError=(cause as Error).message;
+  }finally{
+   if(request===issueLoadRequest)loadingIssue=false;
+  }
+ }
+ async function closeIssueDetail(moveFocus=false){
+  if(commentBusy)return;
+  issueLoadRequest++;
+  activeIssueId='';
+  activeIssue=null;
+  loadingIssue=false;
+  issueError='';
+  commentBody='';
+  commentError='';
+  replyingTo=null;
+  if(canPin)window.parent.postMessage({type:'fieldnotes-clear-selected-pin'},data.parentOrigin);
+  if(moveFocus){
+   await tick();
+   issuesListHeading?.focus({preventScroll:true});
+  }
+ }
+ async function startReply(comment:WidgetComment){
+  if(commentBusy)return;
+  replyingTo=replyingTo?.id===comment.id?null:comment;
+  commentError='';
+  await tick();
+  if(replyingTo)commentTextarea?.focus();
+ }
+ async function submitComment(event:SubmitEvent){
+  event.preventDefault();
+  if(!activeIssue||commentBusy||!commentBody.trim())return;
+  rememberContact(email,name);
+  commentBusy=true;
+  commentError='';
+  const targetIssueId=activeIssue.id;
+  const req=++commentRequest;
+  try{
+   const response=await fetch('/api/visitor-feedback/'+data.projectId+'/issues/'+targetIssueId+'/comments',{
+    method:'POST',
+    credentials:'omit',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({
+     body:commentBody,
+     email,
+     name,
+     ...(replyingTo?{replyToId:replyingTo.id}:{})
+    })
+   });
+   const result=await response.json().catch(()=>null);
+   if(!response.ok)throw new Error(result?.error||'Could not post comment. Try again.');
+   if(activeIssue&&activeIssue.id===targetIssueId){
+    if(result?.comment)activeIssue={...activeIssue,comments:[...activeIssue.comments,result.comment]};
+    commentBody='';
+    replyingTo=null;
+   }
+  }catch(cause){
+   if(activeIssue?.id===targetIssueId)commentError=(cause as Error).message;
+  }finally{
+   if(req===commentRequest)commentBusy=false;
+  }
+ }
+ function openIssue(event:MouseEvent,group:{page:string;current:boolean},issue:{id:string;feedbackNumber?:number;pin?:{selector:string;x:number;y:number;width?:number;height?:number;scrollContent?:true;signature?:string}}){
+  if(!group.current)return;
   if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button!==0)return;
   event.preventDefault();
-  window.parent.postMessage({
-   type:'fieldnotes-focus-issue',
-   pin:issue.pin??null,
-   feedbackNumber:issue.feedbackNumber
-  },data.parentOrigin);
+  if(commentBusy)return;
+  if(canPin&&issue.pin){
+   window.parent.postMessage({
+    type:'fieldnotes-focus-issue',
+    issueId:issue.id,
+    pin:issue.pin,
+    feedbackNumber:issue.feedbackNumber,
+    keepOpen:true
+   },data.parentOrigin);
+  }
+  void openIssueDetail(issue.id);
  }
  function startPin(){
   picking=true;
@@ -79,6 +198,28 @@
  function receiveWidgetMessage(event:MessageEvent){
   if(event.source!==window.parent||event.origin!==data.parentOrigin)return;
   if(event.data?.type==='fieldnotes-pins-hidden'){pinsVisible=false;return;}
+  if(event.data?.type==='fieldnotes-open-issue'){
+   if(!data.issueGroups||busy||commentBusy||picking||capturing)return;
+   let targetId=typeof event.data.issueId==='string'&&/^[a-f0-9]{24}$/.test(event.data.issueId)?event.data.issueId:'';
+   if(!targetId&&Number.isSafeInteger(event.data.feedbackNumber)){
+    const match=(data.issueGroups.find(g=>g.current)?.issues??[]).find(i=>i.feedbackNumber===event.data.feedbackNumber);
+    if(match)targetId=match.id;
+   }
+   if(targetId){
+    void openIssueDetail(targetId);
+   }else{
+    issueLoadRequest++;
+    showingIssues=true;
+    activeIssueId='missing';
+    activeIssue=null;
+    loadingIssue=false;
+    issueError='This issue is no longer available on this page.';
+    commentBody='';
+    commentError='';
+    replyingTo=null;
+   }
+   return;
+  }
   if(picking&&event.data?.type==='fieldnotes-pin-result'){
    if(event.data.pin){
     pin=event.data.pin;
@@ -161,49 +302,132 @@
  }
 </script>
 <svelte:head><title>Feedback · {data.projectName}</title><meta name="robots" content="noindex,nofollow"/><meta name="referrer" content="no-referrer"/></svelte:head>
-<svelte:window onkeydown={(event)=>{if(event.key==='Escape')close();}} onmessage={receiveWidgetMessage}/>
+<svelte:window onkeydown={(event)=>{if(event.key==='Escape'){if(replyingTo)replyingTo=null;else close();}}} onmessage={receiveWidgetMessage}/>
 <div class="standalone" class:visitor-sidebar={data.embedded}>
 <main>
- {#if canPin}<button class="close" aria-label="Close feedback" onclick={close}><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg></button>{/if}
+ {#if canPin}<button class="close" aria-label="Close feedback" disabled={busy||commentBusy} onclick={close}><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg></button>{/if}
  <p class="brand"><span>{data.projectName}</span></p>
  {#if data.issueGroups}
   <div class="views" role="group" aria-label="Widget view">
-   <button aria-pressed={!showingIssues} onclick={()=>showingIssues=false}>Feedback</button>
-   <button aria-pressed={showingIssues} disabled={busy||picking||capturing} onclick={()=>showingIssues=true}>Issues</button>
+   <button aria-pressed={!showingIssues} disabled={commentBusy} onclick={()=>{void closeIssueDetail();showingIssues=false;}}>Feedback</button>
+   <button aria-pressed={showingIssues} disabled={busy||commentBusy||picking||capturing} onclick={()=>{void closeIssueDetail();showingIssues=true;}}>Issues</button>
   </div>
   {#if canPin}
    <div class="pin-visibility">
-    <button type="button" class="toggle-pins" aria-pressed={pinsVisible} disabled={busy||picking||capturing} onclick={togglePins}>
+    <button type="button" class="toggle-pins" aria-pressed={pinsVisible} disabled={busy||commentBusy||picking||capturing} onclick={togglePins}>
      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1 1 15 0Z"/></svg>
      <span>{pinsVisible?'Hide pins':'Show pins'}{#if currentPagePins.length} ({currentPagePins.length}){/if}</span>
     </button>
    </div>
   {/if}
-  <section hidden={!showingIssues} aria-label="Project issues">
-   <h1>Issues by page</h1>
-   {#each data.issueGroups as group (group.page)}
-    <details open={group.current}>
-     <summary>
-      <strong>{new URL(group.page).origin===data.parentOrigin?new URL(group.page).pathname:group.page}</strong>
-      {#if group.current}<span>Current page</span>{/if}
-      <span>({group.issues.length})</span>
-     </summary>
-     {#if group.issues.length}
-      <ul>
-       {#each group.issues as issue}
-        <li>
-         <a class="issue-link" href={issueHref(group.page,issue)} target="_top" rel="noreferrer" onclick={(event)=>openIssue(event,group,issue)}>
-          <span class="issue-title">{#if issue.feedbackNumber}<span class="issue-number">#{issue.feedbackNumber}</span> {/if}{issue.title}</span>
-          {#if issue.pin}<small>Pinned</small>{/if}
-         </a>
-        </li>
-       {/each}
-      </ul>
-     {:else}
-      <p>No open issues on this page.</p>
+  <section hidden={!showingIssues} aria-label={activeIssueId?'Issue thread':'Project issues'}>
+   {#if activeIssueId}
+    <div class="issue-detail">
+     <button type="button" class="back-link" disabled={commentBusy} onclick={()=>void closeIssueDetail(true)}>
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18"/></svg>
+      <span>All issues</span>
+     </button>
+     {#if loadingIssue && !activeIssue}
+      <p role="status">Loading issue…</p>
+     {:else if issueError && !activeIssue}
+      <p class="error" role="alert">{issueError}</p>
+     {:else if activeIssue}
+      <header class="issue-detail-head">
+       <h1 bind:this={issueHeading} tabindex="-1">{#if activeIssue.feedbackNumber}<span class="issue-number">#{activeIssue.feedbackNumber}</span> {/if}{activeIssue.title}</h1>
+       <small class="issue-meta">Reported by {activeIssue.authorName} · <time datetime={activeIssue.createdAt}>{formatDate(activeIssue.createdAt)}</time></small>
+      </header>
+      {#if activeIssue.description}
+       <div class="issue-description">
+        <CommentMarkdown docId={'widget-report-'+activeIssue.id} body={activeIssue.description} linkImages={true} />
+       </div>
+      {/if}
+      {#snippet commentCard(c:WidgetComment)}
+       <article class="comment-card" class:reply-target={replyingTo?.id===c.id}>
+        <div class="comment-head">
+         <div class="comment-author-line">
+          <strong>{c.authorName}</strong>
+          {#if c.replyToId && c.replyToId!==c.parentId && commentAuthors.has(c.replyToId)}
+           <span class="reply-ref">to {commentAuthors.get(c.replyToId)}</span>
+          {/if}
+          <small><time datetime={c.createdAt}>{formatDate(c.createdAt)}</time>{#if c.editedAt} · edited{/if}</small>
+         </div>
+         <button type="button" class="reply-btn" aria-label={'Reply to '+c.authorName} aria-pressed={replyingTo?.id===c.id} disabled={commentBusy} onclick={()=>void startReply(c)}>Reply</button>
+        </div>
+        <div class="comment-body">
+         <CommentMarkdown docId={'widget-comment-'+c.id} body={c.body} linkImages={true} />
+        </div>
+       </article>
+      {/snippet}
+      <section class="thread-section" aria-label="Comments">
+       <h2>Comments ({activeIssue.comments.filter(c=>!c.deleted).length})</h2>
+       {#if issueThreads.length}
+        <div class="thread-list">
+         {#each issueThreads as thread (thread.root.id)}
+          <div class="thread-group">
+           {#if thread.root.deleted}
+            <p class="deleted-comment">Comment deleted</p>
+           {:else}
+            {@render commentCard(thread.root)}
+           {/if}
+           {#if thread.replies.length}
+            <div class="thread-replies">
+             {#each thread.replies as reply (reply.id)}
+              {@render commentCard(reply)}
+             {/each}
+            </div>
+           {/if}
+          </div>
+         {/each}
+        </div>
+       {:else}
+        <p class="empty-thread">No comments yet. Add a reply below.</p>
+       {/if}
+      </section>
+      <form class="comment-form" onsubmit={submitComment}>
+       {#if replyingTo}
+        <div class="replying-banner">
+         <span>Replying to <strong>{replyingTo.authorName}</strong></span>
+         <button type="button" class="cancel-reply" disabled={commentBusy} onclick={()=>replyingTo=null}>Cancel</button>
+        </div>
+       {/if}
+       <small>Your comment and name will be public while the issue is open. Keep personal information out of comments.</small>
+       <label>
+        {replyingTo?'Your reply':'Add a comment'}
+        <textarea bind:this={commentTextarea} bind:value={commentBody} required maxlength="5000" rows="3" placeholder={replyingTo?'Write a reply…':activeIssue.pin?'Reply to this pin…':'Add a comment…'} disabled={commentBusy}></textarea>
+       </label>
+       <label>Email{#if !data.requireEmail} <span>(optional)</span>{/if}<input type="email" bind:value={email} required={data.requireEmail} maxlength="254" autocomplete="email" disabled={commentBusy} oninput={(event)=>rememberContact(event.currentTarget.value,name)}/></label>
+       <label>Your name <span>(optional)</span><input bind:value={name} maxlength="80" autocomplete="name" disabled={commentBusy} oninput={(event)=>rememberContact(email,event.currentTarget.value)}/></label>
+       {#if commentError}<p class="error" role="alert">{commentError}</p>{/if}
+       <button type="submit" disabled={commentBusy||!commentBody.trim()}>{commentBusy?'Posting…':replyingTo?'Post reply':'Post comment'}</button>
+      </form>
      {/if}
-    </details>
-   {/each}
+    </div>
+   {:else}
+    <h1 bind:this={issuesListHeading} tabindex="-1">Issues by page</h1>
+    {#each data.issueGroups as group (group.page)}
+     <details open={group.current}>
+      <summary>
+       <strong>{new URL(group.page).origin===data.parentOrigin?new URL(group.page).pathname:group.page}</strong>
+       {#if group.current}<span>Current page</span>{/if}
+       <span>({group.issues.length})</span>
+      </summary>
+      {#if group.issues.length}
+       <ul>
+        {#each group.issues as issue}
+         <li>
+          <a class="issue-link" href={issueHref(group.page,issue)} target="_top" rel="noreferrer" onclick={(event)=>openIssue(event,group,issue)}>
+           <span class="issue-title">{#if issue.feedbackNumber}<span class="issue-number">#{issue.feedbackNumber}</span> {/if}{issue.title}</span>
+           {#if issue.pin}<small>Pinned</small>{/if}
+          </a>
+         </li>
+        {/each}
+       </ul>
+      {:else}
+       <p>No open issues on this page.</p>
+      {/if}
+     </details>
+    {/each}
+   {/if}
   </section>
  {/if}
  <div hidden={showingIssues}>
@@ -245,7 +469,7 @@
     </div>
    {/if}
    {#if !data.review&&!data.page.startsWith('file:')}
-    <small>Your summary and page path {data.issueGroups?'will':'may'} be public while the issue is open. Keep personal information out of the summary.</small>
+    <small>Your summary, details, name and page path {data.issueGroups?'will':'may'} be public while the issue is open. Keep personal information out of them.</small>
    {/if}
    <label>Summary<input bind:value={title} required maxlength="200" placeholder="What would you like us to know?"/></label>
    <label>Details <span>(optional)</span><textarea bind:value={description} maxlength={isProofCommentMode ? 4500 : 10000} rows="4" placeholder="A little context helps."></textarea></label>
@@ -286,8 +510,34 @@
  .issue-link:hover{background:color-mix(in srgb,var(--fn-accent) 10%,var(--fn-soft))}
  .issue-link:focus-visible{outline:2px solid var(--fn-focus);outline-offset:2px}
  .issue-title{display:block}
- .issue-number{font-weight:700;color:var(--fn-accent-ink)}
+ .issue-number{font-weight:700;color:var(--fn-accent-ink);margin-right:4px}
  li small{margin-top:3px;color:var(--fn-accent-ink)}
+ .issue-detail{margin-top:14px}
+ .back-link{display:inline-flex;align-items:center;gap:6px;padding:6px 0;background:transparent;color:var(--fn-accent-ink);font-size:13px}
+ .back-link svg{width:15px;height:15px}
+ .issue-detail-head h1{font-size:19px;margin:8px 0 4px;overflow-wrap:anywhere}
+ .issue-meta{margin-bottom:12px}
+ .issue-description{margin:10px 0 16px;padding:12px;border:1px solid var(--fn-border);border-radius:8px;background:var(--fn-soft);color:var(--fn-ink);overflow-wrap:anywhere}
+ .thread-section{margin-top:16px}
+ .thread-section h2{font-size:14px;margin:0 0 10px;color:var(--fn-ink)}
+ .thread-list{display:flex;flex-direction:column;gap:10px}
+ .thread-group{display:flex;flex-direction:column;gap:8px}
+ .thread-replies{display:flex;flex-direction:column;gap:8px;margin-left:14px;padding-left:12px;border-left:2px solid var(--fn-border)}
+ .comment-card{padding:10px 12px;border:1px solid var(--fn-border);border-radius:8px;background:var(--fn-surface)}
+ .comment-card.reply-target{border-color:var(--fn-accent);box-shadow:0 0 0 1px var(--fn-accent)}
+ .comment-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin-bottom:6px}
+ .comment-author-line{min-width:0;display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 6px}
+ .comment-author-line strong{font-size:13px;color:var(--fn-ink);overflow-wrap:anywhere}
+ .reply-ref{font-size:12px;color:var(--fn-muted)}
+ .reply-btn{padding:3px 8px;border-radius:6px;background:var(--fn-soft);color:var(--fn-accent-ink);font-size:12px;flex:none}
+ .reply-btn[aria-pressed=true]{background:var(--fn-accent);color:var(--fn-accent-contrast,white)}
+ .comment-body{color:var(--fn-ink);font-size:13.5px;overflow-wrap:anywhere}
+ .deleted-comment{margin:0;font-size:12px;color:var(--fn-muted);font-style:italic}
+ .empty-thread{margin:6px 0 0;font-size:13px}
+ .comment-form{margin-top:16px;padding-top:14px;border-top:1px solid var(--fn-border)}
+ .comment-form label{margin:12px 0}
+ .replying-banner{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:7px;background:var(--fn-soft);font-size:12.5px;color:var(--fn-ink)}
+ .cancel-reply{padding:4px 8px;border-radius:6px;background:transparent;color:var(--fn-accent-ink);font-size:12px}
  .pin-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:16px}
  .pin-controls button{background:var(--fn-soft);color:var(--fn-accent-ink)}
  .proof-banner{margin:14px 0;padding:12px;border:1px solid var(--fn-border);border-radius:8px;background:var(--fn-soft)}
