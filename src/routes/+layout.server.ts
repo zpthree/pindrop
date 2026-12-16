@@ -10,9 +10,11 @@ export const load: LayoutServerLoad = async ({ depends, route, cookies }) => {
   const identity = await root.identity(cookies.get('feedback_session') || '');
   if (identity?.active) {
    depends('app:reports');
+   depends('app:proofs');
+   depends('app:workspace');
    const store = root.forOrganization(identity.active.id);
-   const [branding, feedbackTotal] = await Promise.all([store.getBranding(), store.reportCount()]);
-   return { branding, feedbackTotal };
+   const [branding, feedbackTotal, proofsTotal] = await Promise.all([store.getBranding(), store.reportCount(), store.activeProofCount()]);
+   return { branding, feedbackTotal, proofsTotal };
   }
  }
  return { branding: { ...DEFAULT_BRANDING } };

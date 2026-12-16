@@ -68,6 +68,13 @@ export function checkLastPage(url: URL, page: number, total: number, limit: numb
  redirect(303, url.pathname + (search.size ? '?' + search : ''));
 }
 
+export function threadSearch(search:string,offset=0) {
+ const params=new URLSearchParams(search);
+ params.delete('comment');
+ if(offset>0)params.set('commentOffset',String(offset));else params.delete('commentOffset');
+ return params.toString();
+}
+
 export function inboxUrl(id='',search=''){
  return '/inbox'+(id?'/'+encodeURIComponent(id):'')+(search?(search.startsWith('?')?search:'?'+search):'');
 }
@@ -78,7 +85,7 @@ export function loginDestination(raw:string|null){
  if(!raw)return '/inbox';
  if(isBrowserCallback(raw))return raw;
  // Allow only dashboard routes and the local MCP consent screen after sign-in.
- try{const url=new URL(raw,'https://fieldnotes.invalid');if(url.origin!=='https://fieldnotes.invalid'||!/^\/(inbox(?:\/[^/]+)?|oauth\/authorize|organizations|notifications|users\/[a-f0-9]{24}|projects|api-access|settings(?:\/(?:profile|appearance|account|email-notifications|organization(?:\/members)?|white-labeling|api-access|mcp-access|reviews|access-requests))?)$/.test(url.pathname))return '/inbox';return url.pathname+url.search;}catch{return '/inbox';}
+ try{const url=new URL(raw,'https://fieldnotes.invalid');if(url.origin!=='https://fieldnotes.invalid'||!/^\/(inbox(?:\/[^/]+)?|proofs(?:\/[a-f0-9]{24})?|oauth\/authorize|organizations|notifications|users\/[a-f0-9]{24}|projects|api-access|settings(?:\/(?:profile|appearance|account|email-notifications|organization(?:\/members)?|white-labeling|api-access|mcp-access|reviews|access-requests))?)$/.test(url.pathname))return '/inbox';return url.pathname+url.search;}catch{return '/inbox';}
 }
 
 export function sessionDestination(raw: string | null, needsOrganization: boolean) {

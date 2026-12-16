@@ -6,7 +6,9 @@
  export let onboarding = false;
  export let view = '';
  export let isFeedbackList = false;
+ export let isProofsList = false;
  export let feedbackTotal = 0;
+ export let proofsTotal = 0;
 </script>
 
 <header class="app-topbar dashed-divider">
@@ -22,6 +24,10 @@
     <a href="/inbox" class:active={view === 'feedback'} aria-current={isFeedbackList ? 'page' : undefined}>
      <span>All feedback</span>
      <b class="nav-count">{feedbackTotal}</b>
+    </a>
+    <a href="/proofs" class:active={view === 'proofs'} aria-current={isProofsList ? 'page' : undefined}>
+     <span>Proofs</span>
+     {#if proofsTotal > 0}<b class="nav-count">{proofsTotal}</b>{/if}
     </a>
     <a href="/projects" class:active={view === 'projects'} aria-current={view === 'projects' ? 'page' : undefined}>
      <span>Projects</span>

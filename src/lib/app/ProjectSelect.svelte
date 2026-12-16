@@ -4,7 +4,7 @@
 
  let {
   projects, label, value = $bindable(), placeholder, required = false, disabled = false,
-  showId = false, hideLabel = false
+  showId = false, hideLabel = false, onchange
  }: {
   projects: Project[];
   label: string;
@@ -14,11 +14,12 @@
   disabled?: boolean;
   showId?: boolean;
   hideLabel?: boolean;
+  onchange?: (value: string) => void;
  } = $props();
 </script>
 
 {#snippet control()}
- <select use:searchSelect={value} bind:value {required} {disabled} aria-label={label}>
+ <select use:searchSelect={value} bind:value {required} {disabled} aria-label={label} onchange={(e) => onchange?.(e.currentTarget.value)}>
   {#if placeholder}<option value="">{placeholder}</option>{/if}
   {#each projects as project (project._id)}
    <option value={project._id}>{project.name}{showId ? ' (' + project._id + ')' : ''}</option>

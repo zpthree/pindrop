@@ -11,6 +11,7 @@
  import { uploadCommentImage } from '../comment-image';
 
  export let reportId: string;
+ export let mentionsResource: 'reports' | 'proofs' = 'reports';
  export let mentionable: Participant[];
  export let allowChanges = false;
  export let allowApproval = false;
@@ -37,7 +38,7 @@
 
  let suggestions: MenuChoice[] = [];
  let previewMentions: Participant[] = [];
- const search = (query:string,after:string) => api('reports/'+reportId+'/mentions','POST',{query,after});
+ const search = (query:string,after:string) => api(mentionsResource+'/'+reportId+'/mentions','POST',{query,after});
  function render(rows:MenuChoice[]) { suggestions = [...rows]; }
  async function showPreview() {
   preview = true;
@@ -46,7 +47,7 @@
   if (editingId ? !comment.includes('@') : !/@\S+@/.test(comment)) return;
   const body = comment, id = reportId, commentId = editingId;
   try {
-   const people = await api('reports/'+id+'/mentions','POST',{preview:body,commentId});
+   const people = await api(mentionsResource+'/'+id+'/mentions','POST',{preview:body,commentId});
    if (preview && comment === body && reportId === id && editingId === commentId) previewMentions = people;
   } catch { /* Keep the local Markdown preview available offline. */ }
  }

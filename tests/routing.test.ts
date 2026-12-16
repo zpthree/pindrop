@@ -5,6 +5,7 @@ import {MongoMemoryServer} from 'mongodb-memory-server';
 import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store} from '../src/lib/server/store.js';
+import {loginDestination} from '../src/lib/app/api.js';
 
 function assertFooter(html:string,embedded=false){
  const footers=html.match(/<footer\b[\s\S]*?<\/footer>/g)??[];
@@ -33,8 +34,11 @@ test('dashboard routes render directly, preserve login destinations, and leave p
  await store.updateReport(auth.user,String(report._id),{assigneeIds:[String(auth.user._id),String(member._id)]});
  const resolvedReport=await store.createReport(auth.user,{projectId:String(project._id),title:'A resolved observation',page:'https://website.test/done',environment:'production'});
  await store.updateReport(auth.user,String(resolvedReport._id),{status:'resolved'});
+ const proof=await store.createProof(auth.user,{projectId:String(project._id),title:'Home page review',pages:['https://website.test/home']});
+ const proofDetail='/proofs/'+proof._id;
  const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5182','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'routing',ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
  const headers={Cookie:'feedback_session='+auth.token};
+ const memberHeaders={Cookie:'feedback_session='+memberAuth.token};
  const headerTotal=(html:string)=>html.match(/All feedback<\/span>\s*<b[^>]*\bnav-count\b[^>]*>(\d+)<\/b>/)?.[1];
  try{
   let ready=false;for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(resolve=>setTimeout(resolve,100));}assert.ok(ready);
@@ -120,8 +124,17 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   assert.match(directory,/Organization settings/);
   assert.match(directory,/href="\/settings\/organization\/members"/);
   assert.doesNotMatch(directory,/Original workspace|Switch or manage organizations|href="\/organizations"/);
-  response=await fetch(origin+detail,{redirect:'manual'});assert.equal(response.status,303);
-  assert.equal(new URL(response.headers.get('location')!,origin).searchParams.get('next'),detail);
+  for(const path of [detail,'/proofs',proofDetail]){
+   response=await fetch(origin+path,{redirect:'manual'});assert.equal(response.status,303);
+   assert.equal(new URL(response.headers.get('location')!,origin).searchParams.get('next'),path);
+   assert.equal(loginDestination(path),path);
+  }
+  for(const path of ['/proofs',proofDetail]){
+   response=await fetch(origin+path,{headers:memberHeaders});
+   assert.equal(response.status,200,path);
+   assert.equal(response.headers.get('cache-control'),'no-store');
+   assert.ok((await response.text()).includes(proof.title),path);
+  }
   for(const [path,title] of [['/projects','Routing website'],['/notifications','No notifications yet'],['/settings/profile','Update your profile info'],['/settings/email-notifications','Save email preferences'],['/settings/appearance','Choose light, dark, or follow your system'],['/settings/white-labeling','White-labeling'],['/settings/api-access','Quick start and API reference'],['/settings/mcp-access','Connect a chat app'],['/settings/reviews','Review guides'],['/users/'+auth.user._id,'Reported, assigned, commented on, or tagged in.'],['/inbox','A linked observation'],[detail,'A linked observation']]){
    response=await fetch(origin+path,{headers});assert.equal(response.status,200,path);assert.equal(response.headers.get('cache-control'),'no-store');
    const html=await response.text();
@@ -300,7 +313,9 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   response=await fetch(origin+'/inbox/000000000000000000000000',{headers});assert.equal(response.status,404);assert.match(await response.text(),/Feedback not found/);
   for(const page of ['file:///Users/test/Local%20review.pdf',origin+'/files/'+'a'.repeat(24)]){
    const fileIssue=await store.createReport(auth.user,{projectId:String(project._id),page,title:'Review file',environment:'review'});
-   const html=await (await fetch(origin+'/inbox/'+fileIssue._id,{headers})).text();
+   const fileResponse=await fetch(origin+'/inbox/'+fileIssue._id,{headers:memberHeaders});
+   assert.equal(fileResponse.status,200,page);
+   const html=await fileResponse.text();
    const article=html.split('id="feedback-detail"')[1].split('</article>')[0];
    const [heading,body]=article.split('</header>');
    assert.match(heading,/Copy file URL[\s\S]*Open file/);
@@ -309,7 +324,31 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    else assert.ok(heading.includes('href="'+page+'"'));
   }
   const feedbackUrl=origin+'/feedback/'+project._id+'?page='+encodeURIComponent('https://website.test/home');
-  response=await fetch(feedbackUrl);assert.equal(response.status,200);assertFooter(await response.text());
+  response=await fetch(feedbackUrl);assert.equal(response.status,200);
+  const feedback=await response.text();
+  assertFooter(feedback);
+  assert.ok(feedback.includes(proof.title));
+  assert.ok(!feedback.includes(String(proof._id)));
+  const review=await store.createReviewRequest(auth.user,{proofId:String(proof._id),recipients:['guest@outside.test']});
+  const memberProofList=await (await fetch(origin+'/api/proofs',{headers:memberHeaders})).json();
+  assert.ok(!JSON.stringify(memberProofList).includes('guest@outside.test'));
+  const memberProofDetail=await (await fetch(origin+'/api/proofs/'+proof._id,{headers:memberHeaders})).json();
+  assert.ok(!JSON.stringify(memberProofDetail).includes('guest@outside.test'));
+  assert.equal(memberProofDetail.invitation?.recipientCount,1);
+  const memberProofHtml=await (await fetch(origin+'/proofs/'+proof._id,{headers:memberHeaders})).text();
+  assert.ok(!memberProofHtml.includes('guest@outside.test'));
+  assert.ok(!memberProofHtml.includes('href="/settings/reviews"'));
+  assert.match(memberProofHtml,/Review guide active/);
+  const adminProofHtml=await (await fetch(origin+'/proofs/'+proof._id,{headers})).text();
+  assert.ok(adminProofHtml.includes('href="/settings/reviews"'));
+  for(const channel of ['visitor','review']){
+   const posted=await fetch(origin+'/api/'+channel+'-feedback/'+project._id,{
+    method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},
+    body:JSON.stringify({page:proof.pages[0],title:'Public note',email:'guest@outside.test',environment:'production',...(channel==='review'?{review:review.token}:{})})
+   });
+   assert.equal(posted.status,201);
+   assert.deepEqual(await posted.json(),{ok:true,kind:'proof_comment'});
+  }
   const embeddedFooter=assertFooter(await (await fetch(feedbackUrl+'&embed=1')).text(),true);
   assert.equal(embeddedFooter.match(/target="_blank"/g)?.length,2);
   const invitation=await store.createInvitation(auth.user,{projectId:String(project._id),rules:['reviewer@example.test']});

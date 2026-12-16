@@ -9,6 +9,7 @@
  import { afterNavigate, invalidate } from '$app/navigation';
  import ReviewRequestDialog from '#lib/ReviewRequestDialog.svelte';
  import NewProject from '#lib/app/NewProject.svelte';
+ import NewProof from '#lib/app/NewProof.svelte';
  import NewFeedback from '#lib/app/NewFeedback.svelte';
  import AppHeader from '#lib/app/AppHeader.svelte';
  import NotificationBell from '#lib/NotificationBell.svelte';
@@ -24,6 +25,7 @@
  export let data;
  let showReview = false, reviewProject = '', showNew = false;
  let showNewProject = false;
+ let showNewProof = false;
  let loadedCount = data.notificationsMeta;
  let unreadNotifications = loadedCount.unreadCount;
 
@@ -39,6 +41,8 @@
  $: view = pathname.startsWith('/inbox') ? 'feedback' : pathname.split('/')[1];
  $: isFeedbackDetail = view === 'feedback' && Boolean($reportId);
  $: isFeedbackList = view === 'feedback' && !isFeedbackDetail;
+ $: isProofDetail = view === 'proofs' && Boolean($reportId);
+ $: isProofsList = view === 'proofs' && !isProofDetail;
  $: projectId = $pageUrl.searchParams.get('projectId') || (isFeedbackList ? user?.feedbackView?.projectId || '' : '');
  $: header = pageHeader(view, pathname);
 
@@ -46,6 +50,7 @@
   showReview = false;
   showNew = false;
   showNewProject = false;
+  showNewProof = false;
  });
 
  onMount(() => {
@@ -87,10 +92,18 @@
 <div class="dashboard">
  <ConfirmationDialog bind:this={confirmation} />
  <div class="app">
-  <AppHeader {branding} {view} {isFeedbackList} feedbackTotal={data.feedbackTotal}>
+  <AppHeader {branding} {view} {isFeedbackList} {isProofsList} feedbackTotal={data.feedbackTotal} proofsTotal={data.proofsTotal ?? 0}>
    <svelte:fragment slot="actions">
     {#if view === 'projects' && user.role === 'admin'}
      <button onclick={() => showNewProject = true}>New project</button>
+    {:else if view === 'proofs'}
+     <button
+      disabled={!projects.length}
+      onclick={() => {
+       reviewProject = projectId || projects[0]?._id || '';
+       showNewProof = true;
+      }}
+     >New proof</button>
     {:else if view === 'feedback'}
      {#if user.role === 'admin'}
       <button
@@ -109,8 +122,8 @@
    <ProfileMenu {user} siteOwner={data.siteOwner} active={view === 'settings'} />
   </AppHeader>
 
-  <main class="content" class:list-content={isFeedbackList || view === 'projects'} class:settings-content={view === 'settings'}>
-   {#if view !== 'settings' && !isFeedbackDetail}
+  <main class="content" class:list-content={isFeedbackList || isProofsList || view === 'projects'} class:settings-content={view === 'settings'}>
+   {#if view !== 'settings' && !isFeedbackDetail && !isProofDetail}
     <header class="page-header">
      <div>
       <h1>{header.heading ?? header.title}</h1>
@@ -134,6 +147,15 @@
  {/if}
  {#if showNewProject && user.role === 'admin'}
   <NewProject onClose={() => showNewProject = false} />
+ {/if}
+ {#if showNewProof}
+  <NewProof
+   canUpload={user.role === 'admin'}
+   {projects}
+   initialProject={reviewProject}
+   onClose={() => showNewProof = false}
+   onCreated={() => void invalidate('app:workspace')}
+  />
  {/if}
  {#if showNew}
   <NewFeedback
