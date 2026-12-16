@@ -8,6 +8,7 @@
  import type { Participant } from '../mentions';
  import {api} from './api';
  import UserAvatar from '../UserAvatar.svelte';
+ import { uploadCommentImage } from '../comment-image';
 
  export let reportId: string;
  export let mentionable: Participant[];
@@ -22,7 +23,12 @@
  const action = createFormAction();
  let comment = initialBody ?? '';
  let input: HTMLTextAreaElement;
+ let fileInput: HTMLInputElement;
  let preview = false;
+ let uploading = 0;
+ let uploadError = '';
+ let dragging = false;
+ let dragDepth = 0;
  $: previewId = initialBody !== undefined ? 'edit-preview' : replyingTo ? 'reply-preview' : 'comment-preview';
 
  onMount(() => {
@@ -48,11 +54,120 @@
  let menuOpen = false;
  let split: HTMLDivElement;
  let toggle: HTMLButtonElement;
- $: disabled = $action.busy || !comment.trim();
+ $: busy = $action.busy || uploading > 0;
+ $: disabled = busy || !comment.trim();
+
+ function insertMarkdown(snippet: string, start: number, end: number) {
+  const before = comment.slice(0, start);
+  const after = comment.slice(end);
+  const prefix = before && !before.endsWith('\n') ? '\n' : '';
+  const suffix = after && !after.startsWith('\n') ? '\n' : '';
+  const next = before + prefix + snippet + suffix + after;
+  if (next.length > 5000) {
+   throw new Error('Comment is too long to attach another image (5,000 characters max).');
+  }
+  comment = next;
+  return before.length + prefix.length + snippet.length;
+ }
+
+ async function attachImages(files: File[]) {
+  const images = files.filter(file => !file.type || file.type.startsWith('image/'));
+  if (!images.length) {
+   uploadError = 'Choose a PNG, JPEG, WebP, or GIF image.';
+   return;
+  }
+  uploadError = '';
+  const start = input && !preview ? (input.selectionStart ?? comment.length) : comment.length;
+  const end = input && !preview ? (input.selectionEnd ?? start) : start;
+  uploading += images.length;
+  const snippets: string[] = [];
+  const errors: string[] = [];
+  try {
+   for (const file of images) {
+    try {
+     const uploaded = await uploadCommentImage(file);
+     snippets.push(`![${uploaded.alt}](${uploaded.url})`);
+    } catch (cause) {
+     errors.push(cause instanceof Error ? cause.message : 'Could not upload image.');
+    } finally {
+     uploading = Math.max(0, uploading - 1);
+    }
+   }
+   if (snippets.length) {
+    try {
+     const cursor = insertMarkdown(snippets.join('\n'), start, end);
+     if (!preview && input) {
+      await tick();
+      input.focus();
+      input.setSelectionRange(cursor, cursor);
+     }
+    } catch (cause) {
+     errors.push(cause instanceof Error ? cause.message : 'Could not insert image.');
+    }
+   }
+   if (errors.length) uploadError = errors[0];
+  } finally {
+   uploading = 0;
+  }
+ }
+
+ function handleFileInput(event: Event) {
+  const target = event.currentTarget as HTMLInputElement;
+  const files = target.files ? Array.from(target.files) : [];
+  target.value = '';
+  if (files.length) void attachImages(files);
+ }
+
+ function handlePaste(event: ClipboardEvent) {
+  if (busy) return;
+  const items = Array.from(event.clipboardData?.items ?? []);
+  const files = items
+   .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+   .map(item => item.getAsFile())
+   .filter((file): file is File => !!file);
+  if (!files.length) return;
+  event.preventDefault();
+  void attachImages(files);
+ }
+
+ function hasDraggedFiles(event: DragEvent) {
+  return Array.from(event.dataTransfer?.types ?? []).includes('Files');
+ }
+
+ function handleDragEnter(event: DragEvent) {
+  if (!hasDraggedFiles(event) || busy) return;
+  event.preventDefault();
+  dragDepth++;
+  dragging = true;
+ }
+
+ function handleDragOver(event: DragEvent) {
+  if (!hasDraggedFiles(event) || busy) return;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+ }
+
+ function handleDragLeave(event: DragEvent) {
+  if (!dragging) return;
+  event.preventDefault();
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) dragging = false;
+ }
+
+ function handleDrop(event: DragEvent) {
+  if (!hasDraggedFiles(event)) return;
+  event.preventDefault();
+  dragDepth = 0;
+  dragging = false;
+  if (busy) return;
+  const files = Array.from(event.dataTransfer?.files ?? []);
+  if (files.length) void attachImages(files);
+ }
 
  function post(commentAction?: CommentAction) {
   menuOpen = false;
   if (disabled) return;
+  uploadError = '';
   action.run(async () => {
    await submit(comment, commentAction);
    preview = false;
@@ -93,15 +208,26 @@
 
 <svelte:window onpointerdown={closeOutside} onfocusin={closeOutside} />
 
-<form onsubmit={(event) => { event.preventDefault(); post(); }}>
+<form class:dragging onsubmit={(event) => { event.preventDefault(); post(); }}
+ ondragenter={handleDragEnter} ondragover={handleDragOver} ondragleave={handleDragLeave} ondrop={handleDrop}>
  <div class="editor-bar">
   <button type="button" aria-pressed={!preview} onclick={() => preview = false}>Write</button>
   <button type="button" aria-pressed={preview} onclick={showPreview}>Preview</button>
-  <small>Markdown supported</small>
+  <button type="button" class="attach-image" disabled={busy} onclick={() => fileInput.click()}>
+   <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+    <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.4" />
+    <circle cx="5.75" cy="6.25" r="1.1" fill="currentColor" />
+    <path d="M3.5 11.5 6.8 8.2a.8.8 0 0 1 1.1 0l1.4 1.4 1.3-1.3a.8.8 0 0 1 1.1 0L13 9.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+   </svg>
+   {uploading > 0 ? (uploading > 1 ? `Uploading ${uploading} images…` : 'Uploading image…') : 'Add image'}
+  </button>
+  <input bind:this={fileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onchange={handleFileInput} />
+  <small>Markdown &amp; images supported</small>
  </div>
  <label hidden={preview}>
   {#if initialBody !== undefined}Edit comment{:else if replyingTo}Replying to {replyingTo}{:else}<span class="sr-only">Add a comment</span>{/if}
-  <textarea bind:this={input} bind:value={comment} disabled={$action.busy} required maxlength="5000"
+  <textarea bind:this={input} bind:value={comment} disabled={busy} required maxlength="5000"
+   onpaste={handlePaste}
    rows={replyingTo ? 2 : 3} placeholder={replyingTo ? 'Write a reply…' : 'Add a comment…'}></textarea>
  </label>
  {#if preview}
@@ -125,7 +251,7 @@
  <div class="actions">
   <small>Type @ to tag a project participant.</small>
   {#if cancel}
-   <button type="button" class="secondary" onclick={cancel} disabled={$action.busy}>Cancel</button>
+   <button type="button" class="secondary" onclick={cancel} disabled={busy}>Cancel</button>
   {/if}
   {#if initialBody === undefined && !replyingTo && (allowChanges || allowApproval)}
    <div class="split" bind:this={split}>
@@ -154,7 +280,7 @@
    <button {disabled}>{initialBody !== undefined ? 'Save changes' : replyingTo ? 'Post reply' : 'Post comment'}</button>
   {/if}
  </div>
- <FormMessages error={$action.error} />
+ <FormMessages error={$action.error || uploadError} />
 </form>
 
 <style>
@@ -167,10 +293,16 @@
  }
 
  form:focus-within { border-color: var(--fn-focus); }
+ form.dragging {
+  border-color: var(--fn-accent);
+  border-style: dashed;
+  background: color-mix(in srgb, var(--fn-soft) 55%, var(--fn-canvas));
+ }
  .editor-bar {
   display: flex;
   align-items: center;
   gap: 4px;
+  flex-wrap: wrap;
   margin-bottom: 10px;
  }
  .editor-bar small { margin-left: auto; }
@@ -179,6 +311,14 @@
   color: var(--fn-muted);
   font-size: 13px;
   padding: 5px 9px;
+ }
+ .editor-bar .attach-image {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+ }
+ .editor-bar .attach-image:hover:not(:disabled) {
+  color: var(--fn-ink);
  }
  .editor-bar button[aria-pressed="true"] {
   background: var(--fn-surface);
