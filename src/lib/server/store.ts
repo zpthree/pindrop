@@ -480,18 +480,33 @@ export class Store {
   const reports=this.db.collection('reports').find({
    organizationId:project.organizationId,projectId:id,page:/^https?:\/\//,environment:{$ne:'review'},
    ...(project.shareWebsiteIssues===true?{}:{widgetPublic:true})
-  },{projection:{_id:0,page:1,title:1,status:1}}).sort({createdAt:-1,_id:-1});
+  },{projection:{_id:0,page:1,title:1,status:1,feedbackNumber:1,pin:1}}).sort({createdAt:-1,_id:-1});
   function pageKey(value:string){
    const url=new URL(value);
    return url.origin+url.pathname;
   }
   const current=pageKey(currentPage);
-  type Issue={title:string;status:string};
+  type WidgetPin={selector:string;x:number;y:number;width?:number;height?:number;scrollContent?:true;signature?:string};
+  type Issue={title:string;status:string;feedbackNumber?:number;pin?:WidgetPin};
+  function widgetPin(raw:any):WidgetPin|undefined{
+   if(!raw||typeof raw.selector!=='string'||!raw.selector||typeof raw.x!=='number'||typeof raw.y!=='number')return undefined;
+   const result:WidgetPin={selector:raw.selector,x:raw.x,y:raw.y};
+   if(typeof raw.width==='number'&&typeof raw.height==='number'&&raw.width>0&&raw.height>0){
+    result.width=raw.width;result.height=raw.height;
+    if(raw.scrollContent===true)result.scrollContent=true;
+   }
+   if(typeof raw.signature==='string'&&raw.signature)result.signature=raw.signature;
+   return result;
+  }
   const groups=new Map<string,Issue[]>([[current,[]]]);
   for await(const report of reports){
    const page=pageKey(report.page);
    if(!groups.has(page))groups.set(page,[]);
-   groups.get(page)!.push({title:report.title,status:report.status});
+   const item:Issue={title:report.title,status:report.status};
+   if(Number.isSafeInteger(report.feedbackNumber)&&report.feedbackNumber>0)item.feedbackNumber=report.feedbackNumber;
+   const pin=widgetPin(report.pin);
+   if(pin)item.pin=pin;
+   groups.get(page)!.push(item);
   }
   return Array.from(groups,([page,issues])=>({page,issues,current:page===current}));
  }

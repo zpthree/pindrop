@@ -390,6 +390,39 @@ try {
  await form.locator('button[type=submit]').first().click();
  await form.getByText('Thanks for your feedback!').waitFor({timeout:6000});
  console.log('PASS: widget blocks wrong page and preserves feedback draft');
+ // Verify Show/Hide pins and clickable issues in the widget.
+ await store.createReport(auth.user,{
+  projectId:String(other._id),page:siteUrl+'/first',title:'Pinned heading',environment:'production',
+  pin:{selector:'h1',x:0.5,y:0.5}
+ });
+ await store.createReport(auth.user,{
+  projectId:String(other._id),page:siteUrl+'/second',title:'Second page pin',environment:'production',
+  pin:{selector:'h1',x:0.5,y:0.5}
+ });
+ await site.goto(siteUrl+'/first');
+ await site.addScriptTag({url:origin+'/widget/'+other._id});
+ await launcher.waitFor();
+ await launcher.click();
+ const togglePins=form.getByRole('button',{name:/Show pins/});
+ await togglePins.waitFor({timeout:6000});
+ await togglePins.click();
+ await form.getByRole('button',{name:/Hide pins/}).waitFor();
+ const pagePin=site.locator('.page-pin').first();
+ await pagePin.waitFor({timeout:6000});
+ await form.getByRole('button',{name:/Hide pins/}).click();
+ await pagePin.waitFor({state:'detached',timeout:6000});
+ // Clicking a pinned issue on the current page focuses the pin and closes the drawer.
+ await form.getByRole('button',{name:'Issues',exact:true}).click();
+ await form.getByRole('link',{name:/Pinned heading/}).click();
+ await site.locator('.issue-pin').waitFor({state:'visible',timeout:6000});
+ assert.equal(await launcher.getAttribute('aria-expanded'),'false');
+ // Clicking a pinned issue on another page navigates to that page with the pin hash.
+ await launcher.click();
+ await form.getByRole('button',{name:'Issues',exact:true}).click();
+ await form.locator('summary').filter({hasText:'/second'}).click();
+ await form.getByRole('link',{name:/Second page pin/}).click();
+ await site.waitForURL((url:URL)=>url.pathname==='/second'&&url.hash.startsWith('#fieldnotes-pin='));
+ console.log('PASS: widget show/hide pins and clickable issues');
  console.log('PASS: dashboard filters, dialogs, review settings and theme preferences');
 }finally{fixture.close();await browser?.close();if(app&&app.exitCode===null&&app.signalCode===null){
   const done=once(app,'exit');app.kill('SIGTERM');await done;
