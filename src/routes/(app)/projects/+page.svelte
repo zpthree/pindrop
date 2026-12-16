@@ -21,7 +21,7 @@
   return invalidate('app:workspace');
  }
 
- async function updateProject(id: string, changes: { visitorFeedback?: boolean; shareWebsiteIssues?: boolean }) {
+ async function updateProject(id: string, changes: { visitorFeedback?: boolean; shareWebsiteIssues?: boolean; requireVisitorEmail?: boolean }) {
   await api('projects/' + id, 'PATCH', changes);
   await load();
  }
@@ -53,7 +53,7 @@
            }} />
           Allow feedback from anyone
          </label>
-         <small>Anyone can submit feedback. New widget summaries, page paths and statuses are public while enabled.</small>
+         <small>Anyone can submit feedback. Open widget summaries and page paths are public while enabled.</small>
          <label class="visitor-toggle">
           <input type="checkbox" checked={project.shareWebsiteIssues === true} disabled={$action.busy}
            onchange={event => {
@@ -61,7 +61,16 @@
             event.currentTarget.checked = project.shareWebsiteIssues === true;
             action.run(() => updateProject(id, { shareWebsiteIssues }));
            }} />
-          Also publish all other website issue summaries, paths and statuses in the widget
+          Also publish all other open website issue summaries and paths in the widget
+         </label>
+         <label class="visitor-toggle">
+          <input type="checkbox" checked={project.requireVisitorEmail === true} disabled={$action.busy}
+           onchange={event => {
+            const requireVisitorEmail = event.currentTarget.checked;
+            event.currentTarget.checked = project.requireVisitorEmail === true;
+            action.run(() => updateProject(id, { requireVisitorEmail }));
+           }} />
+          Require email in the feedback widget
          </label>
          {#if project.visitorFeedback}
           {@const embedCode = '<script data-fieldnotes-widget src="' + page.url.origin + '/widget/' + id + '?environment=production" defer></' + 'script>'}

@@ -52,6 +52,17 @@ test('area pins round trip through page links, PDF positions and viewport captur
  const pin={selector:'#target',signature:'BUTTON:Save',scrollContent:true as const,...area};
  assert.deepEqual(pinInput(pin),pin);
  assert.deepEqual(readIssueLocation(new URL(issueLocationUrl('https://example.test',pin,3)).hash),{...pin,feedbackNumber:3});
+ const id='a'.repeat(24);
+ const withEmail=issueLocationUrl('https://example.test',pin,3,{projectId:id,reportId:id,email:' User+Tag@Example.Test '});
+ assert.deepEqual(readIssueLocation(new URL(withEmail).hash),{...pin,feedbackNumber:3,projectId:id,reportId:id,email:'user+tag@example.test'});
+ const withoutEmail=issueLocationUrl('https://example.test',pin,3,{projectId:id,reportId:id});
+ assert.equal('email' in (readIssueLocation(new URL(withoutEmail).hash) as Record<string,unknown>),false);
+ const blankEmail=issueLocationUrl('https://example.test',pin,3,{projectId:id,reportId:id,email:'   '});
+ assert.deepEqual(readIssueLocation(new URL(blankEmail).hash),{...pin,feedbackNumber:3,projectId:id,reportId:id});
+ assert.deepEqual(
+  readIssueLocation('#fieldnotes-pin='+encodeURIComponent(JSON.stringify({selector:'#target',x:.5,y:.5,email:'not-an-email'}))),
+  {selector:'#target',x:.5,y:.5}
+ );
  const pdf={...area,pageNumber:2,documentId:'a'.repeat(64)};
  assert.deepEqual(pdfPinInput(pdf),pdf);
  assert.deepEqual(screenshotPinInput(pdf),area);

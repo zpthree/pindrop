@@ -24,7 +24,7 @@ export const load:PageServerLoad=async({params,url,setHeaders,depends})=>{
    scoped.findActiveProofForPage(params.id,page,review)
   ]);
   const activeProof=foundProof?{title:String(foundProof.title||'')}:null;
-  return {issueGroups,activeProof,branding,review,projectId:params.id,projectName:project.name,page,parentOrigin,embedded,environment,reviewerEmail:reviewEmailHint(url),captureSupported:url.searchParams.get('capture')==='1'};
+  return {issueGroups,activeProof,branding,review,projectId:params.id,projectName:project.name,page,parentOrigin,embedded,environment,reviewerEmail:reviewEmailHint(url),requireEmail:review!==null||project.requireVisitorEmail===true,captureSupported:url.searchParams.get('capture')==='1'};
  }catch(cause){
   if(cause instanceof Problem)error(cause.status,cause.message);
   error(503,'Feedback is temporarily unavailable. Please try again later.');

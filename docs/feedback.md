@@ -21,11 +21,11 @@ Save the full page URL on the report. pindrop ignores the fragment after `#` whe
 2. Select **Copy embed code** and add the script to the HTML of your website. Set the `environment` query parameter on the script `src` (for example `?environment=staging`) to tag reports from non-production deployments; omitting it defaults to `production`.
 3. Visit that site, open the feedback button, and send a test note. Check **All feedback** for the report.
 
-Visitors supply an email address and a summary. They can add their name, details, a pin, and an optional screenshot. The form remembers their email and name in browser storage when available. Visitor addresses are unverified. Visitors cannot browse the inbox or be assigned reports.
+Visitors supply a summary and can optionally add an email address, their name, details, a pin, and a screenshot. The form remembers their email and name in browser storage when available. Visitor addresses are unverified. Visitors cannot browse the inbox or be assigned reports.
 
-The widget’s **Issues** view groups public summaries and statuses by website and path, ignoring query strings. It opens the current page first, and selecting an issue jumps to that page or pinned spot on the site. Use **Show pins** / **Hide pins** in the widget to display or hide pinned issues on the current page. New widget submissions appear automatically. The widget does not list review feedback or local files, and keeps details, screenshots and contact fields private.
+The widget’s **Issues** view groups open public summaries by website and path, ignoring query strings. It opens the current page first, and selecting an issue jumps to that page or pinned spot on the site. Use **Show pins** / **Hide pins** in the widget to display or hide pinned issues on the current page. New widget submissions appear automatically. The widget does not list review feedback or local files, and keeps details, screenshots and contact fields private.
 
-In **Projects → Visitor feedback**, admins can also publish summaries, paths and statuses for all other website issues. This option starts checked for new projects and unchecked for existing projects. Check summaries and paths for sensitive information before enabling sharing. Turning off visitor feedback hides the list.
+In **Projects → Visitor feedback**, admins can turn on **Require email in the feedback widget** (unchecked by default for new and existing projects) and publish summaries and paths for all other open website issues (checked by default for new projects and unchecked for existing projects). Check summaries and paths for sensitive information before enabling sharing. Turning off visitor feedback hides the list.
 
 Visitors must be able to reach the widget script and feedback form through your proxy. The site's content security policy must allow scripts and frames from your pindrop origin. Disabling visitor feedback stops public widget submissions. Review guides remain active until revoked or expired.
 
@@ -33,12 +33,12 @@ Visitors must be able to reach the widget script and feedback form through your 
 
 Admins can select **Request review** from **All feedback** or a project's actions menu.
 
-1. Choose a project. Add up to 20 pages and files combined. Enter website URLs, file URLs, or absolute file paths, one per line. Reviewers use **Leave feedback** in the guide, so you can request reviews of third-party sites without installing a script or configuring project URLs. For local paths, reviewers need access to the same location.
+1. Choose a project. Add up to 20 pages and files combined. Enter website URLs, file URLs, or absolute file paths, one per line. Reviewers open the linked pages or files to leave feedback directly, so you can request reviews of third-party sites without installing a script or configuring project URLs. For local paths, reviewers need access to the same location.
 2. Use **Add files** for PNG, JPEG, GIF, WebP, or PDF uploads up to 10 MiB each. A display name changes the label in the guide and email. Downloads retain the original filename.
 3. Enter up to 20 reviewers’ email addresses and optional notes. Choose 1, 3, 7, or 28 days of access, or **Until revoked** for a guide with no expiration date. The default is 3 days.
 4. Preview the message, then select **Send review email**. Check the delivery results. For a link you can share with several people, use **Copy review link**.
 
-Each emailed link includes the recipient's email to prefill the form. **Copy review link** includes the address for a single reviewer and omits it for multiple reviewers. Anyone who receives a working link can view the included files and submit feedback. For PDFs, include the page number in the note.
+Each emailed link includes the recipient's email to prefill the form. When visitor feedback is enabled for the project, website links in review emails, review guides, proofs, and inbox reports also include the reviewer's or signed-in member's email in the URL fragment so the widget can prefill it. **Copy review link** includes the address for a single reviewer and omits it for multiple reviewers. Anyone who receives a working link can view the included files and submit feedback. For PDFs, include the page number in the note.
 
 Revoke a link under **Organization settings → Review guides**. Removing a teammate does not revoke a shared link. Removing an upload from a draft or letting a guide expire leaves the stored file in MongoDB.
 

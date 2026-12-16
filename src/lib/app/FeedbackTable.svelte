@@ -108,7 +108,7 @@
         <span use:urlTooltip id={`url-${report._id}`} class="url-tooltip" role="tooltip" popover="manual">{report.page}</span>
        {/if}
        {#if report.involvement}
-        <small>{Object.entries(report.involvement).filter(([,included])=>included).map(([key])=>labels[key]).join(' · ')}{#if report.visitorSubmitted} · Email unverified{/if}</small>
+        <small>{Object.entries(report.involvement).filter(([,included])=>included).map(([key])=>labels[key]).join(' · ')}{#if report.visitorSubmitted} · {reporter?.hasContactEmail === false ? 'No email provided' : 'Email unverified'}{/if}</small>
        {/if}
       </th>
       <td class="report-date-cell"><time datetime={report.createdAt}>{formatDate(report.createdAt)}</time></td>

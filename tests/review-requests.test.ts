@@ -5,6 +5,8 @@ import {MongoMemoryServer} from 'mongodb-memory-server';
 import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store,hash} from '../src/lib/server/store.js';
+import {reviewEmailText,reviewPageHref} from '../src/lib/review-email.js';
+import {reviewEmailHtml} from '../src/lib/email-html.js';
 
 function links(html:string,origin:string){
  return [...html.matchAll(/href="([^"]+)"/g)].map(match=>new URL(match[1].replaceAll('&amp;','&'),origin));
@@ -52,6 +54,9 @@ test('review emails validate pages, capture separate deliveries and provide revo
    const personalized=links(mail[index].HTML,origin).find(url=>url.pathname==='/join/'+token)!;
    assert.equal(personalized.searchParams.get('email'),email);
    assert.ok(mail[index].Text.includes(personalized.href));
+   const expectedHashedPages=payload.pages.map(page=>page+'#fieldnotes-email='+encodeURIComponent(email));
+   assert.deepEqual(links(mail[index].HTML,origin).filter(url=>url.origin==='https://website.test').map(url=>url.href),expectedHashedPages);
+   for(const hashed of expectedHashedPages)assert.ok(mail[index].Text.includes(hashed));
    const guideHtml=await (await fetch(personalized)).text();
    const otherEmail=payload.recipients[1-index];
    for(const content of [mail[index].HTML,mail[index].Text,guideHtml]){
@@ -191,6 +196,15 @@ test('review emails validate pages, capture separate deliveries and provide revo
   const uploadInvite=await store.invitation(uploadToken);await store.revokeInvitation(admin.user,String(uploadInvite!._id));
   assert.equal((await fetch(content+'?review='+uploadToken)).status,410);
   assert.equal((await fetch(fileUrl,{method:'POST',headers:{Origin:origin},body:new URLSearchParams({title:'Revoked'})})).status,410);
+  await store.setVisitorFeedback(admin.user,id,true);
+  const mixedEnabled=await post({...payload,pages:[payload.pages[0],uploaded.page,file],recipients:[fileEmail]});
+  assert.equal(mixedEnabled.status,201);
+  assert.deepEqual(
+   links(mail.at(-1).HTML,origin).filter(url=>url.origin==='https://website.test').map(url=>url.href),
+   [payload.pages[0]+'#fieldnotes-email='+encodeURIComponent(fileEmail)]
+  );
+  assert.ok(!mail.at(-1).HTML.includes(uploaded.page));
+  assert.ok(!mail.at(-1).Text.includes(uploaded.page));
   await store.setVisitorFeedback(admin.user,id,false);
   const privatePages=await post({...payload,hours:'until-revoked',pages:[payload.pages[0],file,'/shared/A #1.pdf','D:\\Shared\\Sample catalog_2027.pdf',uploaded.page]});
   assert.equal(privatePages.status,201);
@@ -198,6 +212,8 @@ test('review emails validate pages, capture separate deliveries and provide revo
   const privateHtml=await (await fetch(privateGuide.url)).text();
   assert.equal(privateGuide.expiresAt,null);
   for(const content of [privateHtml,mail.at(-1).Text,mail.at(-1).HTML])assert.match(content,/available until revoked/);
+  assert.deepEqual(links(mail.at(-1).HTML,origin).filter(url=>url.origin==='https://website.test').map(url=>url.href),[payload.pages[0]]);
+  assert.ok(!mail.at(-1).Text.includes('#fieldnotes-email='));
   const review=new URL(privateGuide.url).pathname.split('/').at(-1)!;
   const formPages=[payload.pages[0],file,'file:///shared/A%20%231.pdf'];
   assert.equal(links(privateHtml,origin).filter(url=>url.pathname==='/feedback/'+id).length,0);
@@ -237,4 +253,38 @@ test('review emails validate pages, capture separate deliveries and provide revo
   if(app.exitCode===null){const done=new Promise(resolve=>app.once('exit',resolve));app.kill('SIGTERM');await done;}
   capture.close();await client.close();await mongo.stop();
  }
+});
+
+test('reviewPageHref, reviewEmailText, and reviewEmailHtml handle edge cases consistently',()=>{
+ assert.equal(reviewPageHref('https://site.test/page','alex+1@example.test',true),'https://site.test/page#fieldnotes-email=alex%2B1%40example.test');
+ assert.equal(reviewPageHref('https://site.test/page','  Alex@Example.Test ',true),'https://site.test/page#fieldnotes-email=alex%40example.test');
+ assert.equal(reviewPageHref('https://site.test/page','   ',true),'https://site.test/page');
+ assert.equal(reviewPageHref('https://site.test/page#section','alex@example.test',true),'https://site.test/page#section');
+ assert.equal(reviewPageHref('https://site.test/page','alex@example.test',false),'https://site.test/page');
+ assert.equal(reviewPageHref('file:///shared/spec.pdf','alex@example.test',true),'file:///shared/spec.pdf');
+ assert.equal(reviewPageHref('not a url','alex@example.test',true),'not a url');
+
+ const review={
+  projectName:'Site',
+  pages:['https://site.test/a','https://site.test/b','/files/123'],
+  pageLabels:['https://site.test/a','https://site.test/b','Spec.pdf'],
+  pageLinks:['https://site.test/a#fieldnotes-email=a%40b.test','','javascript:alert(1)'],
+  notes:'',
+  reviewUrl:'https://app.test/join/tok',
+  expiresAt:null
+ };
+ const text=reviewEmailText(review);
+ assert.ok(text.includes('1. https://site.test/a#fieldnotes-email=a%40b.test'));
+ assert.ok(text.includes('2. https://site.test/b'));
+ assert.ok(text.includes('3. Spec.pdf'));
+ assert.ok(!text.includes('javascript:'));
+
+ const sentHtml=reviewEmailHtml(review,false);
+ assert.match(sentHtml,/href="https:\/\/site\.test\/a#fieldnotes-email=a%40b\.test"/);
+ assert.ok(!sentHtml.includes('javascript:'));
+
+ const previewHtml=reviewEmailHtml(review,true);
+ assert.doesNotMatch(previewHtml,/href="https:\/\/site\.test/);
+ assert.match(previewHtml,/<a style="color:[^"]+text-decoration:underline">https:\/\/site\.test\/a<\/a>/);
+ assert.match(previewHtml,/<li[^>]*>Spec\.pdf<\/li>/);
 });

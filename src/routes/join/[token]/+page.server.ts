@@ -2,6 +2,7 @@ import {DEFAULT_BRANDING} from '#lib/branding.ts';
 import {error} from '@sveltejs/kit';
 import {getStore} from '#lib/server/db.ts';
 import {reviewEmailHint} from '#lib/server/policy.ts';
+import {reviewPageHref} from '#lib/review-email.ts';
 import {reviewUploadId,canReviewPages} from '#lib/server/store.ts';
 import type {PageServerLoad} from './$types';
 export const load:PageServerLoad=async({params,url,setHeaders})=>{
@@ -23,16 +24,7 @@ export const load:PageServerLoad=async({params,url,setHeaders})=>{
    if(email)query.set('email',email);
    return {uploaded:true,link:'/files/'+id+'?'+query,label:String(fileLabels[id]||'Uploaded file')};
   }
-  let link=page;
-  if(email&&project.visitorFeedback){
-   try{
-    const target=new URL(page);
-    if((target.protocol==='http:'||target.protocol==='https:')&&!target.hash){
-     target.hash='fieldnotes-email='+encodeURIComponent(email);
-     link=target.href;
-    }
-   }catch{}
-  }
+  const link=reviewPageHref(page,email,project.visitorFeedback===true);
   return {uploaded:false,link,label:page};
  });
  return {

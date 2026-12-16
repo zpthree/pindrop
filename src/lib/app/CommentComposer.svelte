@@ -215,10 +215,8 @@
   <button type="button" aria-pressed={!preview} onclick={() => preview = false}>Write</button>
   <button type="button" aria-pressed={preview} onclick={showPreview}>Preview</button>
   <button type="button" class="attach-image" disabled={busy} onclick={() => fileInput.click()}>
-   <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-    <rect x="2" y="2.5" width="12" height="11" rx="2" stroke="currentColor" stroke-width="1.4" />
-    <circle cx="5.75" cy="6.25" r="1.1" fill="currentColor" />
-    <path d="M3.5 11.5 6.8 8.2a.8.8 0 0 1 1.1 0l1.4 1.4 1.3-1.3a.8.8 0 0 1 1.1 0L13 9.6" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" />
+   <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true">
+    <path stroke-linecap="round" stroke-linejoin="round" d="m2.25 15.75 5.159-5.159a2.25 2.25 0 0 1 3.182 0l5.159 5.159m-1.5-1.5 1.409-1.409a2.25 2.25 0 0 1 3.182 0l2.909 2.909m-18 3.75h16.5a1.5 1.5 0 0 0 1.5-1.5V6a1.5 1.5 0 0 0-1.5-1.5H3.75A1.5 1.5 0 0 0 2.25 6v12a1.5 1.5 0 0 0 1.5 1.5Zm10.5-11.25h.008v.008h-.008V8.25Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z" />
    </svg>
    {uploading > 0 ? (uploading > 1 ? `Uploading ${uploading} images…` : 'Uploading image…') : 'Add image'}
   </button>

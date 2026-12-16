@@ -1,4 +1,17 @@
-export type ReviewEmail={projectName:string;pages:string[];pageLabels?:string[];notes:string;reviewUrl:string;expiresAt:string|null;uploadedFiles?:boolean;filesOnly?:boolean;appName?:string};
+export type ReviewEmail={projectName:string;pages:string[];pageLabels?:string[];pageLinks?:(string|null)[];notes:string;reviewUrl:string;expiresAt:string|null;uploadedFiles?:boolean;filesOnly?:boolean;appName?:string};
+
+export function reviewPageHref(page: string, email?: string, visitorFeedback = false): string {
+ const trimmed = email?.trim().toLowerCase();
+ if (!trimmed || !visitorFeedback) return page;
+ try {
+  const target = new URL(page);
+  if ((target.protocol === 'http:' || target.protocol === 'https:') && !target.hash) {
+   target.hash = 'fieldnotes-email=' + encodeURIComponent(trimmed);
+   return target.href;
+  }
+ } catch {}
+ return page;
+}
 
 export function reviewInstructions(review: ReviewEmail) {
  const localFiles = review.pages.some(page => page.startsWith('file:'))
@@ -17,10 +30,15 @@ export function reviewInstructions(review: ReviewEmail) {
 
 export function reviewEmailText(review: ReviewEmail) {
  const {localFiles, uploadedFiles, steps} = reviewInstructions(review);
- const numbered = (items: string[]) => items.map((item, i) => `${i+1}. ${item}`).join('\n');
+ const labels = review.pageLabels ?? review.pages;
+ const items = labels.map((label, i) => {
+  const link = review.pageLinks?.[i];
+  return link && /^https?:\/\//i.test(link) ? link : label;
+ });
+ const numbered = (list: string[]) => list.map((item, i) => `${i+1}. ${item}`).join('\n');
  return [
   `Please review these pages for ${review.projectName}:`,
-  numbered(review.pageLabels??review.pages),
+  numbered(items),
   localFiles,
   review.notes && `What to review\n${review.notes}`,
   `How to leave feedback\nOpen the review guide:\n${review.reviewUrl}`,
