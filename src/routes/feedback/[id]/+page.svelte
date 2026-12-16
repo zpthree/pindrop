@@ -33,7 +33,9 @@
  let attachment:Capture|undefined;
  let pin:PagePin|null=null;
  let picking=false,capturing=false,captureId=0,captureTimer:number|undefined;
- let email:string=data.reviewerEmail,name='',title='',description='',busy=false,message='',sent=false,sentWithScreenshot=false;
+ let email:string=data.reviewerEmail,name='',title='',description='',busy=false,message='',sent=false,sentWithScreenshot=false,sentAsProofComment=false;
+ let separateIssue=false,requireChanges=false;
+ $: isProofCommentMode=Boolean(data.activeProof)&&!separateIssue&&!pin&&!attachment;
  function contactKey(){return 'fieldnotes-visitor:'+data.projectId+':'+data.parentOrigin;}
  function rememberContact(email:string,name:string){
   try{
@@ -146,12 +148,13 @@
   busy=true;message='';
   try{
    if(canPin)await verifyHostPage();
-   const response=await fetch((data.review?'/api/review-feedback/':'/api/visitor-feedback/')+data.projectId,{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({widgetPublic:!!data.issueGroups,review:data.review,page:data.page,environment:data.environment,email,name,title,description,pin,...image})});
+   const response=await fetch((data.review?'/api/review-feedback/':'/api/visitor-feedback/')+data.projectId,{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({widgetPublic:!!data.issueGroups,review:data.review,page:data.page,environment:data.environment,email,name,title,description,pin,separateIssue,requireChanges:isProofCommentMode&&requireChanges,...image})});
+   const result=await response.json().catch(()=>null);
    if(!response.ok){
-    const result=await response.json().catch(()=>null);
     throw new Error(result?.error||(response.status===413?'The server rejected the screenshot size. Remove the screenshot, then try capturing with a smaller browser window.':'Could not send feedback. Try again.'));
    }
-   sentWithScreenshot=!!image;sent=true;title='';description='';attachment=undefined;clearPin();
+   sentAsProofComment=result?.kind==='proof_comment';
+   sentWithScreenshot=!!image;sent=true;title='';description='';separateIssue=false;requireChanges=false;attachment=undefined;clearPin();
    if(data.issueGroups){
     await invalidate('widget:issues');
     await tick();
@@ -208,7 +211,7 @@
  {/if}
  <div hidden={showingIssues}>
  {#if sent}
-  <h1>Thanks for your feedback!</h1><p role="status">{sentWithScreenshot?'Your feedback and screenshot have been sent to the team.':'Your feedback has been sent to the team.'}</p>
+  <h1>Thanks for your feedback!</h1><p role="status">{sentAsProofComment?'Your comment has been added to the proof.':sentWithScreenshot?'Your feedback and screenshot have been sent to the team.':'Your feedback has been sent to the team.'}</p>
   <button onclick={()=>sent=false}>Leave more feedback</button>
  {:else}
   {#if data.review}
@@ -226,11 +229,29 @@
      <span role="status">{pin?'Pin selected.':''}</span>
     </div>
    {/if}
+   {#if data.activeProof}
+    <div class="proof-banner">
+     <p>
+      <strong>Proof: {data.activeProof.title}</strong>
+      {#if separateIssue}
+       — This will be created as a separate issue outside this proof.
+      {:else if pin || attachment}
+       — Pinned feedback will be linked as an issue on this proof.
+      {:else}
+       — Feedback without a pin or screenshot will be added as a comment on this proof.
+      {/if}
+     </p>
+     {#if isProofCommentMode}
+      <label class="proof-check"><input type="checkbox" bind:checked={requireChanges}/><span>Require changes on this proof</span></label>
+     {/if}
+     <label class="proof-check"><input type="checkbox" bind:checked={separateIssue}/><span>Add as a separate issue</span></label>
+    </div>
+   {/if}
    {#if !data.review&&!data.page.startsWith('file:')}
     <small>Your summary, page path and issue status {data.issueGroups?'will':'may'} be public. Keep personal information out of the summary.</small>
    {/if}
    <label>Summary<input bind:value={title} required maxlength="200" placeholder="What would you like us to know?"/></label>
-   <label>Details <span>(optional)</span><textarea bind:value={description} maxlength="10000" rows="4" placeholder="A little context helps."></textarea></label>
+   <label>Details <span>(optional)</span><textarea bind:value={description} maxlength={isProofCommentMode ? 4500 : 10000} rows="4" placeholder="A little context helps."></textarea></label>
    <label>Email<input type="email" bind:value={email} required maxlength="254" autocomplete="email" oninput={(event)=>rememberContact(event.currentTarget.value,name)}/></label>
    <label>Your name <span>(optional)</span><input bind:value={name} maxlength="80" autocomplete="name" oninput={(event)=>rememberContact(email,event.currentTarget.value)}/></label>
    {#if attachment}
@@ -271,6 +292,12 @@
  li small{margin-top:3px;color:var(--fn-accent-ink)}
  .pin-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:16px}
  .pin-controls button{background:var(--fn-soft);color:var(--fn-accent-ink)}
+ .proof-banner{margin:14px 0;padding:12px;border:1px solid var(--fn-border);border-radius:8px;background:var(--fn-soft)}
+ .proof-banner p{margin:0 0 8px;color:var(--fn-body);font-size:12.5px}
+ .proof-banner strong{color:var(--fn-ink)}
+ .proof-check{display:flex;align-items:center;gap:8px;margin:6px 0 0;font-weight:500;font-size:12.5px;color:var(--fn-ink);cursor:pointer}
+ .proof-check input{width:16px;height:16px;margin:0;flex:none;accent-color:var(--fn-accent)}
+ .proof-check span{color:var(--fn-ink)}
  .review-page{overflow-wrap:anywhere}
  .capture-help{margin-top:8px}
  form>button.without-screenshot{margin-top:8px;background:var(--fn-soft);color:var(--fn-accent-ink)}

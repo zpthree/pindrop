@@ -20,9 +20,6 @@
    {#each data.reviewPages as page}
     <li>
      <PageLink url={page.link} label={page.label}/>
-     {#if !page.uploaded && data.canReviewPages}
-      <p><a class="button" href={page.feedbackUrl} target="_blank" rel="noreferrer">Leave feedback</a></p>
-     {/if}
     </li>
    {/each}
   </ol>
@@ -35,7 +32,7 @@
    <h2>How to leave feedback</h2>
    <ol>
     <li>Open a page above and review it.</li>
-    <li>Return here and select <b>Leave feedback</b> beside the page or file.</li>
+    <li>Leave feedback directly on the page or file.</li>
     <li>Write a summary, add any useful details, and send it to the team.</li>
    </ol>
    <p>No account is required. Your name is optional.</p>
@@ -48,4 +45,4 @@
 <SiteFooter />
 </div>
 <style>.appearance{display:flex;justify-content:center;padding:16px 0}
-.review-notes{white-space:pre-wrap}:global(body){margin:0;background:var(--fn-canvas);color:var(--fn-ink);font:16px/1.65 system-ui}main{max-width:720px;padding-block:48px}.brand{font-size:24px;font-weight:750;color:var(--fn-ink)}h1{line-height:1.2;font-size:38px}h2{margin:0 0 12px}p,li{color:var(--fn-body)}section{position:relative;background:var(--fn-surface);padding:28px;border:1px solid var(--fn-border);border-radius:var(--fn-radius);margin:24px 0}.button{display:inline-block;overflow-wrap:anywhere;background:var(--fn-accent);color:var(--fn-accent-contrast,white);padding:11px 18px;border:0;border-radius:var(--fn-radius);font:inherit;text-decoration:none;cursor:pointer}li{margin:10px 0}</style>
+.review-notes{white-space:pre-wrap}:global(body){margin:0;background:var(--fn-canvas);color:var(--fn-ink);font:16px/1.65 system-ui}main{max-width:720px;padding-block:48px}.brand{font-size:24px;font-weight:750;color:var(--fn-ink)}h1{line-height:1.2;font-size:38px}h2{margin:0 0 12px}p,li{color:var(--fn-body)}section{position:relative;background:var(--fn-surface);padding:28px;border:1px solid var(--fn-border);border-radius:var(--fn-radius);margin:24px 0}li{margin:12px 0}</style>

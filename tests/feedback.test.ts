@@ -70,7 +70,7 @@ test('real Mongo: scoped revocable devices, reports, combined filters, screensho
  await assert.rejects(()=>store.updateReport(admin,String(pdf._id),{pdfPin:{...pdfPin,pageNumber:3}}),/set when feedback/);
  await assert.rejects(()=>store.createReport(member,{projectId:String(project._id),title:'Bad PDF',page:'file:///D:/Shared/Book.pdf',environment:'staging',pdfPin}),/screenshot/);
 
- await assert.rejects(()=>store.updateReport(admin,String(report._id),{}),/Provide status or assignees/);
+ await assert.rejects(()=>store.updateReport(admin,String(report._id),{}),/Provide status, proof, or assignees/);
  const reportId=String(report._id);
  await store.db.collection('comments').insertMany(Array.from({length:300},(_,i)=>({
   ...store.scope,reportId,authorId:String(member._id),body:'Older comment '+i,createdAt:new Date(0)

@@ -302,10 +302,13 @@ export class Organizations {
     const userId = String(account._id);
     await this.db.collection('sessions').deleteMany({ userId: account._id });
     await this.db.collection('notifications').updateMany({ organizationId: id, recipientId: userId, 'delivery.dueAt': { $exists: true } }, { $unset: { delivery: '' } });
-    await this.db.collection<{ organizationId: string; status: string; requiredApproverIds?: string[]; approvals?: { userId: string }[] }>('reports').updateMany(
-     { organizationId: id, status: { $ne: 'resolved' }, requiredApproverIds: userId },
-     { $pull: { requiredApproverIds: userId, approvals: { userId } } }
-    );
+    type ApprovalRecord = { organizationId: string; status: string; requiredApproverIds?: string[]; approvals?: { userId: string }[] };
+    for (const collection of ['reports', 'proofs']) {
+     await this.db.collection<ApprovalRecord>(collection).updateMany(
+      { organizationId: id, status: { $ne: 'resolved' }, requiredApproverIds: userId },
+      { $pull: { requiredApproverIds: userId, approvals: { userId } } }
+     );
+    }
    }
    if (account) await this.db.collection('apiKeys').updateMany(
     { organizationId: id, createdBy: account._id, revokedAt: { $exists: false } }, { $set: { revokedAt: new Date() }, $unset: { mcpSlot: '' } });
