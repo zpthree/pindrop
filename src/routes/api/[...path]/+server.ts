@@ -97,6 +97,19 @@ const handler:RequestHandler=async(event)=>{
     :await store.submitVisitorFeedback(feedback[2],body);
    return reply(outcome?.kind==='proof_comment'?{ok:true,kind:'proof_comment'}:{ok:true},201);
   }
+  const widgetIssue=/^visitor-feedback\/([a-f0-9]{24})\/issues\/([a-f0-9]{24})(\/comments)?$/.exec(path);
+  if(widgetIssue){
+   const [,projectId,reportId,commentsPath]=widgetIssue;
+   if(!commentsPath&&method==='GET'){
+    await store.rate(`visitor-issue-read:${event.getClientAddress()}`,120,15*60e3);
+    return reply(await store.widgetIssueDetail(projectId,reportId));
+   }
+   if(commentsPath&&method==='POST'){
+    await store.rate(`visitor-feedback:${event.getClientAddress()}`,20,15*60e3);
+    await store.rate(`visitor-project:${projectId}`,100,15*60e3);
+    return reply(await store.submitWidgetComment(projectId,reportId,body),201);
+   }
+  }
   const identity=deviceOrigin?await deviceIdentity(root,request):await root.identity(session);
   if(!identity)throw new Problem(401,'Authentication required');
   const user=identity.user;

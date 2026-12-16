@@ -1,6 +1,6 @@
 import type {Kind} from '../notification-settings.js';
 import {emailDueAt,schedules} from './notification-email.js';
-import {mentionParts,mentionTokens,type Participant} from '../mentions.js';
+import {mentionIndex,mentionParts,mentionTokens,type Participant} from '../mentions.js';
 import {reviewTarget} from '../review-target.js';
 import {commentMentionText} from '../comment-markdown.js';
 import {defaultReviewHours,reviewGuideDays,reviewExpiry} from '../review-duration.js';
@@ -650,35 +650,166 @@ export class Store {
   const reports=this.db.collection('reports').find({
    organizationId:project.organizationId,projectId:id,page:/^https?:\/\//,environment:{$ne:'review'},status:{$ne:'resolved'},
    ...(project.shareWebsiteIssues===true?{}:{widgetPublic:true})
-  },{projection:{_id:0,page:1,title:1,feedbackNumber:1,pin:1}}).sort({createdAt:-1,_id:-1});
+  },{projection:{_id:1,page:1,title:1,feedbackNumber:1,pin:1}}).sort({createdAt:-1,_id:-1});
   function pageKey(value:string){
    const url=new URL(value);
    return url.origin+url.pathname;
   }
   const current=pageKey(currentPage);
   type WidgetPin={selector:string;x:number;y:number;width?:number;height?:number;scrollContent?:true;signature?:string};
-  type Issue={title:string;feedbackNumber?:number;pin?:WidgetPin};
-  function widgetPin(raw:any):WidgetPin|undefined{
-   if(!raw||typeof raw.selector!=='string'||!raw.selector||typeof raw.x!=='number'||typeof raw.y!=='number')return undefined;
-   const result:WidgetPin={selector:raw.selector,x:raw.x,y:raw.y};
-   if(typeof raw.width==='number'&&typeof raw.height==='number'&&raw.width>0&&raw.height>0){
-    result.width=raw.width;result.height=raw.height;
-    if(raw.scrollContent===true)result.scrollContent=true;
-   }
-   if(typeof raw.signature==='string'&&raw.signature)result.signature=raw.signature;
-   return result;
-  }
+  type Issue={id:string;title:string;feedbackNumber?:number;pin?:WidgetPin};
   const groups=new Map<string,Issue[]>([[current,[]]]);
   for await(const report of reports){
    const page=pageKey(report.page);
    if(!groups.has(page))groups.set(page,[]);
-   const item:Issue={title:report.title};
+   const item:Issue={id:String(report._id),title:report.title};
    if(Number.isSafeInteger(report.feedbackNumber)&&report.feedbackNumber>0)item.feedbackNumber=report.feedbackNumber;
-   const pin=widgetPin(report.pin);
+   const pin=this.widgetPin(report.pin);
    if(pin)item.pin=pin;
    groups.get(page)!.push(item);
   }
   return Array.from(groups,([page,issues])=>({page,issues,current:page===current}));
+ }
+ private widgetPin(raw:any){
+  if(!raw||typeof raw.selector!=='string'||!raw.selector||typeof raw.x!=='number'||typeof raw.y!=='number')return undefined;
+  const result:{selector:string;x:number;y:number;width?:number;height?:number;scrollContent?:true;signature?:string}={selector:raw.selector,x:raw.x,y:raw.y};
+  if(typeof raw.width==='number'&&typeof raw.height==='number'&&raw.width>0&&raw.height>0){
+   result.width=raw.width;result.height=raw.height;
+   if(raw.scrollContent===true)result.scrollContent=true;
+  }
+  if(typeof raw.signature==='string'&&raw.signature)result.signature=raw.signature;
+  return result;
+ }
+ private async widgetReport(projectId:string,reportId:string){
+  const project=await this.visitorProject(projectId);
+  const report=await this.db.collection('reports').findOne({
+   organizationId:project.organizationId,_id:oid(reportId),projectId,
+   page:/^https?:\/\//,environment:{$ne:'review'},status:{$ne:'resolved'},
+   ...(project.shareWebsiteIssues===true?{}:{widgetPublic:true})
+  },{projection:{screenshot:0}});
+  if(!report)throw new Problem(404,'Issue not found');
+  return {project,report};
+ }
+ private widgetAuthorName(user:User|undefined,publicAuthorName?:unknown){
+  if(typeof publicAuthorName==='string'&&publicAuthorName.trim())return publicAuthorName.trim();
+  if(!user||user.guest)return 'Guest';
+  const fullName=[user.firstName,user.lastName].filter(Boolean).join(' ').trim();
+  return user.name||fullName||'Team member';
+ }
+ private sanitizeWidgetBody(body:string,mentions:any[]=[],accountsById=new Map<string,User>()){
+  let result=body;
+  if(mentions.length){
+   const index=mentionIndex(mentions);
+   if(index.size){
+    const chunks:string[]=[];
+    let cursor=0;
+    for(const {start,text,key} of mentionTokens(result)){
+     if(start<cursor)continue;
+     const person:any=index.get(key);
+     if(!person)continue;
+     if(start>cursor)chunks.push(result.slice(cursor,start));
+     const safe=person.guest
+      ?'Guest'
+      :this.widgetAuthorName(accountsById.get(person._id),
+        [person.firstName,person.lastName].filter(Boolean).join(' ').trim()||undefined);
+     chunks.push('@'+safe);
+     cursor=start+text.length+1;
+    }
+    if(cursor>0){
+     if(cursor<result.length)chunks.push(result.slice(cursor));
+     result=chunks.join('');
+    }
+   }
+  }
+  return result
+   .replace(/!\[[^\]]*\]\((?:https?:\/\/[^/\s)]+)?\/api\/comment-images\/[^)\s]+(?:\s+"[^"]*")?\)/g,'*[Image attached — view in inbox]*')
+   .replace(/(^|\s)@[^\s@<> ,;:]+@[^\s@<> ,;:]+\.[^\s@<> ,;:]+/g,'$1@Guest')
+   .replace(/(^|\s)@user_[a-f0-9]{24}\b/gi,'$1@Team member');
+ }
+ async widgetIssueDetail(projectId:string,reportId:string){
+  const {project,report}=await this.widgetReport(projectId,reportId);
+  const scoped=this.forOrganization(project.organizationId);
+  const filter={...scoped.scope,reportId};
+  const commentsCol=this.db.collection('comments');
+  const roots=(await commentsCol.aggregate([
+   {$match:{...filter,parentId:null,deletedAt:null}},
+   {$unionWith:{coll:'comments',pipeline:[
+    {$match:{...filter,parentId:null,deletedAt:{$ne:null}}},
+    {$lookup:{from:'comments',let:{root:{$toString:'$_id'}},pipeline:[
+     {$match:{...filter,deletedAt:null,$expr:{$eq:['$parentId','$$root']}}},{$limit:1},{$project:{_id:1}}
+    ],as:'children'}},{$match:{'children.0':{$exists:true}}},{$unset:'children'}
+   ]}},
+   {$sort:{createdAt:-1,_id:-1}},{$limit:300}
+  ]).toArray()).reverse();
+  const rootIds=roots.map(c=>String(c._id));
+  const replies=rootIds.length
+   ?await commentsCol.find({...filter,deletedAt:null,parentId:{$in:rootIds}},{projection:{projectId:0}}).sort({createdAt:1,_id:1}).limit(1000).toArray()
+   :[];
+  const allComments=[...roots,...replies];
+  const rawIds=new Set<string>();
+  if(!report.publicAuthorName&&typeof report.reporterId==='string'&&/^[a-f0-9]{24}$/.test(report.reporterId))rawIds.add(report.reporterId);
+  for(const c of allComments){
+   if(c.deletedAt)continue;
+   if(!c.publicAuthorName&&typeof c.authorId==='string'&&/^[a-f0-9]{24}$/.test(c.authorId))rawIds.add(c.authorId);
+   for(const m of c.mentions||[]){
+    if(!m?.guest&&typeof m?._id==='string'&&/^[a-f0-9]{24}$/.test(m._id))rawIds.add(m._id);
+   }
+  }
+  const accounts=rawIds.size?await scoped.directory([...rawIds].map(id=>oid(id)),false):[];
+  const byId=new Map(accounts.map(u=>[String(u._id),u]));
+  const pin=this.widgetPin(report.pin);
+  return {
+   id:String(report._id),
+   title:report.title as string,
+   description:typeof report.description==='string'?this.sanitizeWidgetBody(report.description):'',
+   ...(Number.isSafeInteger(report.feedbackNumber)&&report.feedbackNumber>0?{feedbackNumber:report.feedbackNumber as number}:{}),
+   createdAt:report.createdAt,
+   authorName:this.widgetAuthorName(byId.get(report.reporterId),report.publicAuthorName),
+   linkImages:true,
+   ...(pin?{pin}:{}),
+   comments:allComments.map(c=>({
+    id:String(c._id),
+    parentId:c.parentId??null,
+    replyToId:c.replyToId??null,
+    authorName:c.deletedAt?'':this.widgetAuthorName(byId.get(c.authorId),c.publicAuthorName),
+    body:c.deletedAt?'':this.sanitizeWidgetBody(String(c.body||''),c.mentions||[],byId),
+    deleted:Boolean(c.deletedAt),
+    createdAt:c.createdAt,
+    ...(c.editedAt&&!c.deletedAt?{editedAt:c.editedAt}:{}),
+    linkImages:true
+   }))
+  };
+ }
+ async submitWidgetComment(projectId:string,reportId:string,input:any){
+  const {project,report}=await this.widgetReport(projectId,reportId);
+  const rawEmail=input.email;
+  const hasEmail=rawEmail!==undefined&&rawEmail!==null&&(typeof rawEmail!=='string'||rawEmail.trim().length>0);
+  if(!hasEmail&&project.requireVisitorEmail===true)throw new Problem(400,'Email is required');
+  const email=hasEmail?normalizeEmail(rawEmail):null;
+  if(email?.endsWith('@guest.invalid'))throw new Problem(400,'Invalid email');
+  const publicAuthorName=textInput(input.name??'','name',80,0)||'Guest';
+  const text=commentText(input.body);
+  const replyToId=input.replyToId!==undefined&&input.replyToId!==null&&input.replyToId!==''?input.replyToId:undefined;
+  const scoped=this.forOrganization(project.organizationId);
+  const created=await scoped.addComment(
+   ()=>email?scoped.visitorUser(email,input.name):scoped.anonymousVisitorUser(input.name),
+   reportId,
+   text,
+   {unverifiedAuthor:true,publicAuthorName,skipMentions:true,report:presentReport(report),...(replyToId!==undefined?{replyToId}:{})}
+  );
+  return {
+   ok:true,
+   comment:{
+    id:String(created._id),
+    parentId:(created as any).parentId??null,
+    replyToId:(created as any).replyToId??null,
+    authorName:publicAuthorName,
+    body:this.sanitizeWidgetBody(created.body),
+    deleted:false,
+    createdAt:created.createdAt,
+    linkImages:true
+   }
+  };
  }
  async reviewProject(id:string,page:string,token:unknown){
   const invite=typeof token==='string'&&/^[A-Za-z0-9_-]{43}$/.test(token)?await this.invitation(token):null;
@@ -706,11 +837,12 @@ export class Store {
   const hasEmail=rawEmail!==undefined&&rawEmail!==null&&(typeof rawEmail!=='string'||rawEmail.trim().length>0);
   if(!hasEmail&&project.requireVisitorEmail===true)throw new Problem(400,'Email is required');
   const email=hasEmail?normalizeEmail(rawEmail):null;
+  const publicAuthorName=textInput(input.name??'','name',80,0)||'Guest';
   const title=textInput(input.title,'title',200),description=textInput(input.description??'','description',10000,0);
   const environment=visitorEnvironment(input.environment);
   const store=this.forOrganization(project.organizationId);
   return store.submitPageFeedback(()=>email?store.visitorUser(email,input.name):store.anonymousVisitorUser(input.name),id,page,{
-   title,description,widgetPublic:input.widgetPublic===true,
+   title,description,widgetPublic:input.widgetPublic===true,publicAuthorName,
    pin:input.pin,environment,screenshot:input.screenshot,screenshotPin:input.screenshotPin,viewport:input.viewport,
    separateIssue:input.separateIssue,requireChanges:input.requireChanges
   });
@@ -1180,6 +1312,7 @@ export class Store {
   Object.assign(report,capture);
   report.visitorSubmitted=typeof user==='function';
   if(report.visitorSubmitted&&input.widgetPublic===true)report.widgetPublic=true;
+  if(report.visitorSubmitted&&typeof input.publicAuthorName==='string'&&input.publicAuthorName)report.publicAuthorName=input.publicAuthorName;
   if(typeof user==='function')user=await user();
   report.reporterId=String(user._id);
   report.feedbackNumber=await this.nextFeedbackNumber(projectId,page);
@@ -1408,12 +1541,12 @@ export class Store {
   if(more)guests.pop();
   return {guests,next:more?guests.at(-1)!.email:undefined};
  }
- async addComment(user:User,id:string,body:unknown,options:{apiSubmitted?:true;unverifiedAuthor?:boolean;replyToId?:unknown;action?:unknown}={}) {
-  const text=commentText(body),report=await this.report(id);
-  const {replyToId,action,...source}=options;
+ async addComment(user:User|(()=>Promise<User>),id:string,body:unknown,options:{apiSubmitted?:true;unverifiedAuthor?:boolean;publicAuthorName?:string;skipMentions?:boolean;report?:Record<string,any>;replyToId?:unknown;action?:unknown}={}) {
+  const text=commentText(body),report=options.report??await this.report(id);
+  const {replyToId,action,skipMentions,report:_report,...source}=options;
   if(action!==undefined){
    if(action!=='require_changes'&&action!=='approve')throw new Problem(400,'Invalid comment action');
-   if(user.guest)throw new Problem(403,'Account required');
+   if(typeof user==='function'||user.guest)throw new Problem(403,'Account required');
    if(replyToId!==undefined)throw new Problem(400,'Comment actions cannot be used on replies');
    if(action==='approve'&&!report.requiredApproverIds.includes(String(user._id))){
     throw new Problem(403,'Only required approvers can approve this issue');
@@ -1427,15 +1560,16 @@ export class Store {
    if(!target)throw new Problem(404,'Comment not found');
    thread={parentId:target.parentId??String(target._id),replyToId:String(target._id)};
   }
-  const mentions=await this.commentMentions(report.projectId,text);
+  const author=typeof user==='function'?await user():user;
+  const mentions=skipMentions?[]:await this.commentMentions(report.projectId,text);
   const now=new Date();
   const changeFields=action==='require_changes'?{changeRequired:true,changeResolvedAt:null,changeResolvedBy:null}:{};
-  const comment={...this.scope,_id:new ObjectId(),reportId:id,authorId:String(user._id),body:text,mentions,createdAt:now,...changeFields,...source,...thread};
+  const comment={...this.scope,_id:new ObjectId(),reportId:id,authorId:String(author._id),body:text,mentions,createdAt:now,...changeFields,...source,...thread};
   await this.db.collection('comments').insertOne({...comment,projectId:report.projectId});
   if(action){
    try{
-    if(action==='approve')await this.setApproval(user,id,true);
-    else await this.applyReportUpdate(user,id,{status:'changes_required'},{revokeOwnApproval:true});
+    if(action==='approve')await this.setApproval(author,id,true);
+    else await this.applyReportUpdate(author,id,{status:'changes_required'},{revokeOwnApproval:true});
    }catch(error){
     // Approval requirements or the report itself may have changed since validation.
     if(error instanceof Problem)await this.db.collection('comments').deleteOne({...this.scope,_id:comment._id});
@@ -1443,7 +1577,7 @@ export class Store {
    }
   }
   await this.db.collection('reports').updateOne({...this.scope,_id:report._id},{$max:{updatedAt:now}});
-  await this.syncCommentNotifications(report,comment);
+  if(!skipMentions)await this.syncCommentNotifications(report,comment);
   return comment;
  }
  private async ownedComment(kind:Workflow,user:User,id:string,commentId:unknown){
