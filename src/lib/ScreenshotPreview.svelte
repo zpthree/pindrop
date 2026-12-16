@@ -126,6 +126,17 @@
 
 {#if selected || issueUrl}
 <section class="screenshot-preview" aria-label="Feedback screenshot">
+ {#if selected}
+  <div class="screenshot-frame" style:--split={split+'%'} style:width={width&&height?`min(${width}px, ${width/height*60}dvh, ${width/height*640}px)`:undefined}>
+   <button type="button" class="image-trigger" disabled={comparing} aria-label="Open screenshot" aria-haspopup="dialog" onclick={() => void open()}>
+    {#key src}<img bind:this={image} onload={measure} class="screenshot" {src} alt="Captured viewport"/>{/key}
+   </button>
+   {@render comparison()}
+   {#if position}<PinRectangle {position} {color}/>
+    <button use:peekPin bind:this={marker} type="button" class="screenshot-pin" aria-label="Feedback pin" title="Drag aside to peek underneath" style:left={position.x*100+'%'} style:top={position.y*100+'%'} style:--pin-color={color} onclick={locate}>{number}</button>
+   {/if}
+  </div>
+ {/if}
  <div class="screenshot-tools" class:multiple={hasHistory}>
   {#if hasHistory}
    {@render history()}
@@ -145,26 +156,15 @@
    </button>
   {/if}
  </div>
- {#if selected}
- {#if hasHistory}
+ {#if selected && hasHistory}
   <div class="screenshot-tools caption">
    {#if comparing && before}
     <small>{formatDate(before.createdAt)} → {formatDate(selected.createdAt)}</small>
    {:else}
-   <small aria-live="polite">{person(selected.authorId)} · <time datetime={selected.createdAt}>{formatDate(selected.createdAt)}</time></small>
-   {#if position}{@render pinTools()}{/if}
+    <small aria-live="polite">{person(selected.authorId)} · <time datetime={selected.createdAt}>{formatDate(selected.createdAt)}</time></small>
+    {#if position}{@render pinTools()}{/if}
    {/if}
   </div>
- {/if}
- <div class="screenshot-frame" style:--split={split+'%'} style:width={width&&height?`min(${width}px, ${width/height*60}dvh, ${width/height*640}px)`:undefined}>
-  <button type="button" class="image-trigger" disabled={comparing} aria-label="Open screenshot" aria-haspopup="dialog" onclick={() => void open()}>
-   {#key src}<img bind:this={image} onload={measure} class="screenshot" {src} alt="Captured viewport"/>{/key}
-  </button>
-  {@render comparison()}
-  {#if position}<PinRectangle {position} {color}/>
-   <button use:peekPin bind:this={marker} type="button" class="screenshot-pin" aria-label="Feedback pin" title="Drag aside to peek underneath" style:left={position.x*100+'%'} style:top={position.y*100+'%'} style:--pin-color={color} onclick={locate}>{number}</button>
-  {/if}
- </div>
  {/if}
 </section>
 {/if}
@@ -200,7 +200,7 @@
 {/if}
 
 <style>
- .screenshot-preview {margin-top:24px;display:flex;flex-direction:column;gap:12px;container-type:inline-size}
+ .screenshot-preview {display:flex;flex-direction:column;gap:12px;container-type:inline-size}
  .screenshot-tools {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
  .history {display:flex;align-items:center;gap:4px;max-width:100%;flex-shrink:0}
  .history .secondary {display:grid;place-items:center;padding:7px;flex:none}
