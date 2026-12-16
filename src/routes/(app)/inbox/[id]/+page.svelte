@@ -549,8 +549,13 @@
      <FormMessages error={$action.error} />
     </div>
 
-    {#if selected.externalUrl || selected.pdfPin || selected.pin || (selected.metadata && Object.keys(selected.metadata).length)}
+    {#if selected.proofId || selected.externalUrl || selected.pdfPin || selected.pin || (selected.metadata && Object.keys(selected.metadata).length)}
      <div class="sidebar-extra">
+      {#if selected.proofId}
+       <p class="muted">
+        <a href={'/proofs/' + selected.proofId}>View parent proof</a>
+       </p>
+      {/if}
       {#if selected.externalUrl}
        <p class="muted">
         <a href={selected.externalUrl} target="_blank" rel="noreferrer">Open external source link</a>

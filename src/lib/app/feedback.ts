@@ -56,6 +56,14 @@ export function resolveBlockReason(openChanges: number, pendingApprovals: number
  return '';
 }
 
+export function proofResolveBlockReason(openIssues: number, openChanges: number, pendingApprovals: number): string {
+ const reasons: string[] = [];
+ if (openIssues > 0) reasons.push(openIssues === 1 ? '1 open issue' : `${openIssues} open issues`);
+ if (openChanges > 0) reasons.push(openChanges === 1 ? '1 requested change' : `${openChanges} requested changes`);
+ if (pendingApprovals > 0) reasons.push('approval required');
+ return reasons.join(', ');
+}
+
 export function guestRenameLabel(user?: { name?: string } | null): string {
  return user?.name && user.name !== 'Guest' ? 'Edit name' : 'Set name';
 }
