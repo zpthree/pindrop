@@ -16,10 +16,15 @@ export const load:PageServerLoad=async({params,url,setHeaders,depends})=>{
   setHeaders({'Content-Security-Policy':review===null?"frame-ancestors 'self' "+parentOrigin:"frame-ancestors 'none'"});
   const embedded=review===null&&url.searchParams.get('embed')==='1';
   // The launcher already publishes the accent. Keep private branding out of the frame.
-  const branding=embedded?{...DEFAULT_BRANDING,accentColor:(await store.forOrganization(project.organizationId).getBranding()).accentColor}:DEFAULT_BRANDING;
+  const scoped=store.forOrganization(project.organizationId);
+  const branding=embedded?{...DEFAULT_BRANDING,accentColor:(await scoped.getBranding()).accentColor}:DEFAULT_BRANDING;
   depends('widget:issues');
-  const issueGroups=embedded&&!page.startsWith('file:')?await store.widgetIssues(params.id,page):null;
-  return {issueGroups,branding,review,projectId:params.id,projectName:project.name,page,parentOrigin,embedded,environment,reviewerEmail:reviewEmailHint(url),captureSupported:url.searchParams.get('capture')==='1'};
+  const [issueGroups,foundProof]=await Promise.all([
+   embedded&&!page.startsWith('file:')?store.widgetIssues(params.id,page):Promise.resolve(null),
+   scoped.findActiveProofForPage(params.id,page,review)
+  ]);
+  const activeProof=foundProof?{title:String(foundProof.title||'')}:null;
+  return {issueGroups,activeProof,branding,review,projectId:params.id,projectName:project.name,page,parentOrigin,embedded,environment,reviewerEmail:reviewEmailHint(url),captureSupported:url.searchParams.get('capture')==='1'};
  }catch(cause){
   if(cause instanceof Problem)error(cause.status,cause.message);
   error(503,'Feedback is temporarily unavailable. Please try again later.');

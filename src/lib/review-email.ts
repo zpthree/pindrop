@@ -9,7 +9,7 @@ export function reviewInstructions(review: ReviewEmail) {
   ? ['Open each file in the guide, enter a summary and details, and send your feedback.']
   : [
    'Open a page or file from the list and review it.',
-   'Return to the guide and select “Leave feedback” beside the page or file.',
+   'Leave feedback directly on the page or file.',
    'Add a short summary and any details, then send. No account is required.'
   ];
  return {localFiles, uploadedFiles, steps};

@@ -18,10 +18,11 @@ export const load:PageServerLoad=async({params,url,setHeaders})=>{
  const email=reviewEmailHint(url);
  const reviewPages=pages.map(page=>{
   const id=reviewUploadId(page);
-  const query=new URLSearchParams({review:params.token});
-  if(!id)query.set('page',page);
-  if(email)query.set('email',email);
-  if(id)return {uploaded:true,link:'/files/'+id+'?'+query,label:String(fileLabels[id]||'Uploaded file')};
+  if(id){
+   const query=new URLSearchParams({review:params.token});
+   if(email)query.set('email',email);
+   return {uploaded:true,link:'/files/'+id+'?'+query,label:String(fileLabels[id]||'Uploaded file')};
+  }
   let link=page;
   if(email&&project.visitorFeedback){
    try{
@@ -32,7 +33,7 @@ export const load:PageServerLoad=async({params,url,setHeaders})=>{
     }
    }catch{}
   }
-  return {uploaded:false,link,label:page,feedbackUrl:'/feedback/'+project._id+'?'+query};
+  return {uploaded:false,link,label:page};
  });
  return {
   branding,reviewPages,canReviewPages:canReviewPages(invite.reviewMode,project.visitorFeedback),

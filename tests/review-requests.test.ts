@@ -62,9 +62,9 @@ test('review emails validate pages, capture separate deliveries and provide revo
    const pageLinks=urls.filter(url=>url.origin==='https://website.test');
    assert.deepEqual(pageLinks.map(url=>url.href),payload.pages.map(page=>page+'#fieldnotes-email='+encodeURIComponent(email)));
    assert.ok(guideHtml.includes('>'+payload.pages[0]+'</a>'));
-   assert.deepEqual(forms.map(url=>url.searchParams.get('page')),payload.pages);
-   assert.ok(forms.every(url=>url.searchParams.get('email')===email));
-   const formHtml=await (await fetch(forms[0])).text();
+   assert.equal(forms.length,0);
+   const formUrl=origin+'/feedback/'+id+'?'+new URLSearchParams({review:token,page:payload.pages[0],email});
+   const formHtml=await (await fetch(formUrl)).text();
    assert.ok(formHtml.match(/<input[^>]*type="email"[^>]*>/)?.[0].includes('value="'+email+'"'));
    const embeddedHtml=await (await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(payload.pages[0])+'&embed=1&email='+encodeURIComponent(email))).text();
    assert.ok(embeddedHtml.match(/<input[^>]*type="email"[^>]*>/)?.[0].includes('value="'+email+'"'));
@@ -99,7 +99,7 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.equal((await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(file))).status,200);
   const fileReport=await store.createReport(admin.user,{projectId:id,page:file,title:'PDF feedback',environment:'production'});
   assert.equal(fileReport.page,file);
-  const visitorReport=await store.submitVisitorFeedback(id,{page:file,title:'Review PDF',email:'reviewer@example.test'});
+  const visitorReport=await store.submitVisitorFeedback(id,{page:file,title:'Review PDF',email:'reviewer@example.test',separateIssue:true});
   await store.revokeInvitation(admin.user,String(stored._id));assert.equal((await fetch(result.url)).status,410);
   // Uploaded files are private until included in a live review guide.
   const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
@@ -180,7 +180,10 @@ test('review emails validate pages, capture separate deliveries and provide revo
   const missingEmail=await fetch(fileUrl,{method:'POST',headers:{Origin:origin},body:new URLSearchParams({title:'Missing email'})});assert.match(await missingEmail.text(),/Invalid email/);
   assert.equal(await store.db.collection('reports').countDocuments({title:'Missing email'}),0);
   const feedback=await fetch(fileLinks[0],{method:'POST',headers:{Origin:origin},body:new URLSearchParams({title:'Uploaded image feedback',description:'Adjust the heading',name:'Reviewer',email:' Reviewer@EXAMPLE.TEST '})});assert.equal(feedback.status,200);
-  const report=await store.db.collection('reports').findOne({title:'Uploaded image feedback'});assert.ok(report);assert.equal(report.projectId,id);assert.equal(report.page,uploaded.page);assert.ok(!report.page.includes(uploadToken));
+  const proofComment=await store.db.collection('proofComments').findOne({projectId:id,body:/Uploaded image feedback/});assert.ok(proofComment);
+  assert.equal(proofComment.authorId,visitorReport.reporterId);
+  const separateFileFeedback=await fetch(fileLinks[0],{method:'POST',headers:{Origin:origin},body:new URLSearchParams({title:'Uploaded image separate issue',description:'Adjust the heading',name:'Reviewer',email:' Reviewer@EXAMPLE.TEST ',separateIssue:'on'})});assert.equal(separateFileFeedback.status,200);
+  const report=await store.db.collection('reports').findOne({title:'Uploaded image separate issue'});assert.ok(report);assert.equal(report.projectId,id);assert.equal(report.page,uploaded.page);assert.ok(!report.page.includes(uploadToken));
   assert.equal(report.reporterId,visitorReport.reporterId);
   assert.equal((await store.userProfile(report.reporterId)).total,2);
   const unrelated=await store.createProject(admin.user,{name:'Other project'});
@@ -195,32 +198,32 @@ test('review emails validate pages, capture separate deliveries and provide revo
   const privateHtml=await (await fetch(privateGuide.url)).text();
   assert.equal(privateGuide.expiresAt,null);
   for(const content of [privateHtml,mail.at(-1).Text,mail.at(-1).HTML])assert.match(content,/available until revoked/);
-  const forms=links(privateHtml,origin).filter(url=>url.pathname==='/feedback/'+id);
-  const review=forms[0].searchParams.get('review')!;
-  assert.deepEqual(forms.map(url=>url.searchParams.get('page')),[payload.pages[0],file,'file:///shared/A%20%231.pdf']);
-  assert.ok(forms.every(url=>url.searchParams.get('review')===review));
+  const review=new URL(privateGuide.url).pathname.split('/').at(-1)!;
+  const formPages=[payload.pages[0],file,'file:///shared/A%20%231.pdf'];
+  assert.equal(links(privateHtml,origin).filter(url=>url.pathname==='/feedback/'+id).length,0);
   assert.ok(links(privateHtml,origin).some(url=>url.pathname==='/files/'+uploaded.id));
   const send=(page:string,projectId=id,kind='review')=>fetch(origin+'/api/'+kind+'-feedback/'+projectId,{
    method:'POST',headers:{Origin:origin,'Content-Type':'application/json'},
    body:JSON.stringify({page,review,email:fileEmail,title:'Guide feedback'})
   });
-  for(const form of forms){
-   assert.equal((await fetch(form)).status,200);
-   assert.equal((await send(form.searchParams.get('page')!)).status,201);
+  for(const page of formPages){
+   assert.equal((await fetch(origin+'/feedback/'+id+'?'+new URLSearchParams({review,page,email:fileEmail}))).status,200);
+   assert.equal((await send(page)).status,201);
   }
-  assert.equal(await store.db.collection('reports').countDocuments({projectId:id,title:'Guide feedback',environment:'review'}),3);
+  assert.equal(await store.db.collection('proofComments').countDocuments({projectId:id,proofId:privateGuide.proofId,body:/Guide feedback/}),3);
   assert.equal((await send(payload.pages[0],id,'visitor')).status,404);
   assert.equal((await send(payload.pages[1])).status,410);
   assert.equal((await send(uploaded.page)).status,410);
   assert.equal((await send(file,String(unrelated._id))).status,410);
-  const altered=new URL(forms[0]);altered.searchParams.set('page',payload.pages[1]);
+  const firstForm=origin+'/feedback/'+id+'?'+new URLSearchParams({review,page:formPages[0],email:fileEmail});
+  const altered=new URL(firstForm);altered.searchParams.set('page',payload.pages[1]);
   assert.equal((await fetch(altered)).status,410);
   const privateInvite=await store.invitation(review);
   assert.equal(privateInvite?.expiresAt,null);
   assert.equal((await fetch(content+'?review='+review)).status,200);
   await store.revokeInvitation(admin.user,String(privateInvite!._id));
   assert.equal((await fetch(content+'?review='+review)).status,410);
-  assert.equal((await fetch(forms[0])).status,410);
+  assert.equal((await fetch(firstForm)).status,410);
   assert.equal((await send(file)).status,410);
   const expired=await store.createReviewRequest(admin.user,payload);
   await store.db.collection('invitations').updateOne({hash:hash(expired.token)},{$set:{expiresAt:new Date(0)}});

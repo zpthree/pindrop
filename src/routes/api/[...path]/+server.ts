@@ -91,9 +91,10 @@ const handler:RequestHandler=async(event)=>{
   if(feedback&&method==='POST'){
    await store.rate(`visitor-feedback:${event.getClientAddress()}`,20,15*60e3);
    await store.rate(`visitor-project:${feedback[2]}`,100,15*60e3);
-   if(feedback[1]==='review')await store.submitReviewFeedback(feedback[2],body);
-   else await store.submitVisitorFeedback(feedback[2],body);
-   return reply({ok:true},201);
+   const outcome:any=feedback[1]==='review'
+    ?await store.submitReviewFeedback(feedback[2],body)
+    :await store.submitVisitorFeedback(feedback[2],body);
+   return reply(outcome?.kind==='proof_comment'?{ok:true,kind:'proof_comment'}:{ok:true},201);
   }
   const identity=deviceOrigin?await deviceIdentity(root,request):await root.identity(session);
   if(!identity)throw new Problem(401,'Authentication required');
@@ -217,7 +218,55 @@ const handler:RequestHandler=async(event)=>{
     await store.recordReviewDelivery(review.id,email,status);deliveries.push({email,status});
    }
    const url=guideUrl(review.recipients.length===1?review.recipients[0]:undefined);
-   return reply({url,expiresAt:review.expiresAt,deliveries},201);
+   return reply({url,proofId:review.proofId,proofNumber:review.proofNumber,title:review.title,expiresAt:review.expiresAt,deliveries},201);
+  }
+  if(path==='proofs'){
+   if(method==='GET')return reply(await store.proofs(url.searchParams));
+   if(method==='POST'){
+    await store.rate(`create-proof:${user._id}`,30,60*60e3);
+    return reply(await store.createProof(user,body),201);
+   }
+  }
+  const proofChangeRoute=/^proofs\/([a-f0-9]{24})\/comments\/([a-f0-9]{24})\/change$/.exec(path);
+  if(proofChangeRoute&&method==='POST'){
+   if(user.guest)throw new Problem(403,'Guest access cannot update requested changes');
+   return reply(await store.setProofCommentChangeState(user,proofChangeRoute[1],proofChangeRoute[2],body.done));
+  }
+  const proofCommentRoute=/^proofs\/([a-f0-9]{24})\/comments\/([a-f0-9]{24})$/.exec(path);
+  if(proofCommentRoute){
+   const [,id,commentId]=proofCommentRoute;
+   if(method==='PATCH')return reply(await store.editProofComment(user,id,commentId,body.body,body.revision));
+   if(method==='DELETE'){
+    await store.deleteProofComment(user,id,commentId);
+    return reply({ok:true});
+   }
+  }
+  const proofMatch=/^proofs\/([a-f0-9]{24})(?:\/(comments|mentions|approval))?$/.exec(path);
+  if(proofMatch){
+   const [,id,sub]=proofMatch;
+   if(method==='POST'&&sub==='approval'){
+    if(user.guest)throw new Problem(403,'Guest access cannot approve proofs');
+    return reply(await store.setProofApproval(user,id,body.approved));
+   }
+   if(method==='POST'&&sub==='mentions'){
+    if(user.guest)throw new Problem(403,'Account required');
+    if(body.preview!==undefined)return reply(await store.previewProofMentions(user,id,body.preview,body.commentId));
+    const {projectId,pages}=await store.proof(id);
+    if(typeof body.query!=='string'||typeof body.after!=='string')throw new Problem(400,'Invalid mention search');
+    return reply({proof:{projectId,pages},...await store.mentionGuestPage(projectId,body.query,body.after)});
+   }
+   if(method==='GET'&&!sub){
+    const offset=Number(url.searchParams.get('commentOffset')||0);
+    const detail=await store.proofDetail(user,id,offset,300,url.searchParams.get('comment'));
+    return reply({...detail,profileBase:portal+'/users/',guest:!!user.guest});
+   }
+   if(method==='PATCH'&&!sub){
+    if(user.guest)throw new Problem(403,'Guest access cannot update proofs');
+    return reply(await store.updateProof(user,id,body));
+   }
+   if(method==='POST'&&sub==='comments'){
+    return reply(await store.addProofComment(user,id,body.body,{replyToId:body.replyToId,action:body.action}),201);
+   }
   }
   if(path==='invitations'&&method==='GET'){
    return reply(await store.listReviewGuides(user));
