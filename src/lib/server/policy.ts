@@ -134,7 +134,17 @@ export function normalizeEmail(value:unknown) {
 
 // Review links supply an editable hint, never proof of identity.
 export function reviewEmailHint(url:URL):string {
- const email=url.searchParams.get('email');
+ let email:string|null=null;
+ // Preserve unencoded '+' in email aliases (e.g. ?email=name+tag@example.com)
+ // instead of letting URLSearchParams turn '+' into a space.
+ for(const part of url.search.slice(1).split('&')){
+  if(!part)continue;
+  const eq=part.indexOf('=');
+  const rawKey=eq===-1?part:part.slice(0,eq);
+  try{if(decodeURIComponent(rawKey)!=='email')continue;}catch{continue;}
+  try{email=decodeURIComponent(eq===-1?'':part.slice(eq+1));}catch{return '';}
+  break;
+ }
  if(!email)return '';
  try{return normalizeEmail(email);}catch{return '';}
 }

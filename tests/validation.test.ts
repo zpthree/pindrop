@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {pdfPinInput, canonicalPage, strictOrigin, pinInput, requireAdmin, reportFilter, visitorEnvironment, feedbackViewInput} from '../src/lib/server/policy.js';
+import {pdfPinInput, canonicalPage, strictOrigin, pinInput, requireAdmin, reportFilter, reviewEmailHint, visitorEnvironment, feedbackViewInput} from '../src/lib/server/policy.js';
 test('strict origins and canonical page identity preserve query and drop hash; pins bounded; roles and filters',()=>{
  assert.equal(canonicalPage('https://EXAMPLE.test:443/path?x=1#pin'),'https://example.test/path?x=1');
  assert.equal(strictOrigin('https://example.test'),'https://example.test');
@@ -59,4 +59,13 @@ test('feedbackViewInput normalizes and validates saved feedback filters',()=>{
  for(const bad of [[],'bad',{status:'invalid'},{projectId:123},{q:'x'.repeat(201)},{environment:'x'.repeat(101)}]){
   assert.throws(()=>feedbackViewInput(bad));
  }
+});
+
+test('reviewEmailHint preserves unencoded plus signs and rejects invalid emails',()=>{
+ assert.equal(reviewEmailHint(new URL('https://example.test/join/abc?email=zach+3@zachpatrick.com')),'zach+3@zachpatrick.com');
+ assert.equal(reviewEmailHint(new URL('https://example.test/join/abc?foo=1&email=Zach%2B3%40Example.com&bar=2')),'zach+3@example.com');
+ assert.equal(reviewEmailHint(new URL('https://example.test/join/abc?email=zach%203@zachpatrick.com')),'');
+ assert.equal(reviewEmailHint(new URL('https://example.test/join/abc?email=not-an-email')),'');
+ assert.equal(reviewEmailHint(new URL('https://example.test/join/abc?email=%ZZ')),'');
+ assert.equal(reviewEmailHint(new URL('https://example.test/join/abc')),'');
 });
