@@ -18,7 +18,8 @@
  import { goto, invalidate } from '$app/navigation';
  import { searchSelect } from '#lib/search-select.ts';
  import ScreenshotPreview from '#lib/ScreenshotPreview.svelte';
- import { api, inboxUrl } from '#lib/app/api.ts';
+ import { proofUploadId } from '#lib/app/proof-pages.ts';
+ import { api, inboxUrl, threadSearch } from '#lib/app/api.ts';
 
  const ask = useConfirmation();
 
@@ -41,15 +42,8 @@
 
  const action = createFormAction();
 
- function threadSearch(search:string,offset=0) {
-  const params=new URLSearchParams(search);
-  params.delete('comment');
-  if(offset>0)params.set('commentOffset',String(offset));else params.delete('commentOffset');
-  return params.toString();
- }
  $: selected = data.detail.report;
- $: isFile = selected.page.startsWith('file:') ||
-  (selected.page.startsWith($pageUrl.origin + '/files/') && /^\/files\/[a-f0-9]{24}\/?$/.test(new URL(selected.page).pathname));
+ $: isFile = selected.page.startsWith('file:') || Boolean(proofUploadId(selected.page, $pageUrl.origin));
  $: issueUrl = selected.pin && !isFile
   ? issueLocationUrl(selected.page, selected.pin, selected.feedbackNumber, {projectId:selected.projectId, reportId:selected._id})
   : null;
@@ -222,23 +216,54 @@
  <article id="feedback-detail" class="feedback-detail-page" aria-label="Feedback detail">
   <div class="detail-grid">
    <header class="detail-header">
-    <h1>{selected.title}</h1>
-    {#if isFile}
-     <IssueFileActions url={selected.page} reportId={selected._id} extensionId={data.detail.extensionId} />
-    {:else if issueUrl}
-     <a class="secondary open-issue" href={issueUrl} target="_blank" rel="noreferrer">
-      Open issue on page
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-       stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-       <path d="M15 3h6v6M21 3 10 14M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-      </svg>
-     </a>
+    <div class="detail-header-row">
+     <h1>{selected.title}</h1>
+     {#if isFile}
+      <IssueFileActions url={selected.page} reportId={selected._id} extensionId={data.detail.extensionId} />
+     {:else if issueUrl}
+      <a class="secondary open-issue" href={issueUrl} target="_blank" rel="noreferrer">
+       Open issue on page
+       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M15 3h6v6M21 3 10 14M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+       </svg>
+      </a>
+     {/if}
+    </div>
+    {#if selected.description}
+     <div class="description">
+      <CommentMarkdown
+       linkImages={Boolean(selected.apiSubmitted || selected.visitorSubmitted)}
+       docId={'report-' + selected._id}
+       body={selected.description}
+      />
+     </div>
+    {:else}
+     <p class="description">No description provided.</p>
     {/if}
    </header>
 
    <div class="detail-main">
-    <section class="panel" aria-label="Feedback summary">
-     <header class="reporter-line">
+    <section class="detail-summary" aria-label="Feedback summary">
+     {#if !issueUrl && !isFile}
+      <div class="location-block">
+       <PageLink url={selected.page} />
+      </div>
+     {/if}
+
+     <ScreenshotPreview
+      bind:this={preview}
+      {reportId}
+      {person}
+      number={selected.feedbackNumber ?? '–'}
+      screenshots={data.detail.screenshots}
+      issueUrl={data.detail.guest?null:issueUrl}
+      projectId={selected.projectId}
+      widgetEnabled={!!projects.find((item:Item)=>item._id===selected.projectId)?.visitorFeedback}
+      pdf={!!selected.pdfPin&&!data.detail.guest}
+     />
+
+     <div class="reporter-line">
       Reported by
       <a class="person-chip" href={'/users/' + selected.reporterId}>
        <UserAvatar user={reporter} size={20} />
@@ -254,7 +279,7 @@
       {#if selected.source} · {selected.source}{/if}
       {#if selected.externalId} · <code>{selected.externalId}</code>{/if}
       <time datetime={selected.createdAt}>{formatDate(selected.createdAt)}</time>
-     </header>
+     </div>
      {#if renamingGuest && canRenameReporter && reporter}
       {#key reporter._id}
        <GuestNameForm
@@ -269,37 +294,7 @@
        />
       {/key}
      {/if}
-     <div class="detail-card">
-      {#if !issueUrl && !isFile}
-       <div class="location-block">
-        <PageLink url={selected.page} />
-       </div>
-      {/if}
-
-      {#if selected.description}
-       <div class="description">
-        <CommentMarkdown
-         linkImages={Boolean(selected.apiSubmitted || selected.visitorSubmitted)}
-         docId={'report-' + selected._id}
-         body={selected.description}
-        />
-       </div>
-      {:else}
-       <p class="description">No description provided.</p>
-      {/if}
-
-      <ScreenshotPreview
-       bind:this={preview}
-       {reportId}
-       {person}
-       number={selected.feedbackNumber ?? '–'}
-       screenshots={data.detail.screenshots}
-       issueUrl={data.detail.guest?null:issueUrl}
-       projectId={selected.projectId}
-       widgetEnabled={!!projects.find((item:Item)=>item._id===selected.projectId)?.visitorFeedback}
-       pdf={!!selected.pdfPin&&!data.detail.guest}
-      />
-     </div>
+     <hr class="summary-divider" />
     </section>
 
     <RequestedChanges
@@ -604,10 +599,15 @@
 
  .detail-header {
   display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 24px;
+ }
+
+ .detail-header-row {
+  display: flex;
   align-items: center;
   gap: 16px;
-  padding-bottom: 24px;
-  margin-bottom: 24px;
  }
 
  .detail-header .open-issue {
@@ -627,6 +627,11 @@
   line-height: 1.2;
  }
 
+ .detail-header .description {
+  --fn-markdown-surface: var(--fn-canvas);
+  margin: 0;
+ }
+
  .detail-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 324px;
@@ -639,6 +644,19 @@
   flex-direction: column;
   gap: 20px;
   min-width: 0;
+ }
+
+ .detail-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+ }
+
+ .summary-divider {
+  width: 100%;
+  margin: 0;
  }
 
  .detail-card {
@@ -738,10 +756,6 @@
   margin-bottom: 0;
  }
 
- .location-block {
-  margin-bottom: 16px;
- }
-
  .section-heading {
   margin-top: 0;
  }
@@ -751,16 +765,19 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 14px 20px;
-  border-radius: var(--fn-radius) var(--fn-radius) 0 0;
-  background: #313131;
-  color: #e5e5e5;
+  margin-top: 12px;
+  color: var(--fn-muted);
   font-size: 13px;
  }
 
  .reporter-line .person-chip {
-  color: white;
+  color: var(--fn-ink);
   font-weight: 600;
+  text-decoration: none;
+ }
+
+ .reporter-line .person-chip:hover {
+  text-decoration: underline;
  }
 
  .reporter-line time {
@@ -770,26 +787,18 @@
 
  .guest-rename-trigger {
   padding: 2px 8px;
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  border: 1px solid var(--fn-border);
   border-radius: 999px;
   background: transparent;
-  color: #f3f3f3;
+  color: var(--fn-body);
   font-size: 12px;
   font-weight: 500;
   line-height: 1.4;
  }
 
  .guest-rename-trigger:hover {
-  background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.45);
- }
-
- .detail-card .description {
-  --fn-markdown-surface: var(--fn-canvas);
- }
-
- .detail-card > .description:first-child {
-  margin-top: 0;
+  background: var(--fn-soft);
+  color: var(--fn-ink);
  }
 
  .person-chip {
@@ -1000,7 +1009,7 @@
  }
 
  @media (max-width: 700px) {
-  .detail-header {
+  .detail-header-row {
    flex-wrap: wrap;
   }
 
