@@ -7,6 +7,7 @@ import {defaultReviewHours,reviewGuideDays,reviewExpiry} from '../review-duratio
 import {DEFAULT_SESSION_DAYS,sessionExpiry} from '../session-duration.js';
 import {DEFAULT_BRANDING,normalizeHexColor,type PublicBranding} from '../branding.js';
 import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
+import {commentImageUrlFor,validateCommentImage} from './comment-images.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
 import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAccess} from './extension-access.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
@@ -133,7 +134,8 @@ export class Store {
    ...['codeHash','refreshHash','accessHash'].map(field=>this.db.collection('mcpGrants').createIndex({[field]:1},{unique:true,sparse:true})),
    ...['links','sessions','devices','pairings','rates','invitations','extensionCodes','mcpGrants'].map(c=>this.db.collection(c).createIndex({expiresAt:1},{expireAfterSeconds:0})),
    this.db.collection('reports').createIndex({projectId:1,page:1,environment:1,createdAt:-1}),
-   this.db.collection('reports').createIndex({projectId:1,externalId:1},{unique:true,partialFilterExpression:{externalId:{$type:'string'}}})
+   this.db.collection('reports').createIndex({projectId:1,externalId:1},{unique:true,partialFilterExpression:{externalId:{$type:'string'}}}),
+   this.db.collection('commentImages').createIndex({organizationId:1,createdAt:-1,_id:-1})
   ]);
   await this.mergeVisitorUsers();
   await this.organizations.upgrade();
@@ -279,6 +281,32 @@ export class Store {
   const doc=await this.db.collection<{_id:ObjectId;[key:string]:any}>('avatars').findOne({_id:person._id});
   if(!doc?.bytes||typeof doc.type!=='string'||typeof doc.version!=='string')return null;
   return {bytes:Buffer.from(doc.bytes.buffer),type:doc.type,version:doc.version};
+ }
+ async saveCommentImage(user:User,bytes:Buffer,rawName?:string|null){
+  if(user.guest)throw new Problem(403,'Account required');
+  const {type,width,height}=validateCommentImage(bytes);
+  const name=(rawName||'').replace(/[\x00-\x1f\x7f]/g,'').trim().slice(0,200);
+  const _id=new ObjectId();
+  await this.db.collection('commentImages').insertOne({
+   ...this.scope,
+   _id,
+   bytes:new Binary(bytes),
+   type,
+   size:bytes.length,
+   width,
+   height,
+   ...(name?{name}:{}),
+   createdBy:String(user._id),
+   createdAt:new Date()
+  });
+  const id=String(_id);
+  return {id,url:commentImageUrlFor(id),type,size:bytes.length,width,height};
+ }
+ async getCommentImage(id:string):Promise<{bytes:Buffer;type:string;size:number;name?:string}|null>{
+  const doc=await this.db.collection<{_id:ObjectId;[key:string]:any}>('commentImages').findOne({...this.scope,_id:oid(id)});
+  if(!doc?.bytes||typeof doc.type!=='string')return null;
+  const bytes=Buffer.from(doc.bytes.buffer);
+  return {bytes,type:doc.type,size:typeof doc.size==='number'?doc.size:bytes.length,name:typeof doc.name==='string'?doc.name:undefined};
  }
  private async nextFeedbackNumber(projectId:string,page:string){
   const counters=this.db.collection<{_id:string;value:number}>('feedbackCounters');
