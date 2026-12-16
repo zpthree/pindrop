@@ -55,7 +55,7 @@ export function searchSelect(select:HTMLSelectElement,_value?:unknown){
    const row=document.createElement('div');row.id=id+'-'+index;row.className='fn-select-option';row.setAttribute('role','option');
    row.setAttribute('aria-selected',String(option.selected));row.setAttribute('aria-disabled',String(option.disabled||option.parentElement instanceof HTMLOptGroupElement&&option.parentElement.disabled));
    const text=document.createElement('span');text.textContent=option.text;row.append(text);
-   if(option.selected){const check=document.createElement('span');check.textContent='✓';check.setAttribute('aria-hidden','true');row.append(check);}
+   if(option.selected){row.insertAdjacentHTML('beforeend','<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5"/></svg>');}
    row.onpointerdown=e=>e.preventDefault();row.onclick=()=>choose(option);row.onpointermove=()=>{active=index;highlight();};list.append(row);
   }
   if(!items.length){const empty=document.createElement('p');empty.className='fn-select-empty';empty.textContent='No matching options';list.append(empty);}

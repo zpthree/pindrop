@@ -26,7 +26,10 @@
     placeholder="you@example.org" maxlength="254" required bind:value={email}
     disabled={$request.busy} oninput={() => request.clear()} />
    <button class="marketing-button" disabled={$request.busy}>
-    {$request.busy ? 'Sending…' : 'Request access'} <span aria-hidden="true">→</span>
+    {$request.busy ? 'Sending…' : 'Request access'}
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+     <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
+    </svg>
    </button>
   </form>
   {#if $request.error}<p role="alert">{$request.error}</p>{/if}
@@ -52,7 +55,7 @@
  input::placeholder{color:var(--fn-muted)}
  input:focus-visible,button.marketing-button:focus-visible{outline:3px solid var(--fn-accent-contrast);outline-offset:3px}
  button{justify-content:center;--coral:#47191b;--fn-accent-contrast:var(--paper)}
- button span{font-size:22px;line-height:1}
+ button svg{width:18px;height:18px;flex:none}
  button:disabled{opacity:.65;cursor:wait}
  [role=status],[role=alert]{font-weight:600}
  @media(max-width:540px){

@@ -11,6 +11,7 @@ button.fn-select[hidden],.fn-select-menu[hidden]{display:none!important}
 .fn-select-menu input:focus{outline:2px solid var(--fn-focus);outline-offset:-2px}
 .fn-select-options{overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--fn-scroll) transparent}
 .fn-select-option{display:flex;gap:12px;align-items:center;justify-content:space-between;padding:9px 10px;border-radius:6px;cursor:pointer;overflow-wrap:anywhere}
+.fn-select-option svg{width:16px;height:16px;flex:none}
 .fn-select-option[aria-selected=true]{color:var(--fn-accent-ink);font-weight:600}
 .fn-select-option[data-active=true]{background:var(--fn-soft)}
 .fn-select-option[aria-disabled=true]{opacity:.45;cursor:default}

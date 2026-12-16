@@ -61,7 +61,10 @@
     <h2 id="extension-heading">Leave feedback <span class="highlight">without switching</span> <span class="highlight">tabs.</span></h2>
     <p>Open pindrop from your Chrome toolbar. Pin a spot or drag to select an area, then send your note and a screenshot to your team’s inbox.</p>
     <a class="marketing-button" href="https://chromewebstore.google.com/detail/pindrop-%C2%B7-internal-feedba/aopnpokomijaodekmkmgiplpbpablgda?hl=en">
-     Add to Chrome <span aria-hidden="true">→</span>
+     Add to Chrome
+     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+      <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
+     </svg>
     </a>
    </div>
    <div class="preview">
