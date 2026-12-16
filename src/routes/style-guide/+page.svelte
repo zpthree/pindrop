@@ -151,7 +151,12 @@
       {#each [[logo, 'Full logo', 'pindrop-horizontal.svg'], [symbol, 'Symbol', 'pindrop.svg']] as [src, label, filename]}
        <a href={src} download={filename}>
         <span class="asset"><img {src} alt={label} /></span>
-        Download SVG <span aria-hidden="true">↓</span>
+        <span class="download-label">
+         Download SVG
+         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 13.5 12 21m0 0-7.5-7.5M12 21V3" />
+         </svg>
+        </span>
        </a>
       {/each}
      </div>
@@ -315,6 +320,8 @@
  .palette code {font-size:12px;overflow-wrap:anywhere}
  .palette small {text-transform:uppercase;min-height:1.55em}
  #logos .pair {margin-top:22px;font-size:14px}
+ .download-label {display:inline-flex;align-items:center;gap:4px}
+ .download-label svg {width:15px;height:15px;flex:none}
  .asset {display:grid;place-items:center;height:148px;border-radius:var(--fn-radius);background:#fff;border:1px solid var(--rule);margin-bottom:10px}
  .asset img {max-width:80%;height:50px;object-fit:contain}
  ul,ol {padding-left:22px;margin:0;color:var(--subtle);line-height:1.9}

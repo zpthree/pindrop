@@ -236,9 +236,9 @@
     <label>Page <input aria-label="Page number" type="number" inputmode="numeric" min="1" max={doc.numPages} step="1" required bind:value={jumpPage}/></label>
     <span>of {doc.numPages}</span>
    </form>
-   <button class="secondary" aria-label="Zoom out" disabled={busy||zoom<=.5} onclick={()=>resize(-.25)}>−</button>
+   <button class="secondary" aria-label="Zoom out" disabled={busy||zoom<=.5} onclick={()=>resize(-.25)}>{@html icons.minus}</button>
    <span>{Math.round(zoom*100)}%</span>
-   <button class="secondary" aria-label="Zoom in" disabled={busy||zoom>=2} onclick={()=>resize(.25)}>+</button>
+   <button class="secondary" aria-label="Zoom in" disabled={busy||zoom>=2} onclick={()=>resize(.25)}>{@html icons.plus}</button>
   </nav>
  {/if}
  <button class="settings" aria-label="Settings" title="Settings" onclick={()=>chrome.runtime.openOptionsPage()}>{@html icons.settings}</button>
@@ -365,7 +365,8 @@
  .pin-actions button {padding-inline:6px}
  nav,.page-jump,.page-jump label {display:flex;align-items:center;gap:8px;margin:0}
  nav {justify-content:center;white-space:nowrap;font-variant-numeric:tabular-nums}
- nav button {height:36px;padding:0 12px;font-size:16px}
+ nav button {display:inline-grid;place-items:center;height:36px;padding:0 10px}
+ nav button :global(svg) {width:16px;height:16px}
  nav>span {min-width:46px;text-align:center}
  .page-jump {padding-right:16px;margin-right:8px;border-right:1px solid var(--fn-border)}
  .page-jump input {width:70px;padding:5px 8px;font-size:16px}

@@ -174,7 +174,10 @@
        onclick={() => onToggleRequired?.(person._id, !isRequired)}
       >
        {#if isApproved}
-        ✓ Approved
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+         <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" />
+        </svg>
+        Approved
        {:else if isRequired}
         Required
        {:else}
@@ -190,7 +193,9 @@
       disabled={disabled}
       onclick={() => toggleId(person._id)}
      >
-      ×
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+       <path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12" />
+      </svg>
      </button>
     </li>
    {/each}
@@ -272,7 +277,11 @@
         </span>
        </span>
        {#if isSelected}
-        <span class="assignee-check" aria-hidden="true">✓</span>
+        <span class="assignee-check" aria-hidden="true">
+         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" />
+         </svg>
+        </span>
        {/if}
       </button>
      {:else}
@@ -393,10 +402,12 @@
   border: 0;
   background: transparent;
   color: var(--fn-muted);
-  font-size: 16px;
-  font-weight: 500;
-  line-height: 1;
   flex-shrink: 0;
+ }
+
+ button.assignee-remove svg {
+  width: 14px;
+  height: 14px;
  }
 
  button.assignee-remove:hover:not(:disabled) {
@@ -406,6 +417,9 @@
  }
 
  button.assignee-approval-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   flex-shrink: 0;
   padding: 2px 7px;
   border: 1px dashed var(--fn-border);
@@ -417,6 +431,12 @@
   line-height: 1.4;
   white-space: nowrap;
   cursor: pointer;
+ }
+
+ button.assignee-approval-toggle svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
  }
 
  button.assignee-approval-toggle:hover:not(:disabled) {
@@ -586,8 +606,14 @@
  }
 
  .assignee-check {
+  display: inline-flex;
+  align-items: center;
   flex-shrink: 0;
-  font-weight: 700;
+ }
+
+ .assignee-check svg {
+  width: 16px;
+  height: 16px;
  }
 
  .assignee-empty,
