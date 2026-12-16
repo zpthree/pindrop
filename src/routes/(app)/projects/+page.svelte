@@ -53,7 +53,7 @@
            }} />
           Allow feedback from anyone
          </label>
-         <small>Anyone can submit feedback. Open widget summaries and page paths are public while enabled.</small>
+         <small>Anyone can submit feedback, view open widget issue threads and post replies. Summaries, details, comments and page paths are public while open.</small>
          <label class="visitor-toggle">
           <input type="checkbox" checked={project.shareWebsiteIssues === true} disabled={$action.busy}
            onchange={event => {
@@ -61,7 +61,7 @@
             event.currentTarget.checked = project.shareWebsiteIssues === true;
             action.run(() => updateProject(id, { shareWebsiteIssues }));
            }} />
-          Also publish all other open website issue summaries and paths in the widget
+          Also publish all other open website issues and threads in the widget
          </label>
          <label class="visitor-toggle">
           <input type="checkbox" checked={project.requireVisitorEmail === true} disabled={$action.busy}
