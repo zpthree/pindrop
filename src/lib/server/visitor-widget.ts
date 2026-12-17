@@ -1,52 +1,12 @@
 import {pinBounds,scrollToPin,selectArea,positionMarker,viewportPin,type PinPosition} from '../pin-selection';
 import {findPinAnchor,pinForPosition,selectorForPin,type PagePin} from '../pin-anchor';
 import {feedbackPng} from '../feedback-image';
+import {captureViewport,type CaptureMode} from '../visitor-capture';
 import {readIssueLocation} from '../issue-location';
 import workspaceCSS from '../app/workspace.css?raw';
 
 type WidgetConfig={projectId:string;portal:string;environment?:string;accentColor?:string;accentContrast?:string;borderColor?:string};
 type CaptureDevices=MediaDevices&{setCaptureHandleConfig(config:{handle?:string;permittedOrigins?:string[]}):void};
-type CaptureTrack=MediaStreamTrack&{getCaptureHandle():{handle:string}|null};
-
-async function captureViewport(anchor:Element,pin:PinPosition,host:HTMLElement,isCurrentPage:()=>boolean,encode:typeof feedbackPng,project:typeof viewportPin,scroll:typeof scrollToPin,measure:typeof pinBounds){
- const devices=navigator.mediaDevices as CaptureDevices|undefined;
- if(window!==window.top||!devices?.getDisplayMedia||!devices.setCaptureHandleConfig)throw new Error('Tab capture is unavailable here. You can send feedback without a screenshot.');
- const handle=crypto.randomUUID();
- const video=document.createElement('video');
- video.muted=true;video.playsInline=true;
- let stream:MediaStream|undefined,timer:number|undefined;
- devices.setCaptureHandleConfig({handle,permittedOrigins:[location.origin]});
- try{
-  if(!isCurrentPage()||!anchor.isConnected)throw new Error('The pinned page changed. Place the pin again.');
-  if(!pin.width||pin.scrollContent||measure(anchor,pin).clipped)scroll(anchor,pin);
-  host.style.visibility='hidden';
-  const options={video:{displaySurface:'browser'},audio:false,preferCurrentTab:true,monitorTypeSurfaces:'exclude',surfaceSwitching:'exclude'};
-  stream=await devices.getDisplayMedia(options);
-  const track=stream.getVideoTracks()[0] as CaptureTrack|undefined;
-  if(track?.getCaptureHandle?.()?.handle!==handle)throw new Error('Choose this tab to capture the page.');
-  if(!isCurrentPage()||!anchor.isConnected)throw new Error('The pinned page changed. Place the pin again.');
-  video.srcObject=stream;
-  await Promise.race([
-   // Let the browser settle after showing the tab-sharing bar.
-   video.play().then(async()=>{
-    await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())));
-   }),
-   new Promise<never>((_,reject)=>{timer=window.setTimeout(()=>reject(new Error('Could not read the tab screenshot. Try again.')),5000);})
-  ]);
-  if(!isCurrentPage()||!anchor.isConnected||track.getCaptureHandle()?.handle!==handle)throw new Error('The pinned page changed. Place the pin again.');
-  const viewport={width:innerWidth,height:innerHeight,scrollX,scrollY};
-  const screenshotPin=project(measure(anchor,pin),pin,viewport);
-  if(screenshotPin.x<0||screenshotPin.x>1||screenshotPin.y<0||screenshotPin.y>1)throw new Error('Scroll the pin into view and try again.');
-  const screenshot=encode(video,video.videoWidth,video.videoHeight);
-  return {screenshot,screenshotPin,viewport};
- }finally{
-  window.clearTimeout(timer);
-  stream?.getTracks().forEach(track=>track.stop());
-  video.srcObject=null;
-  host.style.visibility='';
-  devices.setCaptureHandleConfig({});
- }
-}
 
 function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElement:typeof selectorForPin,makePin:typeof pinForPosition,findAnchor:typeof findPinAnchor,capture:typeof captureViewport,encode:typeof feedbackPng,readLocation:typeof readIssueLocation,select:typeof selectArea,position:typeof positionMarker,project:typeof viewportPin,scroll:typeof scrollToPin,measure:typeof pinBounds){
  if(document.getElementById('fieldnotes-visitor-'+config.projectId))return;
@@ -175,7 +135,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
   pagePinsFrame=requestAnimationFrame(()=>{pagePinsFrame=0;positionPagePins();});
  }
  const pagePinsObserver=new MutationObserver(schedulePagePins);
- let activeCapture:{id:number;cancelled:boolean}|undefined;
+ let activeCapture:{id:number;cancelled:boolean;cancel:()=>void}|undefined;
  let reviewerEmail='';
  function readEmailHint(){
   const prefix='#fieldnotes-email=';
@@ -215,7 +175,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
   const data=event.data;
   if(event.origin!==config.portal||!event.source||!issue?.reportId||issue.reportId!==data?.reportId)return;
   if(data.type==='fieldnotes-stop-update'&&event.source===inbox){endUpdate();return;}
-  if(data.type!=='fieldnotes-start-update'||host.hidden||inbox||!frame.inert||!pickerPanel.hidden||
+  if(data.type!=='fieldnotes-start-update'||host.hidden||inbox||activeCapture||!frame.inert||!pickerPanel.hidden||
    issue.projectId!==config.projectId||data.projectId!==config.projectId||data.page!==currentPage())return;
   const pin=issue,source=event.source as Window;
   inbox=source;
@@ -224,7 +184,8 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
   panel.hidden=false;button.hidden=true;
   status.textContent='Share this tab to update issue #'+pin.feedbackNumber+'. Review the screenshot in the inbox before saving.';
   take.onclick=async()=>{
-   const current=()=>source===inbox&&!source.closed&&!host.hidden&&issue===pin&&currentPage()===data.page;
+   if(activeCapture)return;
+   const current=()=>source===inbox&&!source.closed&&!host.hidden&&!activeCapture&&issue===pin&&currentPage()===data.page;
    take.disabled=true;
    try{
     const target=current()?findAnchor(document,pin,host):null;
@@ -383,30 +344,41 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
    return;
   }
   if(event.data?.type==='fieldnotes-cancel-capture'){
-   if(activeCapture&&event.data.id===activeCapture.id)activeCapture.cancelled=true;
+   if(activeCapture&&event.data.id===activeCapture.id)activeCapture.cancel();
    return;
   }
   if(event.data?.type==='fieldnotes-capture'){
    const id=event.data.id;
    if(!Number.isSafeInteger(id))return;
+   const mode:CaptureMode=event.data.mode==='visible'||event.data.mode==='full'?event.data.mode:'pin';
    const reply=(data:Record<string,unknown>)=>frame.contentWindow?.postMessage({id,...data},config.portal);
    if(activeCapture){
     reply({type:'fieldnotes-capture-result',error:'Close the previous tab sharing prompt and try again.'});
     return;
    }
-   const request={id,cancelled:false};
+   const controller=typeof AbortController==='function'?new AbortController():undefined;
+   const request={id,cancelled:false,cancel(){if(!this.cancelled){this.cancelled=true;controller?.abort();}}};
    activeCapture=request;
    const page=loadedPage;
    const isCurrentPage=()=>!request.cancelled&&currentPage()===page;
    try{
-    const target=draft&&isCurrentPage()?findAnchor(document,draft,host):null;
-    if(!target||!draft)throw new Error('The pinned element is no longer available. Place a new pin.');
-    if(navigator.userActivation?.isActive===false)throw new Error('Chrome could not open tab sharing. Click Capture & submit again, or send feedback without a screenshot.');
+    let target:Element|null=null;
+    if(mode==='pin'){
+     target=draft&&isCurrentPage()?findAnchor(document,draft,host):null;
+     if(!target||!draft)throw new Error('The pinned element is no longer available. Place a new pin.');
+    }
+    if(navigator.userActivation?.isActive===false){
+     throw new Error(mode==='pin'
+      ?'Chrome could not open tab sharing. Click Capture & submit again, or send feedback without a screenshot.'
+      :'Chrome could not open tab sharing. Try taking the screenshot again.');
+    }
     reply({type:'fieldnotes-capture-started'});
-    const image=await capture(target,draft,host,isCurrentPage,encode,project,scroll,measure);
+    const image=await capture(target,mode==='pin'?draft??null:null,host,isCurrentPage,encode,project,scroll,measure,mode,controller?.signal);
     if(isCurrentPage())reply({type:'fieldnotes-capture-result',image});
    }catch(error){
-    const message=(error as Error).name==='NotAllowedError'?'Tab sharing was declined or blocked. Try again or send feedback without a screenshot.':(error as Error).message;
+    const message=(error as Error).name==='NotAllowedError'
+     ?(mode==='pin'?'Tab sharing was declined or blocked. Try again or send feedback without a screenshot.':'Tab sharing was declined or blocked. Try again.')
+     :(error as Error).message;
     if(!request.cancelled)reply({type:'fieldnotes-capture-result',error:message});
    }finally{activeCapture=undefined;}
    return;
@@ -515,7 +487,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
   frame.contentWindow?.postMessage({type:'fieldnotes-pins-hidden'},config.portal);
   selection.cancel();pickerPanel.hidden=cursorPin.hidden=true;
   button.hidden=false;button.setAttribute('aria-expanded','false');
-  if(activeCapture)activeCapture.cancelled=true;
+  if(activeCapture)activeCapture.cancel();
   hideForm();findIssue.disconnect();window.clearTimeout(locateTimer);
  }
  document.addEventListener('fieldnotes-extension-ready',suppress);

@@ -3,8 +3,8 @@ export function feedbackPng(image:CanvasImageSource,width:number,height:number){
  const canvas=document.createElement('canvas');
  const context=canvas.getContext('2d');
  if(!context)throw new Error('Could not read the screenshot.');
- let scale=Math.min(1,2048/Math.max(width,height));
- for(let attempt=0;attempt<8;attempt++){
+ let scale=Math.min(1,2048/width,8192/height);
+ for(let attempt=0;attempt<10;attempt++){
   canvas.width=Math.max(1,Math.round(width*scale));
   canvas.height=Math.max(1,Math.round(height*scale));
   context.drawImage(image,0,0,canvas.width,canvas.height);
