@@ -20,6 +20,16 @@
  let commentTextarea:HTMLTextAreaElement|null=null;
  let issueHeading:HTMLHeadingElement|null=null;
  let issuesListHeading:HTMLHeadingElement|null=null;
+ let detailsTextarea:HTMLTextAreaElement|null=null;
+ let detailsToggleBtn:HTMLButtonElement|null=null;
+ let emailInput:HTMLInputElement|null=null;
+ let commentEmailInput:HTMLInputElement|null=null;
+ let emailChangeBtn:HTMLButtonElement|null=null;
+ let commentEmailChangeBtn:HTMLButtonElement|null=null;
+ let shotMenuOpen=false;
+ let shotMenuAlign:'left'|'right'='left';
+ let shotSplit:HTMLDivElement|null=null;
+ let shotToggle:HTMLButtonElement|null=null;
  $: currentPagePins=(data.issueGroups?.find(g=>g.current)?.issues??[])
   .filter((issue):issue is typeof issue & {pin:NonNullable<typeof issue.pin>}=>Boolean(issue.pin))
   .map(issue=>({
@@ -40,34 +50,147 @@
   }
   return items.filter(item=>!item.parentId).map(root=>({root,replies:replies.get(root.id)??[]}));
  }
+ type CaptureMode='pin'|'visible'|'full';
+ type Capture={screenshot:string;screenshotPin?:{x:number;y:number;width?:number;height?:number};viewport:{width:number;height:number;scrollX?:number;scrollY?:number}};
+ let attachment:Capture|undefined;
+ let attachmentMode:CaptureMode|null=null;
+ let pin:PagePin|null=null;
+ let picking=false,capturing=false,captureId=0,captureTimer:number|undefined;
+ let captureIntent:'submit'|'attach'='submit';
+ let captureMode:CaptureMode='pin';
+ function isValidVisitorEmail(value:string):boolean{
+  const cleaned=value.trim().toLowerCase();
+  if(!cleaned||cleaned.length>254)return false;
+  if(cleaned.endsWith('@guest.invalid'))return false;
+  if(!/^[^\s@<> ,;:]+@[^\s@<> ,;:]+\.[^\s@<> ,;:]+$/.test(cleaned))return false;
+  const parts=cleaned.split('@');
+  if(parts.length!==2)return false;
+  const [local,domain]=parts;
+  if(!local||!domain||!/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/i.test(local))return false;
+  const labels=domain.split('.');
+  if(labels.length<2)return false;
+  return labels.every(label=>/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
+ }
+ let email:string=data.reviewerEmail;
+ let emailCollapsed=isValidVisitorEmail(data.reviewerEmail);
+ let showDetails=false;
+ let title='',description='',busy=false,message='',sent=false,sentWithScreenshot=false,sentAsProofComment=false;
+ let separateIssue=false,requireChanges=false;
+ $: isProofCommentMode=Boolean(data.activeProof)&&!separateIssue&&!pin&&!attachment;
+ $: emailHidden=emailCollapsed&&isValidVisitorEmail(email);
  onMount(()=>{
   ready=true;canPin=data.embedded&&window.parent!==window;
   canCapture=canPin&&data.captureSupported;
   try{
    const contact=JSON.parse(localStorage.getItem(contactKey())||'null');
-   if(!email&&typeof contact?.email==='string')email=contact.email;
-   if(typeof contact?.name==='string'&&(!data.reviewerEmail||contact.email===data.reviewerEmail))name=contact.name;
+   if(!email&&typeof contact?.email==='string'&&isValidVisitorEmail(contact.email)){
+    email=contact.email.trim();
+    emailCollapsed=true;
+   }
   }catch{/* Feedback works even when browser storage is unavailable. */}
-  if(data.reviewerEmail)rememberContact(email,name);
+  if(isValidVisitorEmail(data.reviewerEmail))rememberContact(email);
   if(canPin)window.parent.postMessage({type:'fieldnotes-ready',load:new URLSearchParams(location.search).get('load')},data.parentOrigin);
   return ()=>window.clearTimeout(captureTimer);
  });
- type Capture={screenshot:string;screenshotPin:{x:number;y:number};viewport:{width:number;height:number}};
- let attachment:Capture|undefined;
- let pin:PagePin|null=null;
- let picking=false,capturing=false,captureId=0,captureTimer:number|undefined;
- let email:string=data.reviewerEmail,name='',title='',description='',busy=false,message='',sent=false,sentWithScreenshot=false,sentAsProofComment=false;
- let separateIssue=false,requireChanges=false;
- $: isProofCommentMode=Boolean(data.activeProof)&&!separateIssue&&!pin&&!attachment;
  function contactKey(){return 'fieldnotes-visitor:'+data.projectId+':'+data.parentOrigin;}
- function rememberContact(email:string,name:string){
+ function rememberContact(nextEmail:string){
   try{
-   if(email||name)localStorage.setItem(contactKey(),JSON.stringify({email,name}));
-   else localStorage.removeItem(contactKey());
+   const cleaned=nextEmail.trim();
+   if(!cleaned)localStorage.removeItem(contactKey());
+   else if(isValidVisitorEmail(cleaned))localStorage.setItem(contactKey(),JSON.stringify({email:cleaned}));
   }catch{/* Browser storage may be disabled in an embedded form. */}
+ }
+ function clearEmailValidity(){
+  emailInput?.setCustomValidity('');
+  commentEmailInput?.setCustomValidity('');
+ }
+ async function editEmail(target:'feedback'|'comment'='feedback'){
+  emailCollapsed=false;
+  await tick();
+  (target==='comment'?commentEmailInput:emailInput)?.focus();
+ }
+ async function doneEditingEmail(inputEl:HTMLInputElement|null,target:'feedback'|'comment'='feedback'){
+  const trimmed=email.trim();
+  if(!trimmed){
+   clearEmailValidity();
+   rememberContact('');
+   emailCollapsed=false;
+   return;
+  }
+  if(!isValidVisitorEmail(trimmed)){
+   if(inputEl){
+    inputEl.setCustomValidity('Enter a valid email address.');
+    inputEl.reportValidity();
+   }
+   return;
+  }
+  clearEmailValidity();
+  if(inputEl&&!inputEl.checkValidity()){
+   inputEl.reportValidity();
+   return;
+  }
+  email=trimmed;
+  rememberContact(trimmed);
+  emailCollapsed=true;
+  await tick();
+  (target==='comment'?commentEmailChangeBtn:emailChangeBtn)?.focus();
+ }
+ async function openDetails(){
+  showDetails=true;
+  await tick();
+  detailsTextarea?.focus();
+ }
+ async function hideDetails(){
+  showDetails=false;
+  await tick();
+  detailsToggleBtn?.focus();
+ }
+ function updateShotMenuAlign(){
+  if(!shotSplit)return;
+  const rect=shotSplit.getBoundingClientRect();
+  const needed=Math.min(220,Math.max(0,window.innerWidth-32));
+  shotMenuAlign=window.innerWidth-rect.left<needed&&rect.right>window.innerWidth-rect.left?'right':'left';
+ }
+ function closeShotMenuOutside(event:Event){
+  if(shotMenuOpen&&(!shotSplit||!(event.target instanceof Node)||!shotSplit.contains(event.target)))shotMenuOpen=false;
+ }
+ async function focusShotItem(target:1|-1|'first'|'last'){
+  if(!shotSplit)return;
+  if(!shotMenuOpen)updateShotMenuAlign();
+  shotMenuOpen=true;
+  await tick();
+  if(!shotSplit||!shotMenuOpen)return;
+  const items=Array.from(shotSplit.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:enabled'));
+  if(!items.length)return;
+  if(target==='first'){items[0]?.focus();return;}
+  if(target==='last'){items[items.length-1]?.focus();return;}
+  const index=items.findIndex(item=>item===document.activeElement);
+  const next=index<0?(target>0?0:items.length-1):(index+target+items.length)%items.length;
+  items[next]?.focus();
+ }
+ function shotMenuKey(event:KeyboardEvent){
+  if(!shotMenuOpen&&event.target!==shotToggle)return;
+  if(event.key==='Escape'&&shotMenuOpen){
+   event.preventDefault();
+   event.stopPropagation();
+   shotMenuOpen=false;
+   shotToggle?.focus();
+  }else if(event.key==='ArrowDown'||event.key==='ArrowUp'){
+   event.preventDefault();
+   void focusShotItem(event.key==='ArrowDown'?1:-1);
+  }else if(event.key==='Home'&&shotMenuOpen){
+   event.preventDefault();
+   void focusShotItem('first');
+  }else if(event.key==='End'&&shotMenuOpen){
+   event.preventDefault();
+   void focusShotItem('last');
+  }else if(event.key==='Tab'){
+   shotMenuOpen=false;
+  }
  }
  function close(){
   if(busy||commentBusy||!canPin)return;
+  shotMenuOpen=false;
   cancelCapture();
   window.parent.postMessage({type:'fieldnotes-close'},data.parentOrigin);
  }
@@ -140,7 +263,7 @@
  async function submitComment(event:SubmitEvent){
   event.preventDefault();
   if(!activeIssue||commentBusy||!commentBody.trim())return;
-  rememberContact(email,name);
+  rememberContact(email);
   commentBusy=true;
   commentError='';
   const targetIssueId=activeIssue.id;
@@ -153,7 +276,6 @@
     body:JSON.stringify({
      body:commentBody,
      email,
-     name,
      ...(replyingTo?{replyToId:replyingTo.id}:{})
     })
    });
@@ -163,6 +285,7 @@
     if(result?.comment)activeIssue={...activeIssue,comments:[...activeIssue.comments,result.comment]};
     commentBody='';
     replyingTo=null;
+    if(isValidVisitorEmail(email))emailCollapsed=true;
    }
   }catch(cause){
    if(activeIssue?.id===targetIssueId)commentError=(cause as Error).message;
@@ -187,19 +310,39 @@
   void openIssueDetail(issue.id);
  }
  function startPin(){
+  shotMenuOpen=false;
   picking=true;
   window.parent.postMessage({type:'fieldnotes-start-pin'},data.parentOrigin);
  }
  function clearPin(){
   pin=null;
-  attachment=undefined;
+  if(attachmentMode==='pin'){
+   attachment=undefined;
+   attachmentMode=null;
+  }
   if(canPin)window.parent.postMessage({type:'fieldnotes-clear-pin'},data.parentOrigin);
+ }
+ function clearAttachment(){
+  attachment=undefined;
+  attachmentMode=null;
+ }
+ function startStandaloneCapture(mode:'visible'|'full'){
+  shotMenuOpen=false;
+  if(!canCapture||busy||picking||capturing)return;
+  capturing=true;
+  captureIntent='attach';
+  captureMode=mode;
+  message='';
+  captureId++;
+  waitForCapture(3000,'The page widget did not respond. Refresh the website to retry.');
+  window.parent.postMessage({type:'fieldnotes-capture',id:captureId,mode},data.parentOrigin);
  }
  function receiveWidgetMessage(event:MessageEvent){
   if(event.source!==window.parent||event.origin!==data.parentOrigin)return;
   if(event.data?.type==='fieldnotes-pins-hidden'){pinsVisible=false;return;}
   if(event.data?.type==='fieldnotes-open-issue'){
    if(!data.issueGroups||busy||commentBusy||picking||capturing)return;
+   shotMenuOpen=false;
    let targetId=typeof event.data.issueId==='string'&&/^[a-f0-9]{24}$/.test(event.data.issueId)?event.data.issueId:'';
    if(!targetId&&Number.isSafeInteger(event.data.feedbackNumber)){
     const match=(data.issueGroups.find(g=>g.current)?.issues??[]).find(i=>i.feedbackNumber===event.data.feedbackNumber);
@@ -224,25 +367,40 @@
    if(event.data.pin){
     pin=event.data.pin;
     attachment=undefined;
+    attachmentMode=null;
    }
    picking=false;
   }
   if(!capturing||event.data?.id!==captureId)return;
   if(event.data.type==='fieldnotes-capture-started'){
-   waitForCapture(60000,'Capture timed out. Try again or send feedback without a screenshot.');
+   waitForCapture(60000,captureIntent==='attach'?'Capture timed out. Try again.':'Capture timed out. Try again or send feedback without a screenshot.');
   }
   if(event.data.type==='fieldnotes-capture-result'){
-   window.clearTimeout(captureTimer);capturing=false;
+   window.clearTimeout(captureTimer);
+   const intent=captureIntent;
+   const mode=captureMode;
+   capturing=false;
+   captureIntent='submit';
+   captureMode='pin';
    if(event.data.image?.screenshot){
+    if(mode!=='pin'&&pin){
+     pin=null;
+     if(canPin)window.parent.postMessage({type:'fieldnotes-clear-pin'},data.parentOrigin);
+    }
     attachment=event.data.image;
-    void submit(attachment);
+    attachmentMode=mode;
+    if(intent==='submit')void submit(attachment);
+   }else{
+    message=event.data.error||'Could not capture a screenshot.';
    }
-   else message=event.data.error||'Could not capture a screenshot.';
   }
  }
  function cancelCapture(){
   if(!capturing)return;
-  window.clearTimeout(captureTimer);capturing=false;
+  window.clearTimeout(captureTimer);
+  capturing=false;
+  captureIntent='submit';
+  captureMode='pin';
   window.parent.postMessage({type:'fieldnotes-cancel-capture',id:captureId},data.parentOrigin);
  }
  function waitForCapture(ms:number,error:string){
@@ -252,16 +410,17 @@
  function requestCapture(event:SubmitEvent){
   event.preventDefault();
   if(busy||picking)return;
-  rememberContact(email,name);
+  shotMenuOpen=false;
+  rememberContact(email);
   if(event.submitter?.getAttribute('value')==='without-screenshot'){
    cancelCapture();
    void submit();
   }else if(attachment||!pin||!canCapture){
    void submit(attachment);
   }else if(!capturing){
-   capturing=true;message='';captureId++;
+   capturing=true;captureIntent='submit';captureMode='pin';message='';captureId++;
    waitForCapture(3000,'The page widget did not respond. You can send without a screenshot or refresh the website to retry.');
-   window.parent.postMessage({type:'fieldnotes-capture',id:captureId},data.parentOrigin);
+   window.parent.postMessage({type:'fieldnotes-capture',id:captureId,mode:'pin'},data.parentOrigin);
   }
  }
  function verifyHostPage(){
@@ -286,13 +445,14 @@
   busy=true;message='';
   try{
    if(canPin)await verifyHostPage();
-   const response=await fetch((data.review?'/api/review-feedback/':'/api/visitor-feedback/')+data.projectId,{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({widgetPublic:!!data.issueGroups,review:data.review,page:data.page,environment:data.environment,email,name,title,description,pin,separateIssue,requireChanges:isProofCommentMode&&requireChanges,...image})});
+   const response=await fetch((data.review?'/api/review-feedback/':'/api/visitor-feedback/')+data.projectId,{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({widgetPublic:!!data.issueGroups,review:data.review,page:data.page,environment:data.environment,email,title,description,pin,separateIssue,requireChanges:isProofCommentMode&&requireChanges,...image})});
    const result=await response.json().catch(()=>null);
    if(!response.ok){
     throw new Error(result?.error||(response.status===413?'The server rejected the screenshot size. Remove the screenshot, then try capturing with a smaller browser window.':'Could not send feedback. Try again.'));
    }
    sentAsProofComment=result?.kind==='proof_comment';
-   sentWithScreenshot=!!image;sent=true;title='';description='';separateIssue=false;requireChanges=false;attachment=undefined;clearPin();
+   sentWithScreenshot=!!image;sent=true;title='';description='';showDetails=false;separateIssue=false;requireChanges=false;attachment=undefined;attachmentMode=null;clearPin();
+   if(isValidVisitorEmail(email))emailCollapsed=true;
    if(data.issueGroups){
     await invalidate('widget:issues');
     await tick();
@@ -302,24 +462,42 @@
  }
 </script>
 <svelte:head><title>Feedback · {data.projectName}</title><meta name="robots" content="noindex,nofollow"/><meta name="referrer" content="no-referrer"/></svelte:head>
-<svelte:window onkeydown={(event)=>{if(event.key==='Escape'){if(replyingTo)replyingTo=null;else close();}}} onmessage={receiveWidgetMessage}/>
+<svelte:window onkeydown={(event)=>{if(event.key==='Escape'){if(shotMenuOpen){event.preventDefault();shotMenuOpen=false;shotToggle?.focus();}else if(replyingTo){event.preventDefault();replyingTo=null;}else close();}}} onblur={()=>{shotMenuOpen=false;}} onpointerdown={closeShotMenuOutside} onfocusin={closeShotMenuOutside} onmessage={receiveWidgetMessage}/>
 <div class="standalone" class:visitor-sidebar={data.embedded}>
 <main>
- {#if canPin}<button class="close" aria-label="Close feedback" disabled={busy||commentBusy} onclick={close}><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg></button>{/if}
- <p class="brand"><span>{data.projectName}</span></p>
- {#if data.issueGroups}
-  <div class="views" role="group" aria-label="Widget view">
-   <button aria-pressed={!showingIssues} disabled={commentBusy} onclick={()=>{void closeIssueDetail();showingIssues=false;}}>Feedback</button>
-   <button aria-pressed={showingIssues} disabled={busy||commentBusy||picking||capturing} onclick={()=>{void closeIssueDetail();showingIssues=true;}}>Issues</button>
-  </div>
-  {#if canPin}
-   <div class="pin-visibility">
-    <button type="button" class="toggle-pins" aria-pressed={pinsVisible} disabled={busy||commentBusy||picking||capturing} onclick={togglePins}>
-     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 10.5c0 7.142-7.5 11.25-7.5 11.25S4.5 17.642 4.5 10.5a7.5 7.5 0 1 1 15 0Z"/></svg>
-     <span>{pinsVisible?'Hide pins':'Show pins'}{#if currentPagePins.length} ({currentPagePins.length}){/if}</span>
+ {#if data.issueGroups || canPin}
+  <div class="widget-topbar">
+   {#if data.issueGroups}
+    <div class="views" role="group" aria-label="Widget view">
+     <button type="button" aria-pressed={!showingIssues} disabled={busy||commentBusy||picking||capturing} onclick={()=>{shotMenuOpen=false;void closeIssueDetail();showingIssues=false;}}>New</button>
+     <button type="button" aria-pressed={showingIssues} disabled={busy||commentBusy||picking||capturing} onclick={()=>{shotMenuOpen=false;void closeIssueDetail();showingIssues=true;}}>Open</button>
+    </div>
+    {#if canPin}
+     <button type="button" class="icon-btn eye-btn" aria-pressed={pinsVisible}
+      aria-label={(pinsVisible?'Hide pins':'Show pins')+(currentPagePins.length?` (${currentPagePins.length})`:'')}
+      title={(pinsVisible?'Hide pins':'Show pins')+(currentPagePins.length?` (${currentPagePins.length})`:'')}
+      disabled={busy||commentBusy||picking||capturing} onclick={togglePins}>
+      {#if pinsVisible}
+       <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 0 1 0-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178Z"/>
+        <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/>
+       </svg>
+      {:else}
+       <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor" aria-hidden="true">
+        <path stroke-linecap="round" stroke-linejoin="round" d="M3.98 8.223A10.477 10.477 0 0 0 1.934 12C3.226 16.338 7.244 19.5 12 19.5c.993 0 1.953-.138 2.863-.395M6.228 6.228A10.451 10.451 0 0 1 12 4.5c4.756 0 8.773 3.162 10.065 7.498a10.522 10.522 0 0 1-4.293 5.774M6.228 6.228 3 3m3.228 3.228 3.65 3.65m7.894 7.894L21 21m-3.228-3.228-3.65-3.65m0 0a3 3 0 1 0-4.243-4.243m4.242 4.242L9.88 9.88"/>
+       </svg>
+      {/if}
+     </button>
+    {/if}
+   {/if}
+   {#if canPin}
+    <button type="button" class="icon-btn close-btn" aria-label="Close feedback" disabled={busy||commentBusy} onclick={close}>
+     <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg>
     </button>
-   </div>
-  {/if}
+   {/if}
+  </div>
+ {/if}
+ {#if data.issueGroups}
   <section hidden={!showingIssues} aria-label={activeIssueId?'Issue thread':'Project issues'}>
    {#if activeIssueId}
     <div class="issue-detail">
@@ -390,13 +568,27 @@
          <button type="button" class="cancel-reply" disabled={commentBusy} onclick={()=>replyingTo=null}>Cancel</button>
         </div>
        {/if}
-       <small>Your comment and name will be public while the issue is open. Keep personal information out of comments.</small>
+       <small>Your comment will be public while the issue is open. Keep personal information out of comments.</small>
        <label>
         {replyingTo?'Your reply':'Add a comment'}
         <textarea bind:this={commentTextarea} bind:value={commentBody} required maxlength="5000" rows="3" placeholder={replyingTo?'Write a reply…':activeIssue.pin?'Reply to this pin…':'Add a comment…'} disabled={commentBusy}></textarea>
        </label>
-       <label>Email{#if !data.requireEmail} <span>(optional)</span>{/if}<input type="email" bind:value={email} required={data.requireEmail} maxlength="254" autocomplete="email" disabled={commentBusy} oninput={(event)=>rememberContact(event.currentTarget.value,name)}/></label>
-       <label>Your name <span>(optional)</span><input bind:value={name} maxlength="80" autocomplete="name" disabled={commentBusy} oninput={(event)=>rememberContact(email,event.currentTarget.value)}/></label>
+       {#if emailHidden}
+        <div class="identity-bar">
+         <div class="identity-copy">
+          <span class="identity-label">Commenting as</span>
+          <span class="identity-email">{email}</span>
+         </div>
+         <button type="button" class="identity-change" bind:this={commentEmailChangeBtn} disabled={commentBusy} onclick={()=>void editEmail('comment')}>Change</button>
+        </div>
+       {/if}
+       <div class="email-field-wrap" hidden={emailHidden}>
+        <div class="field-head-row">
+         <label class="field-label-inline" for="comment-email">Email{#if !data.requireEmail} <span>(optional)</span>{/if}</label>
+         {#if email.trim()}<button type="button" class="identity-done" disabled={commentBusy} onclick={()=>void doneEditingEmail(commentEmailInput,'comment')}>Done</button>{/if}
+        </div>
+        <input id="comment-email" bind:this={commentEmailInput} type="email" bind:value={email} required={data.requireEmail} maxlength="254" autocomplete="email" placeholder="you@example.com" disabled={commentBusy} oninvalid={()=>{emailCollapsed=false;}} oninput={(event)=>{clearEmailValidity();rememberContact(event.currentTarget.value);}}/>
+       </div>
        {#if commentError}<p class="error" role="alert">{commentError}</p>{/if}
        <button type="submit" disabled={commentBusy||!commentBody.trim()}>{commentBusy?'Posting…':replyingTo?'Post reply':'Post comment'}</button>
       </form>
@@ -433,22 +625,60 @@
  <div hidden={showingIssues}>
  {#if sent}
   <h1>Thanks for your feedback!</h1><p role="status">{sentAsProofComment?'Your comment has been added to the proof.':sentWithScreenshot?'Your feedback and screenshot have been sent to the team.':'Your feedback has been sent to the team.'}</p>
-  <button onclick={()=>sent=false}>Leave more feedback</button>
+  <button type="button" onclick={()=>sent=false}>Leave more feedback</button>
  {:else}
   {#if data.review}
    <h1>What stood out?</h1>
    <p>Tell us what you liked or what you’d change.</p>
    <p class="review-page">{data.page}</p>
   {:else}
-   <h1>What could be better?</h1><p>No account needed. Share an idea or tell us what went wrong.</p>
+   <h1>What could be better?</h1>
+   {#if !data.page.startsWith('file:')}
+    <p class="public-notice">Your summary, details, and page path {data.issueGroups?'will':'may'} be public while the issue is open. Keep personal information out of them.</p>
+   {/if}
   {/if}
   <form onsubmit={requestCapture}>
    {#if canPin}
-    <div class="pin-controls">
-     <button type="button" onclick={startPin} disabled={busy||picking||capturing}>{pin?'Move pin':'Pin feedback'}</button>
-     {#if pin}<button type="button" onclick={clearPin} disabled={busy||picking||capturing}>Remove pin</button>{/if}
-     <span role="status">{pin?'Pin selected.':''}</span>
+    <div class="capture-row">
+     <button type="button" class="outline-btn" aria-pressed={Boolean(pin)} onclick={startPin} disabled={busy||picking||capturing}>{pin?'Move pin':'Pin feedback'}</button>
+     {#if canCapture}
+      <span class="capture-or">or</span>
+      <div class="split" bind:this={shotSplit}>
+       <button type="button" class="split-primary" onclick={()=>startStandaloneCapture('visible')} disabled={busy||picking||capturing}>Take screenshot</button>
+       <button type="button" class="split-toggle" bind:this={shotToggle} disabled={busy||picking||capturing}
+        aria-label="Screenshot options" aria-haspopup="menu" aria-expanded={shotMenuOpen}
+        onkeydown={shotMenuKey}
+        onclick={()=>{ if(shotMenuOpen)shotMenuOpen=false; else void focusShotItem(1); }}>
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+         <path d="m4 6 4 4 4-4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+       </button>
+       {#if shotMenuOpen}
+        <div class="split-menu" class:align-right={shotMenuAlign==='right'} role="menu" aria-label="Screenshot options" tabindex="-1" onkeydown={shotMenuKey}>
+         <button type="button" role="menuitem" tabindex="-1" disabled={busy||picking||capturing} onclick={()=>startStandaloneCapture('visible')}>Screenshot visible area</button>
+         <button type="button" role="menuitem" tabindex="-1" disabled={busy||picking||capturing} onclick={()=>startStandaloneCapture('full')}>Screenshot full page</button>
+        </div>
+       {/if}
+      </div>
+     {/if}
     </div>
+    {#if capturing && captureIntent==='attach'}
+     <div class="capture-chip-row" role="status">
+      <span>{captureMode==='full'?'Capturing full page…':'Waiting for tab capture…'}</span>
+      <button type="button" class="capture-chip-clear" onclick={cancelCapture}>Cancel</button>
+     </div>
+     <small class="capture-chip-help">Choose this tab when Chrome asks what to share.</small>
+    {:else if pin && !attachment}
+     <div class="capture-chip-row" role="status">
+      <span>Pin selected</span>
+      <button type="button" class="capture-chip-clear" onclick={clearPin} disabled={busy||picking||capturing}>Remove</button>
+     </div>
+    {:else if attachment}
+     <div class="capture-chip-row" role="status">
+      <span>{attachmentMode==='full'?'Full page screenshot attached':attachmentMode==='visible'?'Visible area screenshot attached':'Screenshot attached'}</span>
+      <button type="button" class="capture-chip-clear" onclick={clearAttachment} disabled={busy||picking||capturing}>Remove</button>
+     </div>
+    {/if}
    {/if}
    {#if data.activeProof}
     <div class="proof-banner">
@@ -457,7 +687,7 @@
       {#if separateIssue}
        — This will be created as a separate issue outside this proof.
       {:else if pin || attachment}
-       — Pinned feedback will be linked as an issue on this proof.
+       — {pin?'Pinned feedback':'Feedback with a screenshot'} will be linked as an issue on this proof.
       {:else}
        — Feedback without a pin or screenshot will be added as a comment on this proof.
       {/if}
@@ -468,21 +698,44 @@
      <label class="proof-check"><input type="checkbox" bind:checked={separateIssue}/><span>Add as a separate issue</span></label>
     </div>
    {/if}
-   {#if !data.review&&!data.page.startsWith('file:')}
-    <small>Your summary, details, name and page path {data.issueGroups?'will':'may'} be public while the issue is open. Keep personal information out of them.</small>
+   <label class="summary-field">Summary<input bind:value={title} required maxlength="200" placeholder="What would you like us to know?"/></label>
+   {#if showDetails}
+    <div class="details-expanded">
+     <div class="field-head-row">
+      <label class="field-label-inline" for="visitor-details">Details <span>(optional)</span></label>
+      <button type="button" class="details-hide-btn" onclick={()=>void hideDetails()}>Hide</button>
+     </div>
+     <textarea id="visitor-details" bind:this={detailsTextarea} bind:value={description} maxlength={isProofCommentMode ? 4500 : 10000} rows="4" placeholder="A little context helps."></textarea>
+    </div>
+   {:else}
+    <div class="details-toggle-row">
+     <button type="button" class="details-toggle-btn" bind:this={detailsToggleBtn} aria-expanded="false" onclick={()=>void openDetails()}>
+      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15"/></svg>
+      <span>{description.trim()?'Edit details':'Add more details'}</span>
+     </button>
+    </div>
    {/if}
-   <label>Summary<input bind:value={title} required maxlength="200" placeholder="What would you like us to know?"/></label>
-   <label>Details <span>(optional)</span><textarea bind:value={description} maxlength={isProofCommentMode ? 4500 : 10000} rows="4" placeholder="A little context helps."></textarea></label>
-   <label class:with-hint={!data.requireEmail}>Email{#if !data.requireEmail} <span>(optional)</span>{/if}<input type="email" bind:value={email} required={data.requireEmail} maxlength="254" autocomplete="email" aria-describedby={!data.requireEmail?'visitor-email-hint':undefined} oninput={(event)=>rememberContact(event.currentTarget.value,name)}/></label>
-   {#if !data.requireEmail}<small id="visitor-email-hint" class="field-hint">Add your email if you’d like us to follow up with you.</small>{/if}
-   <label>Your name <span>(optional)</span><input bind:value={name} maxlength="80" autocomplete="name" oninput={(event)=>rememberContact(email,event.currentTarget.value)}/></label>
-   {#if attachment}
-    <div class="pin-controls"><span role="status">Screenshot attached</span><button type="button" onclick={()=>attachment=undefined} disabled={busy}>Remove screenshot</button></div>
+   {#if emailHidden}
+    <div class="identity-bar">
+     <div class="identity-copy">
+      <span class="identity-label">Commenting as</span>
+      <span class="identity-email">{email}</span>
+     </div>
+     <button type="button" class="identity-change" bind:this={emailChangeBtn} disabled={busy||picking||capturing} onclick={()=>void editEmail('feedback')}>Change</button>
+    </div>
    {/if}
-   {#if !data.review}<small>Feedback for {new URL(data.page).pathname}</small>{/if}
+   <div class="email-field-wrap" hidden={emailHidden}>
+    <div class="field-head-row">
+     <label class="field-label-inline" for="visitor-email">Email{#if !data.requireEmail} <span>(optional)</span>{/if}</label>
+     {#if email.trim()}<button type="button" class="identity-done" disabled={busy||picking||capturing} onclick={()=>void doneEditingEmail(emailInput,'feedback')}>Done</button>{/if}
+    </div>
+    <input id="visitor-email" bind:this={emailInput} type="email" bind:value={email} required={data.requireEmail} maxlength="254" autocomplete="email" placeholder="you@example.com" aria-describedby={!data.requireEmail?'visitor-email-hint':undefined} oninvalid={()=>{emailCollapsed=false;}} oninput={(event)=>{clearEmailValidity();rememberContact(event.currentTarget.value);}}/>
+    {#if !data.requireEmail}<small id="visitor-email-hint" class="field-hint">Add your email if you’d like us to follow up with you.</small>{/if}
+   </div>
+   {#if !data.review}<small class="page-path">Feedback for {new URL(data.page).pathname}</small>{/if}
    {#if message}<p class="error" role="alert">{message}</p>{/if}
-   <button type="submit" disabled={busy||picking||capturing||!ready}>{capturing?'Waiting for tab capture…':busy?'Sending…':attachment?'Send with screenshot':pin&&canCapture?'Capture & submit':'Send feedback'}</button>
-   {#if pin&&canCapture&&!attachment}<small class="capture-help">Choose this tab when Chrome asks what to share.</small><button class="without-screenshot" type="submit" value="without-screenshot" disabled={busy||picking}>Send without screenshot</button>{/if}
+   <button type="submit" disabled={busy||picking||capturing||!ready}>{capturing&&captureIntent==='submit'?'Waiting for tab capture…':busy?'Sending…':attachment?'Send with screenshot':pin&&canCapture?'Capture & submit':'Send feedback'}</button>
+   {#if pin&&canCapture&&!attachment}{#if !(capturing&&captureIntent==='attach')}<small class="capture-help">Choose this tab when Chrome asks what to share.</small>{/if}<button class="without-screenshot" type="submit" value="without-screenshot" disabled={busy||picking||(capturing&&captureIntent==='attach')}>Send without screenshot</button>{/if}
   </form>
  {/if}
  </div>
@@ -492,13 +745,61 @@
 <style>
  :global(html:has(.visitor-sidebar)){background:#fff}
  .visitor-sidebar{min-height:100dvh;background:#fff}
- .views{display:flex;gap:4px;padding:4px;background:var(--fn-soft);border-radius:9px}
- .views button{flex:1;background:transparent;color:var(--fn-body);border-radius:6px;padding:9px}
+ .visitor-sidebar main{padding-block:16px 20px}
+ .widget-topbar{display:flex;align-items:center;gap:8px}
+ .views{flex:0 0 auto;height:36px;display:inline-flex;gap:3px;padding:3px;background:var(--fn-soft);border-radius:9px}
+ .views button{min-width:64px;height:100%;background:transparent;color:var(--fn-body);border-radius:6px;padding:0 14px;font-size:13px;line-height:1}
  .views button[aria-pressed=true]{background:var(--fn-surface);color:var(--fn-accent-ink);box-shadow:0 1px 3px #0002}
- .pin-visibility{margin-top:10px}
- .toggle-pins{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;padding:8px 12px;border-radius:8px;background:var(--fn-soft);color:var(--fn-accent-ink);font-size:13px}
- .toggle-pins[aria-pressed=true]{background:var(--fn-accent);color:var(--fn-accent-contrast,white)}
- .toggle-pins svg{width:16px;height:16px;flex:none}
+ .icon-btn{flex:none;width:36px;height:36px;padding:0;border-radius:9px;display:grid;place-items:center}
+ .icon-btn svg{width:18px;height:18px;display:block}
+ .eye-btn{background:var(--fn-soft);color:var(--fn-body)}
+ .eye-btn:hover:not(:disabled){background:color-mix(in srgb,var(--fn-accent) 10%,var(--fn-soft));color:var(--fn-ink)}
+ .eye-btn[aria-pressed=true]{background:var(--fn-accent);color:var(--fn-accent-contrast,white)}
+ .eye-btn[aria-pressed=true]:hover:not(:disabled){filter:brightness(.95)}
+ .close-btn{margin-left:auto;width:32px;background:transparent;color:var(--fn-body);border-radius:7px}
+ .close-btn:hover:not(:disabled){background:var(--fn-soft);color:var(--fn-ink)}
+ .close-btn svg{width:20px;height:20px}
+ .public-notice{margin:0 0 14px;font-size:12px;line-height:1.45;color:var(--fn-muted)}
+ .capture-row{display:flex;align-items:center;flex-wrap:wrap;gap:8px;margin:0 0 16px}
+ .capture-or{font-size:12.5px;color:var(--fn-muted);flex:none}
+ .outline-btn{flex:0 0 auto;height:36px;padding:0 12px;border:1px solid color-mix(in srgb,var(--fn-ink) 16%,var(--fn-border));border-radius:8px;background:var(--fn-surface);color:var(--fn-ink);font-size:13px;line-height:1;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center}
+ .outline-btn:hover:not(:disabled){background:var(--fn-canvas)}
+ .outline-btn[aria-pressed=true]{background:var(--fn-soft);border-color:color-mix(in srgb,var(--fn-accent) 30%,var(--fn-border));color:var(--fn-accent-ink)}
+ .split{position:relative;display:inline-flex;flex:0 0 auto}
+ .split-primary{height:36px;padding:0 12px;border:1px solid color-mix(in srgb,var(--fn-ink) 16%,var(--fn-border));border-right:0;border-radius:8px 0 0 8px;background:var(--fn-surface);color:var(--fn-ink);font-size:13px;line-height:1;white-space:nowrap;display:inline-flex;align-items:center;justify-content:center}
+ .split-toggle{flex:none;width:30px;height:36px;padding:0;border:1px solid color-mix(in srgb,var(--fn-ink) 16%,var(--fn-border));border-radius:0 8px 8px 0;background:var(--fn-surface);color:var(--fn-body);display:grid;place-items:center}
+ .split-primary:hover:not(:disabled),.split-toggle:hover:not(:disabled),.split-toggle[aria-expanded=true]{background:var(--fn-canvas);color:var(--fn-ink)}
+ .split-primary:focus-visible,.split-toggle:focus-visible{position:relative;z-index:1}
+ .split-menu{position:absolute;top:calc(100% + 6px);left:0;right:auto;z-index:10;width:max-content;max-width:calc(100vw - 40px);padding:4px;border:1px solid var(--fn-border);border-radius:10px;background:var(--fn-surface);box-shadow:0 8px 24px #0002}
+ .split-menu.align-right{left:auto;right:0}
+ .split-menu [role=menuitem]{display:block;width:100%;text-align:left;background:transparent;color:var(--fn-ink);border-radius:6px;padding:8px 10px;font-size:13px;line-height:1.3}
+ .split-menu [role=menuitem]:is(:hover,:focus){background:var(--fn-canvas)}
+ .capture-chip-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;margin:-8px 0 14px;border-radius:7px;background:var(--fn-soft);font-size:12px;font-weight:500;color:var(--fn-accent-ink)}
+ .capture-chip-clear{padding:0;background:transparent;color:var(--fn-muted);font-size:12px;font-weight:500;text-decoration:underline;text-underline-offset:2px}
+ .capture-chip-clear:hover:not(:disabled){color:var(--fn-ink)}
+ .capture-chip-help{margin:-10px 0 14px}
+ .summary-field{margin:0 0 8px}
+ .details-toggle-row{margin:0 0 14px}
+ .details-toggle-btn{display:inline-flex;align-items:center;gap:5px;padding:3px 2px;border-radius:5px;background:transparent;color:var(--fn-body);font-size:12.5px;line-height:1.3}
+ .details-toggle-btn:hover{color:var(--fn-accent-ink)}
+ .details-toggle-btn svg{width:14px;height:14px;flex:none}
+ .details-expanded{margin:6px 0 14px}
+ .field-head-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px}
+ .field-label-inline{margin:0;font-weight:600;font-size:13px;color:var(--fn-ink)}
+ .details-hide-btn,.identity-done{padding:0;background:transparent;font-size:12px;line-height:1.2}
+ .details-hide-btn{color:var(--fn-muted);font-weight:500}
+ .details-hide-btn:hover{color:var(--fn-ink);text-decoration:underline;text-underline-offset:2px}
+ .identity-done{color:var(--fn-accent-ink)}
+ .identity-bar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 11px;margin:0 0 14px;border:1px solid var(--fn-border);border-radius:8px;background:var(--fn-canvas)}
+ .identity-copy{min-width:0;display:flex;flex-direction:column;gap:1px}
+ .identity-label{font-size:11px;line-height:1.3;color:var(--fn-muted)}
+ .identity-email{font-size:13px;font-weight:600;line-height:1.3;color:var(--fn-ink);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+ .identity-change{flex:none;padding:4px 6px;border-radius:5px;background:transparent;color:var(--fn-accent-ink);font-size:12.5px;line-height:1.2}
+ .identity-change:hover:not(:disabled){background:var(--fn-soft)}
+ .email-field-wrap{margin:0 0 14px}
+ .email-field-wrap[hidden]{display:none}
+ .field-hint{margin:6px 0 0;font-weight:400}
+ .page-path{margin:0 0 12px}
  details{border-bottom:1px solid var(--fn-border);overflow-wrap:anywhere}
  summary{cursor:pointer;padding:14px 0}
  summary:focus-visible{outline:2px solid var(--fn-focus)}
@@ -535,22 +836,18 @@
  .deleted-comment{margin:0;font-size:12px;color:var(--fn-muted);font-style:italic}
  .empty-thread{margin:6px 0 0;font-size:13px}
  .comment-form{margin-top:16px;padding-top:14px;border-top:1px solid var(--fn-border)}
- .comment-form label{margin:12px 0}
+ .comment-form label:not(.field-label-inline){margin:12px 0}
  .replying-banner{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:7px;background:var(--fn-soft);font-size:12.5px;color:var(--fn-ink)}
  .cancel-reply{padding:4px 8px;border-radius:6px;background:transparent;color:var(--fn-accent-ink);font-size:12px}
- .pin-controls{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:16px}
- .pin-controls button{background:var(--fn-soft);color:var(--fn-accent-ink)}
- .proof-banner{margin:14px 0;padding:12px;border:1px solid var(--fn-border);border-radius:8px;background:var(--fn-soft)}
+ .proof-banner{margin:0 0 14px;padding:12px;border:1px solid var(--fn-border);border-radius:8px;background:var(--fn-soft)}
  .proof-banner p{margin:0 0 8px;color:var(--fn-body);font-size:12.5px}
  .proof-banner strong{color:var(--fn-ink)}
  .proof-check{display:flex;align-items:center;gap:8px;margin:6px 0 0;font-weight:500;font-size:12.5px;color:var(--fn-ink);cursor:pointer}
  .proof-check input{width:16px;height:16px;margin:0;flex:none;accent-color:var(--fn-accent)}
  .proof-check span{color:var(--fn-ink)}
  .review-page{overflow-wrap:anywhere}
- .with-hint{margin-bottom:6px}
- .field-hint{margin:0 0 16px;font-weight:400}
  .capture-help{margin-top:8px}
  form>button.without-screenshot{margin-top:8px;background:var(--fn-soft);color:var(--fn-accent-ink)}
 
- :global(*){box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--fn-scroll) transparent}:global(body){margin:0;background:var(--fn-surface);color:var(--fn-ink);font:14px/1.5 system-ui}main{position:relative;padding-block:24px}.brand{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--fn-accent-ink);font-weight:700;padding-right:28px}h1{font-size:23px;line-height:1.25;margin:16px 0 8px}p{color:var(--fn-muted)}label{display:block;margin:16px 0;font-weight:600;font-size:13px}label span{font-weight:400;color:var(--fn-muted)}input,textarea{display:block;width:100%;margin-top:6px;padding:10px;border:1px solid var(--fn-border);border-radius:7px;font:inherit}textarea{resize:vertical}button{border:0;background:var(--fn-accent);color:var(--fn-accent-contrast,white);padding:11px 16px;cursor:pointer;font:600 14px system-ui}button:disabled{opacity:.5}form>button{width:100%;margin-top:16px}.close{position:absolute;top:16px;right:0;background:transparent;color:var(--fn-body);padding:4px;display:grid;place-items:center}.close svg{width:22px;height:22px}input:focus,textarea:focus,button:focus-visible{outline:2px solid var(--fn-focus);outline-offset:2px}small{display:block;overflow-wrap:anywhere;color:var(--fn-muted);font-size:12px}.error{color:var(--fn-error-ink);background:var(--fn-error-bg);padding:10px;border-radius:6px}
+ :global(*){box-sizing:border-box;scrollbar-width:thin;scrollbar-color:var(--fn-scroll) transparent}:global(body){margin:0;background:var(--fn-surface);color:var(--fn-ink);font:14px/1.5 system-ui}main{position:relative;padding-block:24px}h1{font-size:21px;line-height:1.25;margin:18px 0 6px}h1+form{margin-top:14px}p{color:var(--fn-muted)}label{display:block;margin:16px 0;font-weight:600;font-size:13px}label span{font-weight:400;color:var(--fn-muted)}input,textarea{display:block;width:100%;margin-top:5px;padding:9px 10px;border:1px solid var(--fn-border);border-radius:7px;font:400 13.5px/1.45 system-ui}textarea{resize:vertical}button{border:0;background:var(--fn-accent);color:var(--fn-accent-contrast,white);padding:11px 16px;cursor:pointer;font:600 14px system-ui}button:disabled{opacity:.5}form>button{width:100%;margin-top:4px}input:focus,textarea:focus,button:focus-visible{outline:2px solid var(--fn-focus);outline-offset:2px}small{display:block;overflow-wrap:anywhere;color:var(--fn-muted);font-size:12px}.error{color:var(--fn-error-ink);background:var(--fn-error-bg);padding:10px;border-radius:6px}
 </style>
