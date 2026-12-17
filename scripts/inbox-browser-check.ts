@@ -431,7 +431,7 @@ try {
  await form.getByRole('button',{name:/Hide pins/}).click();
  await pagePin.waitFor({state:'detached',timeout:6000});
  // Clicking a pinned issue on the current page focuses the pin and opens its thread.
- await form.getByRole('button',{name:'Issues',exact:true}).click();
+ await form.getByRole('button',{name:'Open',exact:true}).click();
  await form.getByRole('link',{name:/Pinned heading/}).click();
  await site.locator('.issue-pin').waitFor({state:'visible',timeout:6000});
  await form.getByRole('heading',{name:/Pinned heading/}).waitFor({timeout:6000});

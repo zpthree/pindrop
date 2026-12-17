@@ -61,6 +61,7 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.ok(!Object.hasOwn(await store.project(id),'origins'));
   const script=await fetch(origin+'/widget/'+id);assert.equal(script.status,200);assert.match(script.headers.get('content-type')||'',/javascript/);
   const scriptText=await script.text();assert.ok(scriptText.includes('Visitor project')===false);assert.ok(!scriptText.includes(admin.token));assert.doesNotMatch(scriptText,/Created by|zachpatrick\.com|Zach Patrick/);
+  assert.doesNotThrow(()=>new Function(scriptText));
   assert.ok(scriptText.includes('"environment":"production"'));
   const stagingScript=await fetch(origin+'/widget/'+id+'?environment='+encodeURIComponent(' staging '));assert.equal(stagingScript.status,200);
   const stagingScriptText=await stagingScript.text();
@@ -72,9 +73,17 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.ok(projectsHtml.includes('/widget/'+id+'?environment=production'));
   const landing=await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(submission.page)+'&environment=staging');assert.equal(landing.status,200);
   assert.match(landing.headers.get('content-security-policy')||'',/frame-ancestors 'self' https:\/\/website.test/);
-  const html=await landing.text();assert.ok(html.includes('No account needed'));assert.ok(!html.includes('Email code'));
-  assert.match(html,/Add your email if you’d like us to follow up/);
+  const html=await landing.text();const mainHtml=html.match(/<main[\s\S]*?<\/main>/)?.[0]??'';
+  assert.ok(mainHtml.includes('What could be better?'));assert.ok(!mainHtml.includes('No account needed'));assert.ok(!mainHtml.includes('Visitor project'));assert.ok(!mainHtml.includes('Your name'));assert.ok(!html.includes('Email code'));
+  assert.ok(mainHtml.includes('Add more details'));
+  assert.match(mainHtml,/Your summary, details, and page path may be public while the issue is open\./);
+  assert.match(mainHtml,/Add your email if you’d like us to follow up/);
   assert.ok(!/<input[^>]*type="email"[^>]*\brequired\b/.test(html));
+  const prefilledHtml=await (await fetch(origin+'/feedback/'+id+'?embed=1&page='+encodeURIComponent(submission.page)+'&email='+encodeURIComponent('alex@example.test'))).text();
+  const prefilledMain=prefilledHtml.match(/<main[\s\S]*?<\/main>/)?.[0]??'';
+  assert.match(prefilledMain,/Commenting as[\s\S]*alex@example\.test/);
+  assert.match(prefilledMain,/>New<\/button>[\s\S]*>Open<\/button>/);
+  assert.ok(!prefilledMain.includes('Visitor project'));
   assert.equal((await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(submission.page)+'&environment=review')).status,400);
   assert.equal((await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent('https://other.test/'))).status,200);
   assert.equal((await post('visitor-feedback/'+id,{...submission,page:'javascript:alert(1)'})).status,400);
@@ -382,6 +391,16 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.equal((await post('visitor-feedback/'+id,{title:'Too long comment',description:'x'.repeat(6000),page:'https://website.test/proof-page',email:''})).status,400);
   assert.equal(await store.db.collection('contacts').countDocuments({}),contactsBeforeFailed);
   assert.equal((await post('visitor-feedback/'+id,{title:'Anon proof note',description:'Looks good',page:'https://website.test/proof-page',email:''})).status,201);
+  // Standalone screenshot on an active proof page creates a linked issue on the proof rather than a proof comment.
+  const proofShotRes=await post('visitor-feedback/'+id,{title:'Proof standalone screenshot',page:'https://website.test/proof-page',email:'',screenshot,viewport:{width:1280,height:900,scrollX:0,scrollY:0}});
+  assert.equal(proofShotRes.status,201);
+  assert.deepEqual(await proofShotRes.json(),{ok:true});
+  const proofShotReport=await store.db.collection('reports').findOne({title:'Proof standalone screenshot'});
+  assert.ok(proofShotReport);
+  assert.equal(proofShotReport.proofId,String(proof._id));
+  assert.equal(proofShotReport.hasScreenshot,true);
+  assert.equal(proofShotReport.pin,null);
+  assert.equal(await store.db.collection('proof_comments').countDocuments({proofId:String(proof._id),body:/Proof standalone screenshot/}),0);
   const proofHtml=await (await fetch(origin+'/proofs/'+proof._id,{headers:cookie})).text();
   assert.match(proofHtml,/No email provided/);
   assert.ok(proofHtml.includes('https://website.test/proof-page#fieldnotes-email='+encodeURIComponent('admin@example.test')));
@@ -400,6 +419,18 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.equal((await post('visitor-feedback/'+id,submission)).status,201);
   assert.equal((await post('projects/'+id,{requireVisitorEmail:false},cookie,'PATCH')).status,200);
   assert.equal((await post('visitor-feedback/'+id,{...submission,title:'Optional again',email:''})).status,201);
+  // Standalone screenshot (visible or full-page) without a pin is saved with viewport dimensions.
+  const fullViewport={width:1280,height:4200,scrollX:0,scrollY:0};
+  assert.equal((await post('visitor-feedback/'+id,{title:'Standalone full screenshot',page:otherPage,email:'',screenshot,viewport:fullViewport})).status,201);
+  const fullShotReport=await store.db.collection('reports').findOne({title:'Standalone full screenshot'});
+  assert.ok(fullShotReport);
+  assert.equal(fullShotReport.hasScreenshot,true);
+  assert.equal(fullShotReport.pin,null);
+  assert.equal(fullShotReport.screenshotPin,undefined);
+  assert.deepEqual(fullShotReport.viewport,fullViewport);
+  const fullShotRes=await fetch(origin+'/api/reports/'+fullShotReport._id+'/screenshot',{headers:cookie});
+  assert.equal(fullShotRes.status,200);
+  assert.deepEqual(Buffer.from(await fullShotRes.arrayBuffer()),Buffer.from(screenshot.split(',')[1],'base64'));
   assert.equal((await post('projects/'+id,{visitorFeedback:false},cookie,'PATCH')).status,200);
   const disabledProofHtml=await (await fetch(origin+'/proofs/'+proof._id,{headers:cookie})).text();
   assert.ok(!disabledProofHtml.includes('#fieldnotes-email='));
