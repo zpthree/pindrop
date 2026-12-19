@@ -1,0 +1,721 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoClient } from 'mongodb';
+import { spawn } from 'node:child_process';
+import { Store } from '../src/lib/server/store.js';
+import { filePinInput } from '../src/lib/server/policy.js';
+import { normalizeRelativePath, projectFilePageUrl, folderViewerUrl } from '../src/lib/file-feedback.js';
+import { classifyFile, inferMimeType } from '../src/lib/files/registry.js';
+import { probeDirectoryAccess, type ReadableDirectoryHandle } from '../src/lib/files/handles-db.js';
+import { scanDirectory } from '../src/lib/files/scanner.js';
+import {
+ flushPendingFeedback,
+ MemoryPendingFeedbackStorage,
+ type PendingAddComment,
+ type PendingCreateReport
+} from '../src/lib/files/offline-queue.js';
+import { loginDestination } from '../src/lib/app/api.js';
+import { addTeammate } from './team-fixture.js';
+
+const sha = (content: string) => createHash('sha256').update(content).digest('hex');
+
+test('file path normalization, media classification, and normalized pin validation', () => {
+ assert.equal(normalizeRelativePath('assets\\hero.png'), 'assets/hero.png');
+ assert.equal(normalizeRelativePath('./marketing//brochure.pdf'), 'marketing/brochure.pdf');
+ assert.equal(normalizeRelativePath('/top-level.webp'), 'top-level.webp');
+ for (const bad of ['', '../secret.png', 'a/../b.png', 'a/./b.png', 'bad\x00file.png']) {
+  assert.throws(() => normalizeRelativePath(bad));
+ }
+ assert.equal(projectFilePageUrl('design/spring brochure.pdf'), 'file:///design/spring%20brochure.pdf');
+ assert.equal(folderViewerUrl('a'.repeat(24), 'b'.repeat(24), 'c'.repeat(24)), `/folders?projectId=${'a'.repeat(24)}&file=${'b'.repeat(24)}&pin=${'c'.repeat(24)}`);
+ assert.equal(loginDestination('/folders?projectId=' + 'a'.repeat(24)), '/folders?projectId=' + 'a'.repeat(24));
+
+ assert.equal(classifyFile('hero.PNG').kind, 'image');
+ assert.equal(classifyFile('spec.pdf').kind, 'pdf');
+ assert.equal(classifyFile('demo.mp4').kind, 'video');
+ assert.equal(classifyFile('voiceover.mp3').kind, 'audio');
+ assert.equal(classifyFile('archive.zip').kind, 'other');
+ assert.equal(inferMimeType('poster.webp', 'application/octet-stream'), 'image/webp');
+
+ assert.deepEqual(filePinInput({ x: 0.25, y: 0.75, width: 0.2, height: 0.1, pageNumber: 3 }), {
+  x: 0.25,
+  y: 0.75,
+  width: 0.2,
+  height: 0.1,
+  pageNumber: 3
+ });
+ assert.deepEqual(filePinInput({ x: 0.5, y: 0.5, timestamp: 12.5 }), { x: 0.5, y: 0.5, timestamp: 12.5 });
+ assert.equal(filePinInput(null), null);
+ assert.throws(() => filePinInput({ x: 1.1, y: 0.2 }));
+ assert.throws(() => filePinInput({ x: 0.8, y: 0.2, width: 0.3, height: 0.1 }));
+ assert.throws(() => filePinInput({ x: 0.5, y: 0.5, pageNumber: 0 }));
+ assert.throws(() => filePinInput({ x: 0.5, y: 0.5, timestamp: -1 }));
+});
+
+test('project files sync, collaboration, revisions, renames, disconnect protection, and feedback reuse', async () => {
+ process.env.AUTH_CODE_SECRET = 'synthetic-file-feedback-secret-32-bytes';
+ const mongo = await MongoMemoryServer.create({ binary: { downloadDir: '.data/mongodb-binaries' } });
+ const client = await new MongoClient(mongo.getUri()).connect();
+ const store = new Store(client.db('file_feedback_test'));
+ await store.init();
+
+ try {
+  const admin = (await store.consumeLogin(await store.issueLogin('admin@example.test'), 'admin@example.test'))!.user;
+  await addTeammate(store, 'designer@example.test', admin.email);
+  const designerAuth = (await store.consumeLogin(await store.issueLogin('designer@example.test'), ''))!;
+  const designer = await store.updateProfile(designerAuth.user, {
+   firstName: 'Dana',
+   lastName: 'Park',
+   username: 'dana_park'
+  });
+
+  const project = await store.createProject(admin, { name: 'Campaign Assets' });
+  const projectId = String(project._id);
+  await store.updateProject(admin, projectId, { visitorFeedback: true, shareWebsiteIssues: true });
+
+  // 1. User A connects & syncs a local folder with nested image, PDF, and text files.
+  const fpHeroV1 = sha('hero-image-v1');
+  const fpBrochureV1 = sha('brochure-pdf-v1');
+  const fpNotes = sha('notes-v1');
+  const firstSync = await store.syncProjectFiles(admin, projectId, {
+   rootLabel: 'CampaignShare',
+   entries: [
+    { relativePath: 'assets/hero.png', mimeType: 'image/png', size: 12000, lastModified: 1700000001000, fingerprint: fpHeroV1 },
+    { relativePath: 'print/brochure.pdf', mimeType: 'application/pdf', size: 48000, lastModified: 1700000002000, fingerprint: fpBrochureV1 },
+    { relativePath: 'notes.txt', mimeType: 'text/plain', size: 320, lastModified: 1700000003000, fingerprint: fpNotes }
+   ]
+  });
+  assert.deepEqual(firstSync.summary, { added: 3, modified: 0, renamed: 0, deleted: 0, restored: 0, unchanged: 0 });
+  assert.equal(firstSync.files.length, 3);
+  assert.equal(firstSync.project.folderMeta?.rootLabel, 'CampaignShare');
+
+  const heroFile = firstSync.files.find((f: any) => f.relativePath === 'assets/hero.png')!;
+  const pdfFile = firstSync.files.find((f: any) => f.relativePath === 'print/brochure.pdf')!;
+  const notesFile = firstSync.files.find((f: any) => f.relativePath === 'notes.txt')!;
+  assert.equal(heroFile.mediaKind, 'image');
+  assert.equal(pdfFile.mediaKind, 'pdf');
+  assert.equal(notesFile.mediaKind, 'other');
+
+  // 2. Create pinned feedback on image (point + screenshot) and multipage PDF (area on page 2).
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const heroPin = await store.createReport(admin, {
+   projectId,
+   title: 'Tighten hero headline spacing',
+   description: 'Check kerning above the CTA.',
+   clientMutationId: 'offline:pin-hero-1',
+   screenshot: tinyPng,
+   fileFeedback: {
+    fileId: String(heroFile._id),
+    pin: { x: 0.42, y: 0.31 }
+   }
+  });
+  assert.equal(heroPin.feedbackNumber, 1);
+  assert.equal(heroPin.environment, 'files');
+  assert.equal(heroPin.hasScreenshot, true);
+  assert.deepEqual(heroPin.screenshotPin, { x: 0.42, y: 0.31 });
+  assert.equal(heroPin.fileFeedback.revisionNumber, 1);
+  assert.equal(heroPin.fileFeedback.fingerprint, fpHeroV1);
+  assert.deepEqual(heroPin.fileFeedback.pin, { x: 0.42, y: 0.31 });
+  const shotBytes = await store.screenshot(String(heroPin._id));
+  assert.ok(shotBytes && shotBytes.type === 'image/png' && shotBytes.bytes.length > 0);
+  const v2Shot = await store.updateScreenshot(admin, String(heroPin._id), { screenshot: tinyPng }, 'files');
+  assert.equal(v2Shot.version, 2);
+
+  // Retrying the same clientMutationId is idempotent (no duplicate report created).
+  const retriedHeroPin = await store.createReport(admin, {
+   projectId,
+   title: 'Tighten hero headline spacing',
+   description: 'Check kerning above the CTA.',
+   clientMutationId: 'offline:pin-hero-1',
+   fileFeedback: {
+    fileId: String(heroFile._id),
+    pin: { x: 0.42, y: 0.31 }
+   }
+  });
+  assert.equal(String(retriedHeroPin._id), String(heroPin._id));
+
+  const pdfPin = await store.createReport(designer, {
+   projectId,
+   title: 'Page 2 margin too narrow',
+   fileFeedback: {
+    fileId: String(pdfFile._id),
+    pin: { x: 0.1, y: 0.2, width: 0.3, height: 0.15, pageNumber: 2 }
+   }
+  });
+  assert.equal(pdfPin.fileFeedback.pin.pageNumber, 2);
+
+  // Local folder feedback must never leak into the public website widget.
+  const publicWidget = await store.widgetIssues(projectId, 'https://example.test/');
+  assert.equal(publicWidget[0].issues.length, 0);
+
+  // Reuse existing assignment, comment, mention, notification, and resolution workflows!
+  await store.updateReport(admin, String(heroPin._id), { assigneeIds: [String(designer._id)] });
+  await store.addComment(admin, String(heroPin._id), 'Looping in @dana_park to adjust typography.');
+  const notifications = await store.listNotifications(designer, new URLSearchParams());
+  assert.ok(notifications.notifications.some((n: any) => n.reportId === String(heroPin._id)));
+
+  // 4. User B (independent collaborator with different local mount) syncs changes:
+  //    - assets/hero.png modified (new SHA-256) -> v2
+  //    - print/brochure.pdf moved/renamed to final/brochure-spring.pdf (same SHA-256) -> keeps fileId!
+  //    - notes.txt deleted -> marked deleted, feedback preserved
+  //    - brand/logo.svg added -> v1
+  const fpHeroV2 = sha('hero-image-v2-updated');
+  const fpLogo = sha('<svg></svg>');
+  const secondSync = await store.syncProjectFiles(designer, projectId, {
+   rootLabel: 'Z_CampaignMount',
+   entries: [
+    { relativePath: 'assets/hero.png', mimeType: 'image/png', size: 13500, lastModified: 1700000010000, fingerprint: fpHeroV2 },
+    { relativePath: 'final/brochure-spring.pdf', mimeType: 'application/pdf', size: 48000, lastModified: 1700000002000, fingerprint: fpBrochureV1 },
+    { relativePath: 'brand/logo.svg', mimeType: 'image/svg+xml', size: 512, lastModified: 1700000011000, fingerprint: fpLogo }
+   ]
+  });
+  assert.deepEqual(secondSync.summary, { added: 1, modified: 1, renamed: 1, deleted: 1, restored: 0, unchanged: 0 });
+
+  // Verify hero.png is now v2 and retains v1 pin with revisionNumber=1.
+  const heroDetail = await store.projectFileDetail(projectId, String(heroFile._id));
+  assert.equal(heroDetail.file.currentRevision, 2);
+  assert.equal(heroDetail.file.currentFingerprint, fpHeroV2);
+  assert.equal(heroDetail.file.revisions.length, 2);
+  assert.equal(heroDetail.file.revisions[1].event, 'modified');
+  assert.equal(heroDetail.reports.length, 1);
+  assert.equal(heroDetail.reports[0].fileFeedback.revisionNumber, 1);
+  assert.equal(heroDetail.reports[0].commentCount, 1);
+
+  // Verify renamed PDF preserved its canonical fileId and feedback!
+  const pdfDetail = await store.projectFileDetail(projectId, String(pdfFile._id));
+  assert.equal(pdfDetail.file.relativePath, 'final/brochure-spring.pdf');
+  assert.deepEqual(pdfDetail.file.previousPaths, ['print/brochure.pdf']);
+  assert.equal(pdfDetail.file.currentRevision, 2);
+  assert.equal(pdfDetail.file.revisions[1].event, 'renamed');
+  assert.equal(pdfDetail.file.revisions[1].previousPath, 'print/brochure.pdf');
+  assert.equal(pdfDetail.reports.length, 1);
+  assert.equal(String(pdfDetail.reports[0]._id), String(pdfPin._id));
+
+  // New pin dropped on the renamed PDF continues numbering monotonically (#2, not #1!).
+  const pdfPin2 = await store.createReport(admin, {
+   projectId,
+   title: 'Second pin after rename',
+   fileFeedback: { fileId: String(pdfFile._id), pin: { x: 0.6, y: 0.6, pageNumber: 1 } }
+  });
+  assert.equal(pdfPin2.feedbackNumber, 2);
+
+  // Verify deleted file is preserved and can be restored later.
+  const deletedNotes = secondSync.files.find((f: any) => String(f._id) === String(notesFile._id))!;
+  assert.equal(deletedNotes.status, 'deleted');
+  assert.ok(deletedNotes.deletedAt);
+
+  // 5. Disconnect & incomplete scan protection:
+  //    a) scanComplete: false must NEVER delete absent files!
+  const partialSync = await store.syncProjectFiles(admin, projectId, {
+   rootLabel: 'CampaignShare',
+   scanComplete: false,
+   entries: [
+    { relativePath: 'assets/hero.png', mimeType: 'image/png', size: 13500, lastModified: 1700000010000, fingerprint: fpHeroV2 }
+   ]
+  });
+  assert.equal(partialSync.summary.deleted, 0);
+  assert.equal(partialSync.files.filter((f: any) => f.status === 'active').length, 3);
+
+  //    b) Empty scan against a populated directory without confirmEmpty must NEVER delete files!
+  const emptyMountSync = await store.syncProjectFiles(admin, projectId, {
+   rootLabel: 'CampaignShare',
+   entries: []
+  });
+  assert.equal(emptyMountSync.requiresEmptyConfirmation, true);
+  assert.equal(emptyMountSync.preservedActiveCount, 3);
+  assert.equal(emptyMountSync.summary.deleted, 0);
+  assert.equal(emptyMountSync.files.filter((f: any) => f.status === 'active').length, 3);
+
+  //    c) Restore previously deleted file + test rename chain (a->b, b->c) without collisions!
+  const restoreSync = await store.syncProjectFiles(admin, projectId, {
+   rootLabel: 'CampaignShare',
+   entries: [
+    { relativePath: 'assets/hero.png', mimeType: 'image/png', size: 13500, lastModified: 1700000010000, fingerprint: fpHeroV2 },
+    { relativePath: 'final/brochure-spring.pdf', mimeType: 'application/pdf', size: 48000, lastModified: 1700000002000, fingerprint: fpBrochureV1 },
+    { relativePath: 'brand/logo.svg', mimeType: 'image/svg+xml', size: 512, lastModified: 1700000011000, fingerprint: fpLogo },
+    { relativePath: 'notes.txt', mimeType: 'text/plain', size: 320, lastModified: 1700000003000, fingerprint: fpNotes }
+   ]
+  });
+  assert.equal(restoreSync.summary.restored, 1);
+  assert.equal(restoreSync.files.find((f: any) => String(f._id) === String(notesFile._id))?.status, 'active');
+
+  // Rename chain: notes.txt -> brand/logo.svg AND brand/logo.svg -> brand/logo-new.svg in one sync!
+  const chainSync = await store.syncProjectFiles(admin, projectId, {
+   rootLabel: 'CampaignShare',
+   entries: [
+    { relativePath: 'assets/hero.png', mimeType: 'image/png', size: 13500, lastModified: 1700000010000, fingerprint: fpHeroV2 },
+    { relativePath: 'final/brochure-spring.pdf', mimeType: 'application/pdf', size: 48000, lastModified: 1700000002000, fingerprint: fpBrochureV1 },
+    { relativePath: 'brand/logo.svg', mimeType: 'text/plain', size: 320, lastModified: 1700000003000, fingerprint: fpNotes },
+    { relativePath: 'brand/logo-new.svg', mimeType: 'image/svg+xml', size: 512, lastModified: 1700000011000, fingerprint: fpLogo }
+   ]
+  });
+  assert.equal(chainSync.summary.renamed, 2);
+  assert.equal(chainSync.summary.deleted, 0);
+ } finally {
+  await client.close();
+  await mongo.stop();
+ }
+});
+
+test('scanner and probeDirectoryAccess handle disconnected network drives, partial errors, and permission states cleanly', async () => {
+ function makeFileHandle(name: string, content: string, type = 'image/png', lastModified = 1000): FileSystemFileHandle {
+  const bytes = new TextEncoder().encode(content);
+  return {
+   kind: 'file',
+   name,
+   isSameEntry: async () => false,
+   getFile: async () => new File([bytes], name, { type, lastModified })
+  } as unknown as FileSystemFileHandle;
+ }
+
+ function makeDirHandle(
+  name: string,
+  entries: Array<[string, FileSystemFileHandle | ReadableDirectoryHandle]>,
+  options: {
+   perm?: 'granted' | 'prompt' | 'denied';
+   throwOnEntries?: Error;
+   onRequestPermission?: () => void;
+  } = {}
+ ): ReadableDirectoryHandle {
+  return {
+   kind: 'directory',
+   name,
+   isSameEntry: async () => false,
+   queryPermission: async () => options.perm ?? 'granted',
+   requestPermission: async () => {
+    options.onRequestPermission?.();
+    return options.perm ?? 'granted';
+   },
+   entries() {
+    return (async function* () {
+     if (options.throwOnEntries) throw options.throwOnEntries;
+     for (const pair of entries) yield pair;
+    })();
+   }
+  } as unknown as ReadableDirectoryHandle;
+ }
+
+ // 1. Probe never calls requestPermission automatically.
+ let prompted = false;
+ const promptHandle = makeDirHandle('Share', [], {
+  perm: 'prompt',
+  onRequestPermission: () => { prompted = true; }
+ });
+ assert.deepEqual(await probeDirectoryAccess(promptHandle), { ok: false, state: 'needs_permission' });
+ assert.equal(prompted, false);
+
+ // 2. Unreachable network drive throws NotFoundError -> classified as drive_disconnected (not empty!).
+ const offlineErr = Object.assign(new Error('Network volume unmounted'), { name: 'NotFoundError' });
+ const offlineHandle = makeDirHandle('NAS_Share', [], { throwOnEntries: offlineErr });
+ const offlineProbe = await probeDirectoryAccess(offlineHandle);
+ assert.equal(offlineProbe.ok, false);
+ assert.equal(offlineProbe.state, 'drive_disconnected');
+
+ const offlineScan = await scanDirectory(offlineHandle);
+ assert.equal(offlineScan.rootInaccessible, true);
+ assert.equal(offlineScan.complete, false);
+ assert.equal(offlineScan.errorKind, 'drive_disconnected');
+ assert.equal(offlineScan.entries.length, 0);
+
+ // 3. Subdirectory I/O error produces an incomplete partial scan so callers never delete missing files.
+ const failingSubdir = makeDirHandle('broken-subdir', [], {
+  throwOnEntries: Object.assign(new Error('SMB timeout'), { name: 'NotReadableError' })
+ });
+ const partialRoot = makeDirHandle('TeamShare', [
+  ['hero.png', makeFileHandle('hero.png', 'png-data')],
+  ['broken-subdir', failingSubdir],
+  ['.DS_Store', makeFileHandle('.DS_Store', 'junk')]
+ ]);
+ const partialScan = await scanDirectory(partialRoot);
+ assert.equal(partialScan.rootInaccessible, false);
+ assert.equal(partialScan.complete, false);
+ assert.equal(partialScan.directoryErrors, 1);
+ assert.equal(partialScan.entries.length, 1);
+ assert.equal(partialScan.entries[0].relativePath, 'hero.png');
+ assert.equal(partialScan.entries[0].fingerprint, sha('png-data'));
+
+ // 4. Healthy nested scan succeeds with complete=true and ignores dotfiles.
+ const nestedDir = makeDirHandle('brochures', [
+  ['spring.pdf', makeFileHandle('spring.pdf', 'pdf-bytes', 'application/pdf')]
+ ]);
+ const healthyRoot = makeDirHandle('TeamShare', [
+  ['hero.png', makeFileHandle('hero.png', 'png-data')],
+  ['brochures', nestedDir]
+ ]);
+ const healthyScan = await scanDirectory(healthyRoot);
+ assert.equal(healthyScan.complete, true);
+ assert.equal(healthyScan.rootInaccessible, false);
+ assert.deepEqual(healthyScan.entries.map(e => e.relativePath), ['brochures/spring.pdf', 'hero.png']);
+});
+
+test('offline feedback queue saves locally while disconnected and reconciles in order when connectivity returns', async () => {
+ const storage = new MemoryPendingFeedbackStorage();
+ const orgId = '1'.repeat(24);
+ const projectId = '2'.repeat(24);
+ const fileId = '3'.repeat(24);
+
+ const createItem: PendingCreateReport = {
+  id: 'offline:report-1',
+  organizationId: orgId,
+  projectId,
+  fileId,
+  kind: 'create_report',
+  payload: {
+   projectId,
+   title: 'Offline pin note',
+   description: 'Saved during network drop',
+   environment: 'files',
+   clientMutationId: 'offline:report-1',
+   fileFeedback: {
+    fileId,
+    relativePath: 'assets/hero.png',
+    revisionNumber: 1,
+    fingerprint: sha('hero'),
+    pin: { x: 0.3, y: 0.4 }
+   }
+  },
+  createdAt: '2026-12-19T10:00:00.000Z',
+  status: 'pending',
+  retryCount: 0
+ };
+ const commentItem: PendingAddComment = {
+  id: 'offline:comment-1',
+  organizationId: orgId,
+  projectId,
+  fileId,
+  reportId: 'offline:report-1',
+  kind: 'add_comment',
+  payload: { body: 'Follow-up detail while still offline' },
+  createdAt: '2026-12-19T10:01:00.000Z',
+  status: 'pending',
+  retryCount: 0
+ };
+ await storage.put(createItem);
+ await storage.put(commentItem);
+
+ // Attempt 1: Server still offline -> preserves both items in queue.
+ const whileOffline = await flushPendingFeedback(orgId, projectId, {
+  storage,
+  executor: async () => ({ ok: false, status: 0, error: 'Failed to fetch' })
+ });
+ assert.equal(whileOffline.offline, true);
+ assert.equal(whileOffline.synced, 0);
+ assert.equal(whileOffline.remaining, 2);
+
+ // Attempt 2: Connectivity returns -> report syncs first, comment rewrites to new server ID and syncs!
+ const calls: Array<{ path: string; method: string; body: any }> = [];
+ const serverReportId = 'a'.repeat(24);
+ const reconnected = await flushPendingFeedback(orgId, projectId, {
+  storage,
+  executor: async (path, method, body) => {
+   calls.push({ path, method, body });
+   if (path === 'reports') return { ok: true, data: { _id: serverReportId } };
+   return { ok: true, data: { _id: 'b'.repeat(24) } };
+  }
+ });
+ assert.equal(reconnected.offline, false);
+ assert.equal(reconnected.synced, 2);
+ assert.equal(reconnected.remaining, 0);
+ assert.equal(reconnected.createdReportMap['offline:report-1'], serverReportId);
+ assert.equal(calls.length, 2);
+ assert.equal(calls[0].path, 'reports');
+ assert.equal(calls[1].path, `reports/${serverReportId}/comments`);
+});
+
+test('HTTP and SSR routes serve /folders, project file APIs, and inbox file viewer links', async () => {
+ const origin = 'http://localhost:5187';
+ const pepper = 'synthetic-folder-http-test-secret-32-bytes';
+ const mongo = await MongoMemoryServer.create({ binary: { downloadDir: '.data/mongodb-binaries' } });
+ const client = await new MongoClient(mongo.getUri()).connect();
+ const store = new Store(client.db('folder_http_test'));
+ await store.init();
+ process.env.AUTH_CODE_SECRET = pepper;
+
+ const auth = (await store.consumeLogin(await store.issueLogin('admin@example.test'), 'admin@example.test'))!;
+ const project = await store.createProject(auth.user, { name: 'Studio Files' });
+ const projectId = String(project._id);
+
+ const app = spawn(
+  process.execPath,
+  ['node_modules/vite/bin/vite.js', 'dev', '--mode', 'test', '--host', '127.0.0.1', '--port', '5187', '--strictPort'],
+  {
+   env: {
+    ...process.env,
+    APP_ENV: 'development',
+    NODE_ENV: 'development',
+    AUTH_CODE_SECRET: pepper,
+    APP_ORIGIN: origin,
+    MONGODB_URI: mongo.getUri(),
+    MONGODB_DATABASE: 'folder_http_test'
+   },
+   stdio: 'ignore'
+  }
+ );
+
+ const headers = { Cookie: 'feedback_session=' + auth.token, Origin: origin, 'Content-Type': 'application/json' };
+
+ try {
+  let ready = false;
+  for (let i = 0; i < 150; i++) {
+   try { ready = (await fetch(origin + '/api/me')).status === 401; } catch {}
+   if (ready) break;
+   await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.ok(ready, 'dev server became ready');
+
+  // Unauthenticated /folders redirects to /login with next=/folders
+  const unauth = await fetch(origin + '/folders', { redirect: 'manual' });
+  assert.equal(unauth.status, 303);
+  assert.equal(new URL(unauth.headers.get('location')!, origin).searchParams.get('next'), '/folders');
+
+  // Sync files via HTTP API
+  const syncRes = await fetch(origin + `/api/projects/${projectId}/files/sync`, {
+   method: 'POST',
+   headers,
+   body: JSON.stringify({
+    rootLabel: 'SampleAssets',
+    entries: [
+     { relativePath: 'photos/banner.png', mimeType: 'image/png', size: 4200, lastModified: 1700000000000, fingerprint: sha('banner-bytes') },
+     { relativePath: 'guides/handbook.pdf', mimeType: 'application/pdf', size: 15000, lastModified: 1700000001000, fingerprint: sha('handbook-pdf') }
+    ]
+   })
+  });
+  assert.equal(syncRes.status, 200);
+  const synced = await syncRes.json();
+  assert.equal(synced.summary.added, 2);
+  const banner = synced.files.find((f: any) => f.relativePath === 'photos/banner.png');
+  assert.ok(banner);
+
+  // Update local dimensions metadata via PATCH
+  const metaRes = await fetch(origin + `/api/projects/${projectId}/files/${banner._id}`, {
+   method: 'PATCH',
+   headers,
+   body: JSON.stringify({ meta: { width: 1200, height: 630 } })
+  });
+  assert.equal(metaRes.status, 200);
+  assert.deepEqual((await metaRes.json()).meta, { width: 1200, height: 630 });
+
+  // Create a file-pinned report with a screenshot via POST /api/reports
+  const tinyPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+  const reportRes = await fetch(origin + '/api/reports', {
+   method: 'POST',
+   headers,
+   body: JSON.stringify({
+    projectId,
+    title: 'Banner logo contrast',
+    description: 'Increase contrast against the background.',
+    screenshot: tinyPng,
+    fileFeedback: { fileId: banner._id, pin: { x: 0.5, y: 0.25 } }
+   })
+  });
+  assert.equal(reportRes.status, 201);
+  const report = await reportRes.json();
+  assert.equal(report.fileFeedback.fileId, banner._id);
+  assert.equal(report.hasScreenshot, true);
+
+  // Update screenshot on file feedback via POST /api/reports/:id/screenshot
+  const updateShotRes = await fetch(origin + `/api/reports/${report._id}/screenshot`, {
+   method: 'POST',
+   headers,
+   body: JSON.stringify({ screenshot: tinyPng, screenshotPin: { x: 0.5, y: 0.25 } })
+  });
+  assert.equal(updateShotRes.status, 201);
+  assert.equal((await updateShotRes.json()).version, 2);
+
+  // SSR /folders renders the unified connected files summary and navigation
+  const foldersHtml = await (await fetch(origin + `/folders?projectId=${projectId}`, { headers: { Cookie: headers.Cookie } })).text();
+  assert.ok(foldersHtml.includes('Connected files'));
+  assert.ok(foldersHtml.includes('SampleAssets'));
+
+  // Legacy /folders?projectId=...&file=... redirects to the dedicated full-screen file viewer
+  const legacyViewerRes = await fetch(origin + `/folders?projectId=${projectId}&file=${banner._id}`, {
+   headers: { Cookie: headers.Cookie },
+   redirect: 'manual'
+  });
+  assert.equal(legacyViewerRes.status, 302);
+  assert.equal(legacyViewerRes.headers.get('location'), `/folders/view/${banner._id}`);
+
+  // Dedicated full-screen extension-style file viewer renders file & feedback
+  const viewerHtml = await (await fetch(origin + `/folders/view/${banner._id}`, { headers: { Cookie: headers.Cookie } })).text();
+  assert.ok(viewerHtml.includes('banner.png'));
+  assert.ok(viewerHtml.includes('Banner logo contrast'));
+
+  // SSR /inbox/:id links straight back to the dedicated file viewer and shows the captured screenshot
+  const inboxDetailHtml = await (await fetch(origin + `/inbox/${report._id}`, { headers: { Cookie: headers.Cookie } })).text();
+  assert.ok(inboxDetailHtml.includes('Open in file viewer'));
+  assert.ok(inboxDetailHtml.includes(`/folders/view/${banner._id}?pin=${report._id}`));
+  assert.ok(inboxDetailHtml.includes('photos/banner.png'));
+  assert.ok(inboxDetailHtml.includes('screenshot-preview'));
+
+  // --- Per-proof multiple folder/file connections & unified summary ---
+
+  // 1. Create a file-only proof (no website URLs required when title is given)
+  const proofRes = await fetch(origin + '/api/proofs', {
+   method: 'POST',
+   headers,
+   body: JSON.stringify({
+    projectId,
+    title: 'Autumn Print Campaign',
+    pages: [],
+    notes: 'Review local NAS folders and selected PDFs.'
+   })
+  });
+  assert.equal(proofRes.status, 201);
+  const proof = await proofRes.json();
+  assert.equal(proof.title, 'Autumn Print Campaign');
+  assert.deepEqual(proof.pages, []);
+
+  // 2. Attach TWO separate connections (a folder + picked files) to the same proof,
+  //    both containing a file named "cover.png" (verifies per-connection path isolation).
+  const connFolderRes = await fetch(origin + '/api/folder-connections', {
+   method: 'POST',
+   headers,
+   body: JSON.stringify({ projectId, proofId: proof._id, label: 'Print Folder', kind: 'folder' })
+  });
+  assert.equal(connFolderRes.status, 201);
+  const connFolder = await connFolderRes.json();
+
+  const connFilesRes = await fetch(origin + '/api/folder-connections', {
+   method: 'POST',
+   headers,
+   body: JSON.stringify({ projectId, proofId: proof._id, label: 'Selected PDFs', kind: 'files' })
+  });
+  assert.equal(connFilesRes.status, 201);
+  const connFiles = await connFilesRes.json();
+
+  const syncFolderRes = await fetch(origin + `/api/folder-connections/${connFolder._id}/sync`, {
+   method: 'POST',
+   headers,
+   body: JSON.stringify({
+    rootLabel: 'Print Folder',
+    entries: [
+     { relativePath: 'cover.png', mimeType: 'image/png', size: 8100, lastModified: 1700000100000, fingerprint: sha('print-cover-v1') },
+     { relativePath: 'spreads/page2.png', mimeType: 'image/png', size: 9200, lastModified: 1700000101000, fingerprint: sha('spread-page2') }
+    ]
+   })
+  });
+  assert.equal(syncFolderRes.status, 200);
+  const syncedFolder = await syncFolderRes.json();
+  assert.equal(syncedFolder.summary.added, 2);
+
+  const syncPickedRes = await fetch(origin + `/api/folder-connections/${connFiles._id}/sync`, {
+   method: 'POST',
+   headers,
+   body: JSON.stringify({
+    rootLabel: 'Selected PDFs',
+    entries: [
+     { relativePath: 'cover.png', mimeType: 'image/png', size: 6400, lastModified: 1700000200000, fingerprint: sha('digital-cover-v1') },
+     { relativePath: 'brochure.pdf', mimeType: 'application/pdf', size: 22000, lastModified: 1700000201000, fingerprint: sha('brochure-pdf-v1') }
+    ]
+   })
+  });
+  assert.equal(syncPickedRes.status, 200);
+  const syncedPicked = await syncPickedRes.json();
+  assert.equal(syncedPicked.summary.added, 2);
+
+  // 3. Proof detail returns both connections and all 4 connected files
+  const proofDetailRes = await fetch(origin + `/api/proofs/${proof._id}`, { headers });
+  assert.equal(proofDetailRes.status, 200);
+  const proofDetail = await proofDetailRes.json();
+  assert.equal(proofDetail.connections.length, 2);
+  assert.equal(proofDetail.connectedFiles.length, 4);
+  const brochure = proofDetail.connectedFiles.find((f: any) => f.relativePath === 'brochure.pdf');
+  assert.ok(brochure);
+  assert.equal(brochure.proofId, proof._id);
+  assert.equal(brochure.connectionId, connFiles._id);
+
+  // 4. Pinning feedback on a proof-connected file auto-links to the proof and gates resolution
+  const proofPinRes = await fetch(origin + '/api/reports', {
+   method: 'POST',
+   headers,
+   body: JSON.stringify({
+    projectId,
+    title: 'Fix bleed margin on cover',
+    description: 'Extend bleed by 3mm.',
+    fileFeedback: { fileId: brochure._id, pin: { x: 0.2, y: 0.8, pageNumber: 2 } }
+   })
+  });
+  assert.equal(proofPinRes.status, 201);
+  const proofPin = await proofPinRes.json();
+  assert.equal(proofPin.proofId, proof._id);
+  assert.equal(proofPin.fileFeedback.proofId, proof._id);
+  assert.equal(proofPin.fileFeedback.connectionId, connFiles._id);
+
+  // Resolving proof is blocked while proof-file pin is open
+  const blockedResolve = await fetch(origin + `/api/proofs/${proof._id}`, {
+   method: 'PATCH',
+   headers,
+   body: JSON.stringify({ status: 'resolved' })
+  });
+  assert.equal(blockedResolve.status, 409);
+
+  // Inbox detail for the proof pin deep-links directly into the dedicated file viewer
+  const proofPinInboxHtml = await (await fetch(origin + `/inbox/${proofPin._id}`, { headers: { Cookie: headers.Cookie } })).text();
+  assert.ok(proofPinInboxHtml.includes('Open in file viewer'));
+  assert.ok(proofPinInboxHtml.includes(`/folders/view/${brochure._id}?pin=${proofPin._id}`));
+
+  // Dedicated file viewer for proof file links back to the parent Proof
+  const proofFileViewerHtml = await (await fetch(origin + `/folders/view/${brochure._id}?pin=${proofPin._id}`, { headers: { Cookie: headers.Cookie } })).text();
+  assert.ok(proofFileViewerHtml.includes('brochure.pdf'));
+  assert.ok(proofFileViewerHtml.includes('Fix bleed margin on cover'));
+  assert.ok(proofFileViewerHtml.includes(`/proofs/${proof._id}`));
+
+  // SSR /proofs/:id renders both connections and connected files in Pages & files linking to the viewer
+  const proofPageHtml = await (await fetch(origin + `/proofs/${proof._id}`, { headers: { Cookie: headers.Cookie } })).text();
+  assert.ok(proofPageHtml.includes('Print Folder'));
+  assert.ok(proofPageHtml.includes('Selected PDFs'));
+  assert.ok(proofPageHtml.includes('brochure.pdf'));
+  assert.ok(proofPageHtml.includes(`/folders/view/${brochure._id}`));
+
+  // 5. GET /api/folder-connections returns unified summary across all connections + legacy files
+  const summaryRes = await fetch(origin + '/api/folder-connections', { headers });
+  assert.equal(summaryRes.status, 200);
+  const summaryData = await summaryRes.json();
+  assert.equal(summaryData.connections.length, 2);
+  assert.equal(summaryData.files.length, 6); // 2 legacy + 4 proof-connected
+  const selectedPdfsSummary = summaryData.connections.find((c: any) => c._id === connFiles._id);
+  assert.equal(selectedPdfsSummary.activeFileCount, 2);
+  assert.equal(selectedPdfsSummary.openFeedbackCount, 1);
+  assert.equal(selectedPdfsSummary.proofTitle, 'Autumn Print Campaign');
+
+  // SSR /folders renders both proof connections in the unified overview
+  const allFoldersHtml = await (await fetch(origin + '/folders', { headers: { Cookie: headers.Cookie } })).text();
+  assert.ok(allFoldersHtml.includes('Print Folder'));
+  assert.ok(allFoldersHtml.includes('Selected PDFs'));
+  assert.ok(allFoldersHtml.includes('Autumn Print Campaign'));
+
+  // 6. Deleting a connection removes unannotated files but preserves annotated files as deleted
+  const delConnRes = await fetch(origin + `/api/folder-connections/${connFiles._id}`, {
+   method: 'DELETE',
+   headers
+  });
+  assert.equal(delConnRes.status, 200);
+  const delConn = await delConnRes.json();
+  assert.equal(delConn.removedFiles, 1); // cover.png had no pins
+  assert.equal(delConn.preservedAnnotatedFiles, 1); // brochure.pdf had 1 pin -> preserved!
+
+  // Resolve the pin and verify the proof can now be resolved
+  const resolvePinRes = await fetch(origin + `/api/reports/${proofPin._id}`, {
+   method: 'PATCH',
+   headers,
+   body: JSON.stringify({ status: 'resolved' })
+  });
+  assert.equal(resolvePinRes.status, 200);
+  const resolveProofRes = await fetch(origin + `/api/proofs/${proof._id}`, {
+   method: 'PATCH',
+   headers,
+   body: JSON.stringify({ status: 'resolved' })
+  });
+  assert.equal(resolveProofRes.status, 200);
+ } finally {
+  if (app.exitCode === null) {
+   const done = new Promise(resolve => app.once('exit', resolve));
+   app.kill('SIGTERM');
+   await done;
+  }
+  await client.close();
+  await mongo.stop();
+ }
+});
