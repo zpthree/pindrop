@@ -133,6 +133,7 @@
  let headerStuck = false;
  let highlightedCommentId = '';
  let highlightTimer: ReturnType<typeof setTimeout> | undefined;
+ let replyingTo: { reportId: string; comment: Record<string, any> } | null = null;
 
  // Offline queue
  let pendingItems: PendingFeedbackItem[] = [];
@@ -199,6 +200,39 @@
 
  function commentsFor(report: Record<string, any>, cache: Record<string, Record<string, any>>) {
   return (cache[report._id]?.activity || []).filter((item: any) => !item.kind && !item.deletedAt);
+ }
+
+ function commentThreadsFor(report: Record<string, any>, cache: Record<string, Record<string, any>>) {
+  const items = (cache[report._id]?.activity || []).filter((item: any) => !item.kind);
+  const repliesByParent = new Map<string, Record<string, any>[]>();
+  for (const item of items) {
+   if (!item.parentId || item.deletedAt) continue;
+   const list = repliesByParent.get(item.parentId) ?? [];
+   list.push(item);
+   repliesByParent.set(item.parentId, list);
+  }
+  return items
+   .filter((item: any) => !item.parentId && (!item.deletedAt || (repliesByParent.get(item._id)?.length ?? 0) > 0))
+   .map((root: any) => ({
+    root,
+    replies: repliesByParent.get(root._id) ?? []
+   }));
+ }
+
+ function commentAuthorsFor(report: Record<string, any>, cache: Record<string, Record<string, any>>) {
+  const items = (cache[report._id]?.activity || []).filter((item: any) => !item.kind);
+  return new Map<string, string>(items.map((item: any) => [item._id, item.authorId]));
+ }
+
+ function pendingThreadRootId(
+  replyToId: string | undefined,
+  report: Record<string, any>,
+  cache: Record<string, Record<string, any>>
+ ) {
+  if (!replyToId) return '';
+  const items = (cache[report._id]?.activity || []).filter((item: any) => !item.kind);
+  const target = items.find((item: any) => item._id === replyToId);
+  return target ? (target.parentId ?? target._id) : '';
  }
 
  function requestedChangesFor(report: Record<string, any>, cache: Record<string, Record<string, any>>) {
@@ -309,6 +343,7 @@
  function setExpandedId(id: string) {
   selectedId = id;
   showAssigneesForId = '';
+  replyingTo = null;
   clearTimeout(overflowTimer);
   clearTimeout(highlightTimer);
   highlightedCommentId = '';
@@ -1093,11 +1128,16 @@
    action: commentAction
   });
   if (res.ok) {
+   if (replyToId && replyingTo?.comment._id === replyToId) replyingTo = null;
    await Promise.all([
     fetchReportDetail(report._id),
     invalidate('app:file-viewer'),
     invalidate('app:workspace')
    ]);
+   if (res.data?._id) {
+    await tick();
+    document.getElementById('comment-' + res.data._id)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+   }
   } else if (isTransientConnectivityError(new Error(res.error), res.status)) {
    await indexedDbFeedbackStorage.put({
     id: createOfflineId('comment'),
@@ -1112,6 +1152,7 @@
     retryCount: 0,
     lastError: res.error
    });
+   if (replyToId && replyingTo?.comment._id === replyToId) replyingTo = null;
    await loadPendingQueue();
    notice = 'Offline — reply saved locally and will sync automatically.';
    followConnector(320);
@@ -1210,6 +1251,7 @@
   if (event.key === 'Escape') {
    if (versionMenuOpen) versionMenuOpen = false;
    else if (placing) placing = false;
+   else if (replyingTo) replyingTo = null;
    else if (showAssigneesForId) showAssigneesForId = '';
    else if (selectedId && !draft) setExpandedId('');
   }
@@ -1574,14 +1616,70 @@
     </form>
    {/if}
 
+   {#snippet storyComment(
+    entry: Record<string, any>,
+    reportId: string,
+    isOffline: boolean,
+    authors: Map<string, string>,
+    nested: boolean
+   )}
+    <div
+     class="story"
+     class:nested
+     class:flash={highlightedCommentId === entry._id}
+     id={'comment-' + entry._id}
+    >
+     <span class="story-avatar"><UserAvatar user={userById(entry.authorId)} size={nested ? 22 : 26} /></span>
+     <div class="story-head">
+      <b>{person(entry.authorId)}</b>
+      {#if entry.replyToId && entry.replyToId !== entry.parentId && authors.has(entry.replyToId)}
+       <button type="button" class="reply-ref" onclick={() => jumpToComment(entry.replyToId)}>
+        to {person(authors.get(entry.replyToId) || '')}
+       </button>
+      {/if}
+      <span class="tiny">{formatDate(entry.createdAt)}{#if entry.editedAt} · edited{/if}</span>
+      {#if !isOffline}
+       <button
+        type="button"
+        class="story-reply-btn"
+        title="Reply"
+        aria-label={'Reply to ' + person(entry.authorId)}
+        aria-expanded={replyingTo?.reportId === reportId && replyingTo?.comment._id === entry._id}
+        onclick={() => {
+         replyingTo =
+          replyingTo?.reportId === reportId && replyingTo?.comment._id === entry._id
+           ? null
+           : { reportId, comment: entry };
+         followConnector(320);
+        }}
+       >
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+         <path d="m9 5-7 7 7 7M2 12h11a8 8 0 0 1 8 8" />
+        </svg>
+       </button>
+      {/if}
+     </div>
+     <div class="msg">
+      <CommentMarkdown
+       linkImages={Boolean(entry.apiSubmitted)}
+       docId={entry._id}
+       body={entry.body}
+       mentions={entry.mentions || []}
+      />
+     </div>
+    </div>
+   {/snippet}
+
    <div class="items">
     {#each visibleReports as report (report._id)}
      {@const isExpanded = selectedId === report._id}
      {@const isOffline = report._id.startsWith('offline:')}
      {@const rec = reportRecordFor(report, detailsById)}
-     {@const repComments = commentsFor(report, detailsById)}
+     {@const repThreads = commentThreadsFor(report, detailsById)}
+     {@const repAuthors = commentAuthorsFor(report, detailsById)}
      {@const repReqChanges = requestedChangesFor(report, detailsById)}
      {@const repPendingComments = pendingCommentsFor(report._id, pendingItems)}
+     {@const repRootPending = repPendingComments.filter((p) => !pendingThreadRootId(p.payload.replyToId, report, detailsById))}
      {@const repMentionable = mentionableFor(report, detailsById)}
      {@const repAssigneeIds = assigneeIds(rec)}
      {@const repRequiredIds = requiredApproverIds(rec)}
@@ -1791,31 +1889,63 @@
           <p class="tiny loading-replies">Loading comments…</p>
          {:else}
           <div class="replyset">
-           {#each repComments as entry (entry._id)}
-            <div class="story" class:flash={highlightedCommentId === entry._id} id={'comment-' + entry._id}>
-             <span class="story-avatar"><UserAvatar user={userById(entry.authorId)} size={26} /></span>
-             <div class="story-head">
-              <b>{person(entry.authorId)}</b>
-              <span class="tiny">{formatDate(entry.createdAt)}</span>
-             </div>
-             <div class="msg">
-              <CommentMarkdown
-               linkImages={Boolean(entry.apiSubmitted)}
-               docId={entry._id}
-               body={entry.body}
-               mentions={entry.mentions || []}
-              />
-             </div>
+           {#each repThreads as thread (thread.root._id)}
+            {@const threadPending = repPendingComments.filter((p) => pendingThreadRootId(p.payload.replyToId, report, detailsById) === thread.root._id)}
+            {@const replyActive = Boolean(replyingTo && replyingTo.reportId === report._id && (replyingTo.comment.parentId ?? replyingTo.comment._id) === thread.root._id)}
+            <div class="story-thread">
+             {#if thread.root.deletedAt}
+              <small class="deleted-comment">Comment deleted</small>
+             {:else}
+              {@render storyComment(thread.root, report._id, isOffline, repAuthors, false)}
+             {/if}
+             {#if thread.replies.length || threadPending.length || replyActive}
+              <div class="story-replies">
+               {#each thread.replies as reply (reply._id)}
+                {@render storyComment(reply, report._id, isOffline, repAuthors, true)}
+               {/each}
+               {#each threadPending as pending (pending.id)}
+                <div class="story nested pending-comment">
+                 <span class="story-avatar"><UserAvatar user={data.user} size={22} /></span>
+                 <div class="story-head">
+                  <b>{data.user?.name || 'You'}</b>
+                  <span class="tiny">Queued · {formatDate(pending.createdAt)}</span>
+                 </div>
+                 <div class="msg"><p>{pending.payload.body}</p></div>
+                </div>
+               {/each}
+               {#if replyActive && replyingTo}
+                {@const target = replyingTo.comment}
+                {#key target._id}
+                 <div class="inline-reply-composer">
+                  <CommentComposer
+                   reportId={report._id}
+                   mentionable={repMentionable}
+                   replyingTo={person(target.authorId)}
+                   allowApproval={false}
+                   allowChanges={false}
+                   cancel={() => {
+                    replyingTo = null;
+                    followConnector(320);
+                   }}
+                   submit={(body) => postCommentFor(rec, body, target._id)}
+                  />
+                 </div>
+                {/key}
+               {/if}
+              </div>
+             {/if}
             </div>
            {/each}
-           {#each repPendingComments as pending (pending.id)}
-            <div class="story pending-comment">
-             <span class="story-avatar"><UserAvatar user={data.user} size={26} /></span>
-             <div class="story-head">
-              <b>{data.user?.name || 'You'}</b>
-              <span class="tiny">Queued · {formatDate(pending.createdAt)}</span>
+           {#each repRootPending as pending (pending.id)}
+            <div class="story-thread">
+             <div class="story pending-comment">
+              <span class="story-avatar"><UserAvatar user={data.user} size={26} /></span>
+              <div class="story-head">
+               <b>{data.user?.name || 'You'}</b>
+               <span class="tiny">Queued · {formatDate(pending.createdAt)}</span>
+              </div>
+              <div class="msg"><p>{pending.payload.body}</p></div>
              </div>
-             <div class="msg"><p>{pending.payload.body}</p></div>
             </div>
            {/each}
           </div>
@@ -2564,28 +2694,47 @@
  .replyset {
   min-width: 0;
  }
+ .story-thread {
+  margin-top: 13px;
+ }
+ .story-thread:first-child {
+  border-top: 1px solid var(--fn-border);
+  padding-top: 12px;
+  margin-top: 10px;
+ }
+ .story-replies {
+  margin: 8px 0 0 12px;
+  padding-left: 12px;
+  border-left: 2px solid var(--fn-border);
+  display: grid;
+  gap: 10px;
+ }
+ .deleted-comment {
+  display: block;
+  font-size: 12px;
+  color: var(--fn-muted);
+  font-style: italic;
+ }
  .story {
   display: grid;
   grid-template-columns: 26px minmax(0, 1fr);
   gap: 2px 9px;
   align-items: center;
-  margin-top: 13px;
   border-radius: 6px;
   scroll-margin-top: 76px;
   color: var(--fn-body);
   --fn-markdown-surface: var(--fn-canvas);
   transition: background 0.35s ease, box-shadow 0.35s ease;
  }
+ .story.nested {
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 2px 8px;
+ }
  .story.flash {
   background: color-mix(in srgb, var(--fn-focus) 20%, var(--fn-surface));
   box-shadow:
    0 0 0 6px color-mix(in srgb, var(--fn-focus) 20%, var(--fn-surface)),
    0 0 0 8px var(--fn-focus);
- }
- .story:first-child {
-  border-top: 1px solid var(--fn-border);
-  padding-top: 12px;
-  margin-top: 10px;
  }
  .story-avatar {
   grid-row: 1 / 3;
@@ -2595,8 +2744,8 @@
  }
  .story-head {
   display: flex;
-  align-items: baseline;
-  gap: 7px;
+  align-items: center;
+  gap: 4px 6px;
   min-width: 0;
   flex-wrap: wrap;
   line-height: 1.45;
@@ -2605,6 +2754,50 @@
   font-size: 12.5px;
   font-weight: 600;
   color: var(--fn-ink);
+ }
+ .reply-ref {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--fn-muted);
+  font-size: 11.5px;
+  font-weight: 450;
+  cursor: pointer;
+  line-height: 1.3;
+ }
+ .reply-ref:hover {
+  color: var(--fn-ink);
+  text-decoration: underline;
+ }
+ .story-reply-btn {
+  display: inline-grid;
+  place-items: center;
+  margin-left: auto;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fn-muted);
+  opacity: 0.65;
+  cursor: pointer;
+  flex: none;
+  transition: opacity 0.14s ease, background 0.14s ease, color 0.14s ease;
+ }
+ .story:hover .story-reply-btn,
+ .story-reply-btn:hover,
+ .story-reply-btn:focus-visible,
+ .story-reply-btn[aria-expanded='true'] {
+  opacity: 1;
+ }
+ .story-reply-btn:hover,
+ .story-reply-btn[aria-expanded='true'] {
+  background: var(--fn-soft);
+  color: var(--fn-ink);
+ }
+ .inline-reply-composer {
+  margin-top: 2px;
  }
  .story .msg {
   grid-column: 2;
