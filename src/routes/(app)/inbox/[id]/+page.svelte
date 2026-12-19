@@ -129,7 +129,7 @@
    clearTimeout(highlightTimer);
    highlightTimer = setTimeout(() => {
     if (highlightedCommentId === commentId) highlightedCommentId = '';
-   }, 1200);
+   }, 1400);
    return;
   }
   const params = new URLSearchParams($pageUrl.search);
@@ -935,12 +935,15 @@
   border-radius: 12px;
   background: var(--fn-canvas);
   line-height: 1.6;
+  transition: background 0.35s ease, outline-color 0.35s ease, box-shadow 0.35s ease;
  }
 
  .mine .bubble { background: var(--fn-soft); }
  .message.flash .bubble {
+  background: color-mix(in srgb, var(--fn-focus) 18%, var(--fn-canvas));
   outline: 2px solid var(--fn-focus);
   outline-offset: 2px;
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--fn-focus) 18%, transparent);
  }
 
  .change-pill {

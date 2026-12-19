@@ -234,7 +234,7 @@
    clearTimeout(highlightTimer);
    highlightTimer = setTimeout(() => {
     if (highlightedCommentId === commentId) highlightedCommentId = '';
-   }, 1200);
+   }, 1400);
    return;
   }
   const params = new URLSearchParams($pageUrl.search);
@@ -1324,11 +1324,14 @@
   grid-template-columns: 32px minmax(0, 1fr);
   gap: 12px;
   align-items: start;
+  border-radius: 8px;
+  transition: background 0.35s ease, box-shadow 0.35s ease;
  }
  .message.flash {
-  outline: 2px solid var(--fn-focus);
-  outline-offset: 6px;
-  border-radius: 8px;
+  background: color-mix(in srgb, var(--fn-focus) 18%, var(--fn-surface));
+  box-shadow:
+   0 0 0 6px color-mix(in srgb, var(--fn-focus) 18%, var(--fn-surface)),
+   0 0 0 8px var(--fn-focus);
  }
  .activity-icon {
   display: inline-flex;
