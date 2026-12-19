@@ -50,7 +50,7 @@ const registry: MediaTypeDescriptor[] = [
   extensions: ['mp4', 'webm', 'mov', 'ogv', 'm4v'],
   mimePrefixes: ['video/'],
   exactMimes: [],
-  supportsSpatialPins: true,
+  supportsSpatialPins: false,
   supportsPages: false,
   supportsTimeline: true,
   supportsThumbnail: false,
@@ -109,12 +109,12 @@ const MIME_BY_EXTENSION: Record<string, string> = {
 };
 
 export function inferMimeType(nameOrPath: string, providedMime?: string): string {
- const clean = typeof providedMime === 'string' ? providedMime.trim().toLowerCase().split(';')[0] : '';
+ const clean = typeof providedMime === 'string' ? providedMime.trim().toLowerCase().split(';')[0].trim() : '';
  if (clean && clean !== 'application/octet-stream' && /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(clean)) {
   return clean;
  }
  const ext = fileExtensionOf(nameOrPath);
- return MIME_BY_EXTENSION[ext] || clean || 'application/octet-stream';
+ return Object.hasOwn(MIME_BY_EXTENSION, ext) ? MIME_BY_EXTENSION[ext] : 'application/octet-stream';
 }
 
 export function classifyFile(nameOrPath: string, mimeType?: string): MediaTypeDescriptor {
@@ -124,6 +124,8 @@ export function classifyFile(nameOrPath: string, mimeType?: string): MediaTypeDe
   if (descriptor.kind === 'other') continue;
   if (descriptor.exactMimes.includes(mime)) return descriptor;
   if (descriptor.mimePrefixes.some(prefix => mime.startsWith(prefix))) return descriptor;
+ }
+ for (const descriptor of registry) {
   if (ext && descriptor.extensions.includes(ext)) return descriptor;
  }
  return registry[registry.length - 1];

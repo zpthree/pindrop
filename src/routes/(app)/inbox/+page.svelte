@@ -16,12 +16,12 @@
  const pageUrl = toStore(() => page.url);
  const filterAction = createFormAction();
  export let data;
- const defaultFilters = { projectId: '', status: '', assigneeId: '', q: '', environment: '' };
- let projectId='',status='',assigneeId='',query='',environment='',showNew=false;
+ const defaultFilters = { projectId: '', status: '', assigneeId: '', q: '' };
+ let projectId='',status='',assigneeId='',query='',showNew=false;
  let appliedFilters = '';
  $: if (JSON.stringify(data.filters) !== appliedFilters) {
   appliedFilters = JSON.stringify(data.filters);
-  ({projectId,status,assigneeId,environment,q:query}=data.filters);
+  ({projectId,status,assigneeId,q:query}=data.filters);
  }
  $: ({projects,users,reports}=data);
  const filterParams=(filters:Record<string,string>)=>{
@@ -38,7 +38,7 @@
   await filterAction.run(async()=>{
    const params=filterParams(next);
    await api('me/feedback-view',params.size?'PATCH':'DELETE',params.size?next:{});
-   ({projectId,status,assigneeId,environment,q:query}=next);
+   ({projectId,status,assigneeId,q:query}=next);
    const target=inboxUrl('',params.toString());
    if($pageUrl.pathname+$pageUrl.search===target){
     await Promise.all([invalidate('app:session'),invalidate('app:reports')]);
@@ -47,7 +47,7 @@
    }
   });
  }
- const saveFilters=()=>persistView({projectId,status,assigneeId,q:query.trim(),environment:environment.trim()});
+ const saveFilters=()=>persistView({projectId,status,assigneeId,q:query.trim()});
  const resetFilters=()=>persistView(defaultFilters);
 </script>
 <form class="filters" onsubmit={(e) => { e.preventDefault(); saveFilters(); }}>
@@ -64,7 +64,6 @@
    <option value={user._id}>{user.email}</option>
   {/each}
  </select>
- <input aria-label="Environment filter" maxlength="100" placeholder="Environment" bind:value={environment} />
  <div class="filter-actions">
   <button type="submit" class="secondary" disabled={$filterAction.busy}>Save filter</button>
   <button type="button" class="secondary" disabled={$filterAction.busy} onclick={resetFilters}>Reset</button>

@@ -17,7 +17,7 @@
  export let issueUrl:string|null;
  export let projectId:string;
  export let widgetEnabled:boolean;
- export let localFile=false;
+ export let fileViewerHref='';
 
  let capture:ScreenshotCapture;
  let comparing=false,split=50,beforeVersion=1;
@@ -173,8 +173,8 @@
  <ScreenshotCapture bind:this={capture} {reportId} {projectId} {issueUrl} {widgetEnabled}
   version={screenshots[0]?.version??0}
   onSaved={()=>{version=null;comparing=false;}} />
-{:else if localFile}
- <small>To update this screenshot, open the pin in the file viewer.</small>
+{:else if fileViewerHref}
+ <small>To {selected ? 'update' : 'add'} a screenshot, <a href={fileViewerHref}>open the file viewer</a>.</small>
 {/if}
 {#if selected}
 <dialog bind:this={dialog} class="screenshot-dialog" aria-labelledby="screenshot-heading" use:dismissBackdrop={close} onclose={() => dialogOpen = false}>

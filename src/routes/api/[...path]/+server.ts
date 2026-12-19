@@ -160,6 +160,8 @@ const handler:RequestHandler=async(event)=>{
    }
   }
   if(!organization)return reply({error:'Join or create an organization',code:'ORGANIZATION_REQUIRED'},403);
+  const queuedAccount=request.headers.get('X-Feedback-Account');
+  if(queuedAccount&&queuedAccount!==user._id+':'+organization.id)throw new Problem(409,'Account changed. Refresh before syncing offline feedback.');
   store=root.forOrganization(organization.id);
   await store.rate(`user:${user._id}`,180);
   if(path==='me'&&method==='PATCH')return reply({user:{...await store.updateProfile(user,body),feedbackView:store.feedbackViewOf(user)}});
@@ -270,6 +272,11 @@ const handler:RequestHandler=async(event)=>{
     await store.rate(`create-proof:${user._id}`,30,60*60e3);
     return reply(await store.createProof(user,body),201);
    }
+  }
+  const proofRevisions=/^proofs\/([a-f0-9]{24})\/file-revisions$/.exec(path);
+  if(proofRevisions){
+   if(method==='GET')return reply(await store.proofRevisionChoices(user,proofRevisions[1],url.searchParams.get('q')||''));
+   if(method==='POST')return reply(await store.addProofFileRevision(user,proofRevisions[1],body),201);
   }
   const proofReactionRoute=/^proofs\/([a-f0-9]{24})\/comments\/([a-f0-9]{24})\/reactions$/.exec(path);
   if(proofReactionRoute&&method==='POST'){
@@ -384,7 +391,7 @@ const handler:RequestHandler=async(event)=>{
      user.guest?[]:store.mentionableUsers(report.projectId),
      activity?store.screenshotHistory(report):undefined,
      report.fileFeedback?.fileId&&report.fileFeedback?.source!=='upload'?store.projectFileContext(report.projectId,String(report.fileFeedback.fileId)):Promise.resolve(null),
-     report.proofId?store.proofSummary(String(report.proofId)):Promise.resolve(null)
+     report.proofId?store.proofSummary(String(report.proofId),report.fileFeedback?.fileId ?? reviewUploadId(report.page) ?? undefined):Promise.resolve(null)
     ]);
     return reply({report,...thread,screenshots,fileContext,parentProof,profileBase:portal+'/users/',guest:!!user.guest,currentUserId:String(user._id),mentionable});
    }

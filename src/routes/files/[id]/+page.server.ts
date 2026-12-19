@@ -1,5 +1,6 @@
 import { error, fail } from '@sveltejs/kit';
 import { DEFAULT_BRANDING } from '#lib/branding.ts';
+import type { ProofFileRevision } from '#lib/file-feedback.ts';
 import { classifyFile } from '#lib/files/registry.ts';
 import { isSiteOwner } from '#lib/server/organizations.ts';
 import { filePinInput, Problem, reviewEmailHint, textInput } from '#lib/server/policy.ts';
@@ -24,7 +25,10 @@ export const load: PageServerLoad = async (event) => {
 
  if (user && organization && !token) {
   const [detail, branding] = await Promise.all([
-   store.uploadDetail(id, { proofId: event.url.searchParams.get('proofId') || undefined }),
+   store.uploadDetail(id, { proofId: event.url.searchParams.get('proofId') || undefined }).catch(cause => {
+    if (cause instanceof Problem) error(cause.status, cause.message);
+    throw cause;
+   }),
    store.getBranding()
   ]);
   const siteOwner = isSiteOwner(user.email, organization);
@@ -36,6 +40,8 @@ export const load: PageServerLoad = async (event) => {
    siteOwner,
    organization,
    file: detail.file,
+   history: detail.history,
+   canRevise: detail.canRevise,
    proof: detail.proof,
    activeProof: detail.activeProof,
    project: detail.project,
@@ -62,6 +68,8 @@ export const load: PageServerLoad = async (event) => {
 
  return {
   mode: 'review' as const,
+  history: [],
+  canRevise: false,
   account: null as string | null,
   branding,
   user: null as (ReturnType<typeof presentUser> & { _id: string }) | null,
@@ -77,7 +85,7 @@ export const load: PageServerLoad = async (event) => {
    mimeType: String(file.type || 'application/octet-stream'),
    mediaKind: descriptor.kind,
    size: typeof file.size === 'number' ? file.size : 0,
-   currentRevision: 1,
+   currentRevision: foundProof?.fileRevisions?.find((rev: ProofFileRevision) => rev.fileId === id)?.number ?? 1,
    currentFingerprint: '',
    status: 'active' as const
   },

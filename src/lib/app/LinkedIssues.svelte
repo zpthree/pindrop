@@ -51,6 +51,15 @@
      {/if}
     </span>
    {/if}
+   {#if !readOnly}
+    <button
+     type="button"
+     class="li-add"
+     disabled={disabled || proofResolved}
+     title={proofResolved ? 'Reopen this proof before adding issues' : undefined}
+     onclick={onAdd}
+    >+ Add issue</button>
+   {/if}
    {#if filtered}
     <span class="li-filter-note">
      Showing {items.length} of {totalCount}
@@ -60,11 +69,8 @@
     </span>
    {/if}
   </div>
-  <div class="li-header-actions">
-   {#if !readOnly}
-    <button type="button" class="li-add" onclick={onAdd}>+ Add issue</button>
-   {/if}
-   {#if items.length}
+  {#if items.length}
+   <div class="li-header-actions">
     <div class="li-filters" role="group" aria-label="Filter issues">
      <button
       type="button"
@@ -81,8 +87,8 @@
       All ({items.length})
      </button>
     </div>
-   {/if}
-  </div>
+   </div>
+  {/if}
  </div>
 
  {#if items.length}
@@ -251,9 +257,13 @@
   font-weight: 600;
  }
 
- .li-add:hover {
+ .li-add:hover:not(:disabled) {
   background: var(--fn-soft);
   filter: none;
+ }
+
+ .li-add:disabled {
+  cursor: default;
  }
 
  .li-filters {

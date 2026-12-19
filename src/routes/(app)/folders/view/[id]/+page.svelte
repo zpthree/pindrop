@@ -20,7 +20,6 @@
   pickReadOnlyFiles,
   probeConnectionAccess,
   probeDirectoryAccess,
-  queryHandlePermission,
   requestConnectionPermission,
   requestHandlePermission,
   saveConnectionHandle,
@@ -32,12 +31,16 @@
   createOfflineId,
   flushPendingFeedback,
   indexedDbFeedbackStorage,
+  withQueueLock,
   pendingCreateToOptimisticReport,
+  resolveSyncedReportId,
   type PendingCreateReport,
   type PendingFeedbackItem
  } from '#lib/files/offline-queue.ts';
+ import { pickedFilePaths } from '#lib/files/scanner.ts';
+ import ProofFileRevisions from '#lib/files/components/ProofFileRevisions.svelte';
  import FileViewer from '#lib/files/viewer/FileViewer.svelte';
- import type { ViewerMediaSource } from '#lib/files/viewer/threads.ts';
+ import { feedbackFileId, type ViewerMediaSource } from '#lib/files/viewer/threads.ts';
 
  export let data;
 
@@ -63,7 +66,10 @@
  // Local media state (100% local, never uploaded)
  let mediaSource: ViewerMediaSource = { status: 'loading' };
  let objectUrl = '';
- let loadedFileKey = '';
+ let mounted = false;
+ let mediaSequence = 0;
+ let queueSequence = 0;
+ let queueRead = 0;
 
  // Version dropdown state
  let versionMenuEl: HTMLDivElement | null = null;
@@ -83,11 +89,42 @@
  $: proof = data.proof as { _id: string; title: string; proofNumber: number; status: string } | null;
  $: connection = data.connection as Record<string, any> | null;
  $: users = (data.users || []) as Record<string, any>[];
- $: backHref = proof ? `/proofs/${proof._id}` : '/folders';
- $: backLabel = proof ? `Proof #${proof.proofNumber}` : 'Files';
+ $: breadcrumbs = proof
+  ? [
+     { label: 'Proofs', href: '/proofs' },
+     {
+      label: proof.title || `Proof #${proof.proofNumber}`,
+      href: `/proofs/${proof._id}`,
+      title: proof.title ? `${proof.title} (Proof #${proof.proofNumber})` : `Proof #${proof.proofNumber}`
+     }
+    ]
+  : [{ label: 'Files', href: '/folders' }];
+
+ $: userId = data.user?._id || '';
+ $: queueKey = JSON.stringify([organizationId, userId, projectId]);
+ $: mediaKey = JSON.stringify([queueKey, file._id, file.connectionId, file.relativePath, file.currentFingerprint, file.status]);
+ $: if (mounted) resetLocal(mediaKey);
+ $: if (mounted) resetQueue(queueKey);
+
+ function resetLocal(_key: string) {
+  versionMenuOpen = false;
+  versionFilter = 'all';
+  error = '';
+  storedConn = null;
+  legacyDirHandle = null;
+  void hydrateLocalHandle();
+ }
+
+ function resetQueue(_key: string) {
+  queueSequence++;
+  queueRead++;
+  pendingItems = [];
+  syncingPending = false;
+  void retryPendingSync();
+ }
 
  $: pendingCreates = pendingItems.filter(
-  (item): item is PendingCreateReport => item.kind === 'create_report' && item.fileId === file._id
+  (item): item is PendingCreateReport => item.userId === userId && item.kind === 'create_report' && item.fileId === file._id
  );
  $: reports = [
   ...pendingCreates.map((item) =>
@@ -95,10 +132,11 @@
   ),
   ...((data.reports || []) as Record<string, any>[])
  ];
+ $: localReports = reports.filter((report) => feedbackFileId(report, file._id) === file._id);
  $: revisionNumbers = (() => {
   const nums = new Set<number>([file.currentRevision]);
   for (const rev of file.revisions || []) nums.add(rev.revision);
-  for (const r of reports) nums.add(r.fileFeedback?.revisionNumber ?? 1);
+  for (const r of localReports) nums.add(r.fileFeedback?.revisionNumber ?? 1);
   return [...nums].sort((a, b) => b - a);
  })();
 
@@ -136,10 +174,7 @@
     return await resolveFileFromDirectory(storedConn.directoryHandle, file.relativePath);
    }
    if (storedConn.kind === 'files' && storedConn.fileHandles?.length) {
-    const exact = storedConn.fileHandles.find((h) => h.name === file.name || h.name === file.relativePath);
-    if (exact) return exact;
-    const stripped = file.relativePath.replace(/^\d+_/, '');
-    return storedConn.fileHandles.find((h) => h.name === stripped) ?? storedConn.fileHandles[0] ?? null;
+    return pickedFilePaths(storedConn.fileHandles).get(file.relativePath) ?? null;
    }
   }
   if (!file.connectionId && legacyDirHandle) {
@@ -157,7 +192,6 @@
  function setUnavailable(state: LocalState, reason = '') {
   localState = state;
   localReason = reason;
-  loadedFileKey = '';
   revokeObjectUrl();
   mediaSource = { status: 'unavailable' };
  }
@@ -177,224 +211,140 @@
   }, delay);
  }
 
- async function hydrateLocalHandle() {
-  clearReconnectTimer();
-  if (file.status === 'deleted') {
-   setUnavailable(
-    'missing',
-    'This file was removed from the connected folder. Existing feedback and history are preserved.'
-   );
-   return;
-  }
-  if (!isFileSystemAccessSupported()) {
-   setUnavailable(
-    'unsupported',
-    'Viewing local files directly requires Chrome, Edge, or another browser supporting the File System Access API.'
-   );
-   return;
-  }
-
-  localState = 'loading';
-  mediaSource = { status: 'loading' };
-  try {
-   if (file.connectionId) {
-    storedConn = await loadConnectionHandle(organizationId, file.connectionId);
-    if (!storedConn) {
-     setUnavailable('disconnected', 'Connect your local or shared copy of this folder/file to view it directly.');
-     return;
-    }
-    const primaryHandle = storedConn.kind === 'folder' ? storedConn.directoryHandle : storedConn.fileHandles?.[0];
-    if (!primaryHandle) {
-     setUnavailable('disconnected');
-     return;
-    }
-    const perm = await queryHandlePermission(primaryHandle);
-    if (perm === 'denied') {
-     setUnavailable('denied', 'Browser read permission was denied.');
-     return;
-    }
-    if (perm !== 'granted') {
-     setUnavailable('needs_permission', 'Click below to renew read-only access to this folder or file.');
-     return;
-    }
-    const probe = await probeConnectionAccess(storedConn);
-    if (!probe.ok) {
-     if (probe.state === 'needs_permission' || probe.state === 'denied') {
-      setUnavailable(probe.state, probe.reason || '');
-     } else {
-      enterDriveDisconnected(probe.reason);
-     }
-     return;
-    }
-   } else {
-    const storedLegacy = await loadDirectoryHandle(organizationId, file.projectId);
-    if (!storedLegacy) {
-     setUnavailable('disconnected', 'Connect your local copy of the project folder to view this file.');
-     return;
-    }
-    legacyDirHandle = storedLegacy.handle;
-    const perm = await queryHandlePermission(storedLegacy.handle);
-    if (perm === 'denied') {
-     setUnavailable('denied');
-     return;
-    }
-    if (perm !== 'granted') {
-     setUnavailable('needs_permission');
-     return;
-    }
-    const probe = await probeDirectoryAccess(storedLegacy.handle);
-    if (!probe.ok) {
-     if (probe.state === 'needs_permission' || probe.state === 'denied') {
-      setUnavailable(probe.state, probe.reason || '');
-     } else {
-      enterDriveDisconnected(probe.reason);
-     }
-     return;
-    }
-   }
-
-   await openResolvedHandle();
-  } catch (cause) {
-   const kind = classifyDirectoryError(cause);
-   if (kind === 'denied') {
-    setUnavailable('needs_permission');
-   } else {
-    enterDriveDisconnected((cause as Error)?.message);
-   }
-  }
+ function currentMedia(sequence: number) {
+  return !destroyed && sequence === mediaSequence;
  }
 
- async function openResolvedHandle() {
+ function selectedConnection(record: StoredConnectionHandleRecord) {
+  if (record.kind === 'folder') return record;
+  const handle = pickedFilePaths(record.fileHandles ?? []).get(file.relativePath);
+  return { ...record, fileHandles: handle ? [handle] : [] };
+ }
+
+ async function hydrateLocalHandle(reconnecting = false) {
+  const sequence = ++mediaSequence;
+  if (!reconnecting) clearReconnectTimer();
+  if (file.status === 'deleted') {
+   setUnavailable('missing', 'This file was removed from the connected folder. Existing feedback and history are preserved.');
+   return;
+  }
+  if (!isFileSystemAccessSupported() && !isFilePickerSupported()) {
+   setUnavailable('unsupported', 'Viewing local files directly requires a browser supporting the File System Access API.');
+   return;
+  }
+  if (!reconnecting) {
+   localState = 'loading';
+   mediaSource = { status: 'loading' };
+   revokeObjectUrl();
+  }
   try {
-   const handle = await resolveFileHandleFromStored();
-   if (!handle) {
-    setUnavailable('missing', `Could not find "${file.relativePath}" in the connected folder.`);
+   let probe;
+   if (file.connectionId) {
+    const record = await loadConnectionHandle(organizationId, file.connectionId);
+    if (!currentMedia(sequence)) return;
+    storedConn = record;
+    if (!record) return setUnavailable('disconnected');
+    const selected = selectedConnection(record);
+    if (selected.kind === 'files' && !selected.fileHandles?.length) {
+     return setUnavailable('missing', `Could not find "${file.relativePath}" among the selected files.`);
+    }
+    probe = await probeConnectionAccess(selected);
+   } else {
+    const record = await loadDirectoryHandle(organizationId, projectId);
+    if (!currentMedia(sequence)) return;
+    if (!record) return setUnavailable('disconnected');
+    legacyDirHandle = record.handle;
+    probe = await probeDirectoryAccess(record.handle);
+   }
+   if (!currentMedia(sequence)) return;
+   if (!probe.ok) {
+    if (probe.state === 'drive_disconnected') enterDriveDisconnected(probe.reason);
+    else setUnavailable(probe.state, probe.reason);
     return;
    }
+   clearReconnectTimer();
+   const handle = await resolveFileHandleFromStored();
+   if (!currentMedia(sequence)) return;
+   if (!handle) return setUnavailable('missing', `Could not find "${file.relativePath}" in the connected folder.`);
    localState = 'connected';
    localReason = '';
-   await loadLocalMedia(handle);
+   await loadLocalMedia(handle, sequence);
   } catch (cause) {
-   const err = cause as { name?: string; message?: string };
-   if (err?.name === 'NotFoundError') {
-    setUnavailable(
-     'missing',
-     `Could not find "${file.relativePath}" in the connected folder. It may have been moved or renamed.`
-    );
-   } else if (err?.name === 'NotAllowedError') {
-    setUnavailable('needs_permission', 'Read permission is needed to open this file.');
-   } else {
-    enterDriveDisconnected(err?.message || 'Could not read the local file.');
-   }
+   if (!currentMedia(sequence)) return;
+   if ((cause as Error).name === 'NotFoundError') setUnavailable('missing', `Could not find "${file.relativePath}".`);
+   else if (classifyDirectoryError(cause) === 'denied') setUnavailable('needs_permission');
+   else enterDriveDisconnected((cause as Error)?.message);
   }
  }
 
- async function loadLocalMedia(handle: FileSystemFileHandle) {
-  const key = `${file._id}:${file.currentFingerprint}:${file.relativePath}`;
-  if (key === loadedFileKey && mediaSource.status === 'ready') return;
-  loadedFileKey = key;
-  revokeObjectUrl();
+ async function loadLocalMedia(handle: FileSystemFileHandle, sequence: number) {
+  const key = mediaKey + ':' + sequence;
   mediaSource = { status: 'loading' };
   try {
    const localFile = await handle.getFile();
-   if (destroyed || key !== loadedFileKey) return;
+   if (!currentMedia(sequence)) return;
    if (file.mediaKind === 'pdf') {
     const bytes = new Uint8Array(await localFile.arrayBuffer());
-    if (destroyed || key !== loadedFileKey) return;
+    if (!currentMedia(sequence)) return;
     mediaSource = { status: 'ready', key, pdfData: bytes };
    } else if (file.mediaKind === 'image' || file.mediaKind === 'video' || file.mediaKind === 'audio') {
+    revokeObjectUrl();
     objectUrl = URL.createObjectURL(localFile);
     mediaSource = { status: 'ready', key, mediaUrl: objectUrl };
    } else {
     mediaSource = { status: 'ready', key };
    }
   } catch (cause) {
-   if (!destroyed) {
-    mediaSource = {
-     status: 'error',
-     message: (cause as Error)?.message || 'Could not load this file locally.'
-    };
-   }
+   if (currentMedia(sequence)) mediaSource = { status: 'error', message: (cause as Error)?.message || 'Could not load this file locally.' };
   }
  }
 
  async function grantAccess() {
   error = '';
+  const sequence = ++mediaSequence;
   try {
-   if (file.connectionId && storedConn) {
-    const perm = await requestConnectionPermission(storedConn);
-    if (perm === 'granted') await hydrateLocalHandle();
-    else setUnavailable('denied');
-   } else if (legacyDirHandle) {
-    const perm = await requestHandlePermission(legacyDirHandle);
-    if (perm === 'granted') await hydrateLocalHandle();
-    else setUnavailable('denied');
-   } else {
-    await connectLocalCopy();
-   }
+   if (!storedConn && !legacyDirHandle) return await connectLocalCopy();
+   const permission = storedConn
+    ? await requestConnectionPermission(selectedConnection(storedConn))
+    : await requestHandlePermission(legacyDirHandle!);
+   if (!currentMedia(sequence)) return;
+   if (permission === 'granted') await hydrateLocalHandle();
+   else setUnavailable('denied');
   } catch (cause) {
-   error = (cause as Error).message || 'Could not renew permission.';
+   if (currentMedia(sequence)) error = (cause as Error).message || 'Could not renew permission.';
   }
  }
 
  async function retryReconnect(silent = false) {
-  reconnectAttempt += 1;
+  clearTimeout(reconnectTimer);
+  reconnectAttempt++;
   if (!silent) error = '';
-  const probe =
-   file.connectionId && storedConn
-    ? await probeConnectionAccess(storedConn)
-    : legacyDirHandle
-      ? await probeDirectoryAccess(legacyDirHandle)
-      : null;
-  if (!probe) {
-   setUnavailable('disconnected');
-   return;
-  }
-  if (!probe.ok) {
-   if (probe.state === 'needs_permission' || probe.state === 'denied') {
-    clearReconnectTimer();
-    setUnavailable(probe.state, probe.reason || '');
-   } else {
-    if (!silent) error = probe.reason || 'Drive is still unreachable.';
-    enterDriveDisconnected(probe.reason);
-   }
-   return;
-  }
-  clearReconnectTimer();
-  await openResolvedHandle();
+  await hydrateLocalHandle(true);
  }
 
  async function connectLocalCopy() {
+  if (file.status === 'deleted') return;
+  const sequence = ++mediaSequence;
   error = '';
   try {
-   if (file.connectionId) {
-    const kind = connection?.kind === 'files' ? 'files' : 'folder';
-    if (kind === 'files' && isFilePickerSupported()) {
-     const handles = await pickReadOnlyFiles();
-     if (!handles.length) return;
-     storedConn = await saveConnectionHandle(organizationId, file.connectionId, {
-      kind: 'files',
-      label: connection?.label || file.name,
-      fileHandles: handles
-     });
-    } else {
-     const dir = await pickReadOnlyDirectory();
-     if (!dir) return;
-     storedConn = await saveConnectionHandle(organizationId, file.connectionId, {
-      kind: 'folder',
-      label: connection?.label || dir.name,
-      directoryHandle: dir
-     });
-    }
+   if (file.connectionId && connection?.kind === 'files') {
+    const handles = await pickReadOnlyFiles();
+    if (!currentMedia(sequence) || !handles.length) return;
+    if (!pickedFilePaths(handles).has(file.relativePath)) throw new Error('Select the matching local file or original file group.');
+    await saveConnectionHandle(organizationId, file.connectionId, {
+     kind: 'files', label: connection.label || file.name, fileHandles: handles
+    });
    } else {
     const dir = await pickReadOnlyDirectory();
-    if (!dir) return;
-    await saveDirectoryHandle(organizationId, file.projectId, dir);
-    legacyDirHandle = dir;
+    if (!currentMedia(sequence) || !dir) return;
+    if (file.connectionId) await saveConnectionHandle(organizationId, file.connectionId, {
+     kind: 'folder', label: connection?.label || dir.name, directoryHandle: dir
+    });
+    else await saveDirectoryHandle(organizationId, projectId, dir);
    }
-   await hydrateLocalHandle();
+   if (currentMedia(sequence)) await hydrateLocalHandle();
   } catch (cause) {
-   if ((cause as { name?: string })?.name === 'AbortError') return;
+   if (!currentMedia(sequence) || (cause as Error).name === 'AbortError') return;
    error = (cause as Error).message || 'Could not connect local copy.';
   }
  }
@@ -417,14 +367,17 @@
 
  // --- Offline feedback queue ---
  async function loadPendingQueue() {
-  if (!organizationId || !projectId) return;
-  pendingItems = await indexedDbFeedbackStorage.list(organizationId, projectId);
+  if (!organizationId || !projectId || !userId) return;
+  const sequence = ++queueRead;
+  const items = await indexedDbFeedbackStorage.list(organizationId, projectId, userId);
+  if (!destroyed && sequence === queueRead) pendingItems = items;
  }
 
  async function queueCreate(id: string, payload: Record<string, any>, lastError: string) {
   const queued: PendingCreateReport = {
    id,
    organizationId,
+   userId,
    projectId,
    fileId: file._id,
    kind: 'create_report',
@@ -434,54 +387,70 @@
    retryCount: 0,
    lastError
   };
-  await indexedDbFeedbackStorage.put(queued);
+  await withQueueLock(organizationId, projectId, userId, async () => {
+   await indexedDbFeedbackStorage.put(queued);
+  });
   await loadPendingQueue();
  }
 
  async function queueUpdate(reportId: string, values: Record<string, unknown>, lastError: string) {
-  await indexedDbFeedbackStorage.put({
-   id: createOfflineId('update'),
-   organizationId,
-   projectId,
-   fileId: file._id,
-   reportId,
-   kind: 'update_report',
-   payload: values,
-   createdAt: new Date().toISOString(),
-   status: 'pending',
-   retryCount: 0,
-   lastError
+  await withQueueLock(organizationId, projectId, userId, async () => {
+   const targetReportId = resolveSyncedReportId(reportId);
+   await indexedDbFeedbackStorage.put({
+    id: createOfflineId('update'),
+    organizationId,
+    userId,
+    projectId,
+    fileId: reports.find((report) => report._id === reportId)?.revisionFileId ?? file._id,
+    reportId: targetReportId,
+    kind: 'update_report',
+    payload: values,
+    createdAt: new Date().toISOString(),
+    status: 'pending',
+    retryCount: 0,
+    lastError
+   });
   });
   await loadPendingQueue();
  }
 
  async function queueComment(reportId: string, payload: { body: string; replyToId?: string }, lastError?: string) {
-  await indexedDbFeedbackStorage.put({
-   id: createOfflineId('comment'),
-   organizationId,
-   projectId,
-   fileId: file._id,
-   reportId,
-   kind: 'add_comment',
-   payload,
-   createdAt: new Date().toISOString(),
-   status: 'pending',
-   retryCount: 0,
-   ...(lastError ? { lastError } : {})
+  await withQueueLock(organizationId, projectId, userId, async () => {
+   const targetReportId = resolveSyncedReportId(reportId);
+   await indexedDbFeedbackStorage.put({
+    id: createOfflineId('comment'),
+    organizationId,
+    userId,
+    projectId,
+    fileId: reports.find((report) => report._id === reportId)?.revisionFileId ?? file._id,
+    reportId: targetReportId,
+    kind: 'add_comment',
+    payload,
+    createdAt: new Date().toISOString(),
+    status: 'pending',
+    retryCount: 0,
+    ...(lastError ? { lastError } : {})
+   });
   });
   await loadPendingQueue();
  }
 
  async function retryPendingSync(includeFailed = false) {
-  if (!organizationId || !projectId || syncingPending) return;
-  const list = await indexedDbFeedbackStorage.list(organizationId, projectId);
-  pendingItems = list;
-  if (!list.length) return;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+  if (!organizationId || !projectId || !userId || syncingPending) return;
+  const sequence = queueSequence;
   syncingPending = true;
+  if (includeFailed) error = '';
   try {
-   const outcome = await flushPendingFeedback(organizationId, projectId, { includeFailed });
    await loadPendingQueue();
+   if (destroyed || sequence !== queueSequence || !pendingItems.length || !navigator.onLine) {
+    if (!destroyed && sequence === queueSequence) error = '';
+    return;
+   }
+   const outcome = await flushPendingFeedback(organizationId, projectId, userId, { includeFailed });
+   if (destroyed || sequence !== queueSequence) return;
+   await loadPendingQueue();
+   if (destroyed || sequence !== queueSequence) return;
+   error = '';
    if (outcome.synced > 0) {
     const currentSelected = viewer?.getSelectedId();
     if (currentSelected && outcome.createdReportMap[currentSelected]) {
@@ -492,8 +461,33 @@
     viewer?.setNotice(`Synced ${outcome.synced} locally saved ${outcome.synced === 1 ? 'item' : 'items'}.`);
     await Promise.all([invalidate('app:file-viewer'), invalidate('app:workspace')]);
    }
+  } catch (cause) {
+   if (!destroyed && sequence === queueSequence) error = (cause as Error).message;
   } finally {
-   syncingPending = false;
+   if (sequence === queueSequence) syncingPending = false;
+  }
+ }
+
+ async function discardPending(item: PendingFeedbackItem) {
+  if (syncingPending || item.userId !== userId || item.status !== 'failed') return;
+  const sequence = queueSequence;
+  if (!confirm('Discard this saved item and any queued replies or updates to it?')) return;
+  syncingPending = true;
+  error = '';
+  try {
+   await withQueueLock(organizationId, projectId, userId, async () => {
+    const rows = await indexedDbFeedbackStorage.list(item.organizationId, item.projectId, item.userId);
+    if (!rows.some(row => row.id === item.id && row.status === 'failed')) return;
+    for (const row of rows) {
+     if (row.kind !== 'create_report' && row.reportId === item.id) await indexedDbFeedbackStorage.remove(row.id);
+    }
+    await indexedDbFeedbackStorage.remove(item.id);
+   });
+   if (!destroyed && sequence === queueSequence) await loadPendingQueue();
+  } catch (cause) {
+   if (!destroyed && sequence === queueSequence) error = (cause as Error).message;
+  } finally {
+   if (sequence === queueSequence) syncingPending = false;
   }
  }
 
@@ -503,8 +497,7 @@
  }
 
  onMount(() => {
-  void hydrateLocalHandle();
-  void loadPendingQueue().then(() => retryPendingSync(false));
+  mounted = true;
   window.addEventListener('online', handleWindowOnline);
   pendingTimer = setInterval(() => {
    if (pendingItems.some((i) => i.status === 'pending')) void retryPendingSync(false);
@@ -537,6 +530,7 @@
  }}
 />
 
+{#key file._id}
 <FileViewer
  bind:this={viewer}
  mode="workspace"
@@ -545,13 +539,14 @@
  {mediaSource}
  user={data.user}
  siteOwner={data.siteOwner}
- {backHref}
- {backLabel}
+ {breadcrumbs}
  {reports}
+ history={data.history}
+ proofId={proof?._id}
  {users}
  mentionable={data.mentionable || []}
  initialPinId={data.initialPinId || ''}
- {versionFilter}
+ bind:versionFilter
  {pendingItems}
  {syncingPending}
  externalError={error}
@@ -559,11 +554,20 @@
  onQueueUpdate={queueUpdate}
  onQueueComment={queueComment}
  onRetryPendingSync={retryPendingSync}
+ onDiscardPending={discardPending}
  onPdfLoaded={(pageCount) => void syncFileMeta({ pageCount })}
  onImageLoaded={(width, height) => void syncFileMeta({ width, height })}
  onRetryMedia={() => void hydrateLocalHandle()}
 >
  {#snippet headerMeta()}
+  {#if proof}
+   <ProofFileRevisions
+    proofId={proof._id} {projectId} {organizationId}
+    fileId={file._id} name={file.relativePath} history={data.history}
+    canRevise={!data.user.guest && proof.status !== 'resolved'} canUpload={data.user.role === 'admin'}
+   />
+  {/if}
+  {#if !data.history.length || revisionNumbers.length > 1}
   <div class="version-menu-wrap" bind:this={versionMenuEl}>
    <button
     type="button"
@@ -571,10 +575,10 @@
     class:filtered={versionFilter !== 'all'}
     aria-haspopup="menu"
     aria-expanded={versionMenuOpen}
-    title="View versions and filter pins by version"
+    title="View changes to this local file and filter pins by version"
     onclick={() => (versionMenuOpen = !versionMenuOpen)}
    >
-    <span>v{versionFilter === 'all' ? file.currentRevision : versionFilter}</span>
+    <span>{data.history.length ? 'Local v' : 'v'}{versionFilter === 'all' ? file.currentRevision : versionFilter}</span>
     <svg class="version-chev" class:open={versionMenuOpen} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
    </button>
 
@@ -593,7 +597,7 @@
      >
       <div class="version-option-top">
        <strong>All versions</strong>
-       <span class="muted">{reports.length} {reports.length === 1 ? 'pin' : 'pins'}</span>
+       <span class="muted">{localReports.length} {localReports.length === 1 ? 'pin' : 'pins'}</span>
       </div>
       <small class="muted">Show feedback from every version</small>
      </button>
@@ -602,7 +606,7 @@
 
      {#each revisionNumbers as revNum (revNum)}
       {@const revEntry = [...(file.revisions || [])].reverse().find((r) => r.revision === revNum)}
-      {@const revPinCount = reports.filter((r) => (r.fileFeedback?.revisionNumber ?? 1) === revNum).length}
+      {@const revPinCount = localReports.filter((r) => (r.fileFeedback?.revisionNumber ?? 1) === revNum).length}
       <button
        type="button"
        role="menuitemradio"
@@ -636,6 +640,7 @@
     </div>
    {/if}
   </div>
+  {/if}
  {/snippet}
 
  {#snippet headerActions()}
@@ -669,7 +674,9 @@
     <h2>File not found at this path</h2>
     <p><code>{file.relativePath}</code></p>
     <p>{localReason || 'This file was removed or renamed. All previous feedback and revision history remain accessible in the sidebar.'}</p>
-    <button type="button" class="secondary" onclick={connectLocalCopy}>Reconnect local copy</button>
+    {#if file.status !== 'deleted'}
+     <button type="button" class="secondary" onclick={connectLocalCopy}>Reconnect local copy</button>
+    {/if}
    {:else}
     <h2>Browser does not support local folder access</h2>
     <p>{localReason}</p>
@@ -678,6 +685,7 @@
   </section>
  {/snippet}
 </FileViewer>
+{/key}
 
 <style>
  .version-menu-wrap {
@@ -728,6 +736,9 @@
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
   display: grid;
   gap: 2px;
+ }
+ @media (max-width: 720px) {
+  .version-dropdown { left: auto; right: 0; max-width: calc(100vw - 24px); }
  }
  .version-divider {
   height: 1px;

@@ -106,10 +106,20 @@ export async function scanDirectory(
  let errorKind: 'drive_disconnected' | 'permission_denied' | null = null;
  let errorMessage: string | undefined;
 
- async function walk(dir: ReadableDirectoryHandle, prefix: string): Promise<void> {
+ async function walk(dir: ReadableDirectoryHandle, prefix: string, ancestors: ReadableDirectoryHandle[] = []): Promise<void> {
   if (options.signal?.aborted) return;
   const children: Array<[string, FileSystemHandle]> = [];
   try {
+   if (ancestors.length > 64) {
+    directoryErrors++;
+    return;
+   }
+   for (const ancestor of ancestors) {
+    if (dir === ancestor || await dir.isSameEntry?.(ancestor)) {
+     directoryErrors++;
+     return;
+    }
+   }
    for await (const pair of dir.entries()) {
     if (options.signal?.aborted) return;
     children.push(pair);
@@ -204,7 +214,7 @@ export async function scanDirectory(
   }
 
   for (const subdir of subdirs) {
-   await walk(subdir.handle, subdir.relativePath);
+   await walk(subdir.handle, subdir.relativePath, [...ancestors, dir]);
    if (truncated || options.signal?.aborted) return;
   }
  }
@@ -230,6 +240,27 @@ export async function scanDirectory(
  };
 }
 
+// Rebuild the same mapping when reopening a picked file, including collisions with literal "1_name" files.
+export function pickedFilePaths(handles: FileSystemFileHandle[]) {
+ const allocated = new Set<string>();
+ const nextIndex = new Map<string, number>();
+ const paths = new Map<string, FileSystemFileHandle>();
+ for (const handle of handles.slice(0, MAX_SYNC_ENTRIES)) {
+  try {
+   const base = normalizeRelativePath((handle.name || 'file').replace(/[\\/]/g, '_'));
+   let index = nextIndex.get(base) ?? 0;
+   let path = base;
+   while (allocated.has(path)) path = normalizeRelativePath(String(++index) + '_' + base);
+   nextIndex.set(base, index);
+   allocated.add(path);
+   paths.set(path, handle);
+  } catch {
+   // Skip invalid names without shifting the indices of other names.
+  }
+ }
+ return paths;
+}
+
 export async function scanFileHandles(
  fileHandles: FileSystemFileHandle[],
  label: string,
@@ -242,23 +273,13 @@ export async function scanFileHandles(
  const cache = options.cache ?? new Map();
  const entries: LocalScannedFile[] = [];
  const handleMap = new Map<string, FileSystemFileHandle>();
- const usedNames = new Map<string, number>();
+ const truncated = fileHandles.length > MAX_SYNC_ENTRIES;
  let fileErrors = 0;
  let errorKind: 'drive_disconnected' | 'permission_denied' | null = null;
  let errorMessage: string | undefined;
 
- for (const fileHandle of fileHandles) {
+ for (const [relativePath, fileHandle] of pickedFilePaths(fileHandles)) {
   if (options.signal?.aborted) break;
-  const base = (fileHandle.name || 'file').replace(/[\\/]/g, '_');
-  const seen = usedNames.get(base) || 0;
-  usedNames.set(base, seen + 1);
-  const rawPath = seen === 0 ? base : `${seen}_${base}`;
-  let relativePath: string;
-  try {
-   relativePath = normalizeRelativePath(rawPath);
-  } catch {
-   continue;
-  }
   try {
    const file = await fileHandle.getFile();
    const cached = cache.get(relativePath);
@@ -289,14 +310,14 @@ export async function scanFileHandles(
  }
 
  const rootInaccessible = fileHandles.length > 0 && entries.length === 0 && fileErrors > 0;
- const complete = !rootInaccessible && !options.signal?.aborted && fileErrors === 0;
+ const complete = !truncated && !rootInaccessible && !options.signal?.aborted && fileErrors === 0;
  entries.sort((a, b) => a.relativePath.localeCompare(b.relativePath));
 
  return {
   rootLabel: (label || 'Connected files').replace(/[\\/]/g, '_').slice(0, 120),
   entries,
   handleMap,
-  truncated: false,
+  truncated,
   skippedErrors: fileErrors,
   directoryErrors: 0,
   fileErrors,
@@ -376,6 +397,9 @@ export async function observeDirectory(
    }
   };
  } catch {
+  stopped = true;
+  clearTimeout(timer);
+  try { observer?.disconnect(); } catch { /* Stale handle. */ }
   return { active: false, mode: 'manual', stop() {} };
  }
 }

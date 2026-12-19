@@ -2,6 +2,8 @@ import type { FileMediaKind } from '../file-feedback.js';
 
 const MAX_THUMB_DIM = 320;
 const MAX_CONCURRENCY = 2;
+const MAX_CACHED_URLS = 128;
+const MAX_PDF_BYTES = 32 * 1024 * 1024;
 
 export class LocalThumbnailCache {
  private urls = new Map<string, string>();
@@ -9,9 +11,22 @@ export class LocalThumbnailCache {
  private active = 0;
  private queue: Array<() => void> = [];
  private destroyed = false;
+ private cancelPdf = new Set<() => void>();
 
  get(fingerprint: string): string | undefined {
-  return this.urls.get(fingerprint);
+  const url = this.urls.get(fingerprint);
+  if (url) {
+   this.urls.delete(fingerprint);
+   this.urls.set(fingerprint, url);
+  }
+  return url;
+ }
+
+ evict(fingerprint: string, expectedUrl?: string) {
+  const url = this.urls.get(fingerprint);
+  if (expectedUrl !== undefined && url !== expectedUrl) return;
+  if (url) URL.revokeObjectURL(url);
+  this.urls.delete(fingerprint);
  }
 
  async generate(
@@ -20,7 +35,7 @@ export class LocalThumbnailCache {
   handle: FileSystemFileHandle
  ): Promise<string | null> {
   if (this.destroyed) return null;
-  const existing = this.urls.get(fingerprint);
+  const existing = this.get(fingerprint);
   if (existing) return existing;
   const running = this.inflight.get(fingerprint);
   if (running) return running;
@@ -41,6 +56,7 @@ export class LocalThumbnailCache {
       URL.revokeObjectURL(url);
       return null;
      }
+     if (this.urls.size >= MAX_CACHED_URLS) this.evict(this.urls.keys().next().value!);
      this.urls.set(fingerprint, url);
     }
     return url;
@@ -99,13 +115,16 @@ export class LocalThumbnailCache {
  }
 
  private async renderPdfThumbnail(file: File): Promise<string | null> {
+  if (file.size > MAX_PDF_BYTES) return null;
   const [{ getDocument, GlobalWorkerOptions }, workerMod] = await Promise.all([
    import('pdfjs-dist/legacy/build/pdf.mjs'),
    import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')
   ]);
   GlobalWorkerOptions.workerSrc = workerMod.default;
   const assets = new URL('/pdf-assets/', window.location.origin).href;
+  if (this.destroyed) return null;
   const data = new Uint8Array(await file.arrayBuffer());
+  if (this.destroyed) return null;
   const loadingTask = getDocument({
    data,
    wasmUrl: assets + 'wasm/',
@@ -113,10 +132,19 @@ export class LocalThumbnailCache {
    cMapPacked: true,
    standardFontDataUrl: assets + 'standard_fonts/'
   });
+  let render: { cancel(): void } | undefined;
+  let destroying: Promise<void> | undefined;
+  const cancel = () => {
+   render?.cancel();
+   destroying ??= loadingTask.destroy().catch(() => {});
+  };
+  this.cancelPdf.add(cancel);
   try {
    const doc = await loadingTask.promise;
+   if (this.destroyed) return null;
    const page = await doc.getPage(1);
    try {
+    if (this.destroyed) return null;
     const natural = page.getViewport({ scale: 1 });
     const scale = Math.min(1.5, MAX_THUMB_DIM / Math.max(natural.width, natural.height));
     const viewport = page.getViewport({ scale });
@@ -127,20 +155,27 @@ export class LocalThumbnailCache {
     if (!ctx) return null;
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
-    await page.render({ canvas, canvasContext: ctx, viewport }).promise;
+    const task = page.render({ canvas, canvasContext: ctx, viewport });
+    render = task;
+    await task.promise;
+    render = undefined;
     const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/webp', 0.82));
     return blob ? URL.createObjectURL(blob) : null;
    } finally {
     page.cleanup();
    }
   } finally {
-   await loadingTask.destroy().catch(() => {});
+   this.cancelPdf.delete(cancel);
+   cancel();
+   await destroying;
   }
  }
 
  dispose() {
   this.destroyed = true;
-  this.queue.length = 0;
+  for (const cancel of this.cancelPdf) cancel();
+  // Queued jobs return null immediately on disposal, settling waiting callers.
+  for (const run of this.queue.splice(0)) run();
   for (const url of this.urls.values()) {
    URL.revokeObjectURL(url);
   }

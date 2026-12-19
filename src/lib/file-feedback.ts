@@ -12,6 +12,40 @@ export type FilePin = PinPosition & {
 
 export type FileSourceKind = 'local' | 'upload';
 
+// A proof can group different files. Each connected file still has its own
+// scan history, and each upload keeps its original URL and bytes.
+export type ProofFileRevision = {
+ rootId: string;
+ number: number;
+ fileId: string;
+ source: FileSourceKind;
+ name: string;
+ addedAt: string | Date;
+ addedBy: string;
+};
+
+export type RevisionChoice = Pick<ProofFileRevision, 'fileId' | 'source' | 'name'> & {
+ size: number;
+ createdAt: string;
+};
+
+export function proofFileHistory(revisions: ProofFileRevision[] = [], fileId: string) {
+ const entry = revisions.find(rev => rev.fileId === fileId);
+ return entry ? revisions.filter(rev => rev.rootId === entry.rootId) : [];
+}
+
+export function indexProofRevisions(revisions: ProofFileRevision[] = []) {
+ const histories = new Map<string, ProofFileRevision[]>();
+ const byFile = new Map<string, ProofFileRevision[]>();
+ for (const rev of revisions) {
+  const history = histories.get(rev.rootId) ?? [];
+  history.push(rev);
+  histories.set(rev.rootId, history);
+  byFile.set(rev.fileId, history);
+ }
+ return byFile;
+}
+
 export type FileFeedbackMeta = {
  source?: FileSourceKind;
  fileId: string;
@@ -70,6 +104,7 @@ export type ProjectFileRecord = {
  _id: string;
  projectId: string;
  connectionId?: string | null;
+ connectionDeleted?: boolean;
  proofId?: string | null;
  connectionLabel?: string;
  connectionKind?: FolderConnectionKind;

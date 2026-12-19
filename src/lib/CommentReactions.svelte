@@ -47,13 +47,9 @@
    class:active
    class:has-count={count > 0}
    class:pop={animatingKey === item.key}
-   {disabled}
+   aria-disabled={disabled || undefined}
    aria-pressed={active}
-   aria-label={active
-    ? `Remove ${item.label.toLowerCase()} (${count})`
-    : count > 0
-     ? `${item.label} (${count})`
-     : item.label}
+   aria-label={item.label}
    title={tooltip}
    onclick={() => handleClick(item.key, !active)}
   >
@@ -178,14 +174,14 @@
   padding: 0 6px;
  }
 
- .reaction-btn:hover:not(:disabled) {
+ .reaction-btn:hover:not([aria-disabled="true"]) {
   background: var(--fn-soft);
   border-color: transparent;
   color: var(--fn-accent-ink);
   filter: none;
  }
 
- .reaction-btn.has-count:hover:not(:disabled) {
+ .reaction-btn.has-count:hover:not([aria-disabled="true"]) {
   border-color: var(--fn-border);
   color: var(--fn-ink);
  }
@@ -197,7 +193,7 @@
   font-weight: 600;
  }
 
- .reaction-btn.active:hover:not(:disabled) {
+ .reaction-btn.active:hover:not([aria-disabled="true"]) {
   border-color: color-mix(in srgb, var(--fn-accent) 48%, var(--fn-border));
   background: color-mix(in srgb, var(--fn-accent) 15%, var(--fn-surface));
   color: var(--fn-accent-ink);
@@ -208,7 +204,7 @@
   outline-offset: 2px;
  }
 
- .reaction-btn:disabled {
+ .reaction-btn[aria-disabled="true"] {
   opacity: 0.6;
   cursor: default;
  }

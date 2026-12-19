@@ -124,8 +124,8 @@ test('review emails validate pages, capture separate deliveries and provide revo
   const content=origin+'/files/'+uploaded.id+'/content';
   assert.equal((await fetch(content)).status,401);
   const viewer=await (await fetch(uploaded.page,{headers:{Cookie:'feedback_session='+admin.token}})).text();
-  const account=viewer.match(/name="account" value="([^"]+)"/)?.[1];
-  assert.equal(account,admin.user._id+':'+store.organizationId);
+  assert.doesNotMatch(viewer,/<input[^>]*name="account"/);
+  const account=admin.user._id+':'+store.organizationId;
   await addTeammate(store,'replacement@example.test');
   const replacement=(await store.consumeLogin(await store.issueLogin('replacement@example.test'),'admin@example.test'))!;
   const postFile=(token:string,title:string)=>fetch(uploaded.page,{method:'POST',headers:{Origin:origin,Cookie:'feedback_session='+token},body:new URLSearchParams({account,title})});

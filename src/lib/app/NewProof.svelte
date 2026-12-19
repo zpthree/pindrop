@@ -35,12 +35,18 @@
  let uploading = false;
  let error = '';
  let uploads: ProofUpload[] = [];
+ let createdProof: Record<string, any> | null = null;
  let pendingConnections: PendingLocalConnection[] = [];
 
  $: projectUploads = uploads.filter(file => file.projectId === projectId);
  $: reviewUrls = pages.split('\n').map(reviewTarget).filter(Boolean);
  $: pageList = [...reviewUrls, ...projectUploads.map(file => file.page)];
- $: canCreate = Boolean(projectId && (pageList.length > 0 || pendingConnections.length > 0 || title.trim().length > 0));
+ $: canCreate = Boolean(createdProof) || Boolean(projectId && (pageList.length > 0 || pendingConnections.length > 0 || title.trim().length > 0));
+
+ function connectionLabel(value: string, fallback: string) {
+  const label = value.trim().slice(0, 120).trim();
+  return !label || label === '.' || label === '..' ? fallback : label;
+ }
 
  async function addLocalFolder() {
   if (busy || uploading) return;
@@ -51,7 +57,7 @@
    const label = (handle.name || 'Connected folder').replace(/[\\/]/g, '_').slice(0, 120);
    pendingConnections = [
     ...pendingConnections,
-    { id: crypto.randomUUID(), kind: 'folder', label, directoryHandle: handle }
+    { id: crypto.randomUUID(), kind: 'folder', label: connectionLabel(label, 'Connected folder'), directoryHandle: handle }
    ];
   } catch (cause) {
    if ((cause as { name?: string })?.name === 'AbortError') return;
@@ -69,7 +75,7 @@
    const label = (handles.length === 1 ? first : `${first} (+${handles.length - 1} more)`).slice(0, 120);
    pendingConnections = [
     ...pendingConnections,
-    { id: crypto.randomUUID(), kind: 'files', label, fileHandles: handles }
+    { id: crypto.randomUUID(), kind: 'files', label: connectionLabel(label, 'Local files'), fileHandles: handles }
    ];
   } catch (cause) {
    if ((cause as { name?: string })?.name === 'AbortError') return;
@@ -83,7 +89,7 @@
   error = '';
   try {
    const fallbackTitle = title.trim() || pendingConnections[0]?.label || undefined;
-   const created = await api('proofs', 'POST', {
+   const created = createdProof ??= await api('proofs', 'POST', {
     projectId,
     title: fallbackTitle,
     pages: pageList,
@@ -97,6 +103,7 @@
      label: conn.label,
      kind: conn.kind
     });
+    pendingConnections = pendingConnections.filter(item => item.id !== conn.id);
     if (organizationId) {
      if (conn.kind === 'folder') {
       await saveConnectionHandle(organizationId, savedConn._id, {
@@ -127,17 +134,21 @@
 <FeedbackDialog title="New proof" wide {onClose} lockClose={busy || uploading}>
  <p>Group website pages, uploaded files, or connected local/shared folders into a proof.</p>
  <form onsubmit={(event) => { event.preventDefault(); void create(); }}>
-  <ProjectSelect {projects} label="Project" bind:value={projectId} required disabled={busy || uploading} />
-  <label>
-   Proof title {pageList.length || pendingConnections.length ? '(optional)' : ''}
-   <input bind:value={title} maxlength="200" disabled={busy} placeholder="e.g. Q3 Brochure & Print Assets" />
-  </label>
-  <label>
-   Pages to review (optional)
-   <textarea bind:value={pages} rows="3" maxlength="41000" disabled={busy} placeholder={'https://example.com/page\n/shared/catalog.pdf'}></textarea>
-  </label>
-  <small>One website URL, file URL, or absolute path per line. Up to 20 items per proof.</small>
-  <ProofFileUploader {canUpload} {projectId} itemCount={pageList.length} {busy} bind:uploads bind:uploading bind:error />
+  {#if createdProof}
+   <p>Proof created. Retry to finish connecting the remaining files.</p>
+  {:else}
+   <ProjectSelect {projects} label="Project" bind:value={projectId} required disabled={busy || uploading} />
+   <label>
+    Proof title {pageList.length || pendingConnections.length ? '(optional)' : ''}
+    <input bind:value={title} maxlength="200" disabled={busy} placeholder="e.g. Q3 Brochure & Print Assets" />
+   </label>
+   <label>
+    Pages to review (optional)
+    <textarea bind:value={pages} rows="3" maxlength="41000" disabled={busy} placeholder={'https://example.com/page\n/shared/catalog.pdf'}></textarea>
+   </label>
+   <small>One website URL, file URL, or absolute path per line. Up to 20 items per proof.</small>
+   <ProofFileUploader {canUpload} {projectId} itemCount={pageList.length} {busy} bind:uploads bind:uploading bind:error />
+  {/if}
   {#if isFileSystemAccessSupported() || isFilePickerSupported()}
    <fieldset class="assets">
     <legend>Local or shared folders &amp; files</legend>
@@ -171,11 +182,11 @@
   {/if}
   <label>
    Description (optional)
-   <textarea bind:value={notes} rows="3" maxlength="2000" disabled={busy} placeholder="What should reviewers focus on?"></textarea>
+   <textarea bind:value={notes} rows="3" maxlength="2000" disabled={busy || Boolean(createdProof)} placeholder="What should reviewers focus on?"></textarea>
   </label>
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   <button disabled={busy || uploading || !canCreate}>
-   {busy ? 'Creating proof…' : 'Create proof'}
+   {busy ? 'Saving…' : createdProof ? 'Retry' : 'Create proof'}
   </button>
  </form>
 </FeedbackDialog>

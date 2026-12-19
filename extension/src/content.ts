@@ -4,7 +4,7 @@ import {readIssueLocation} from '../../src/lib/issue-location';
 import {pinToolbar} from './pin-toolbar';
 import toolbarCSS from './pin-toolbar.css?raw';
 import {renderComment} from '../../src/lib/comment-markdown';
-import {COMMENT_REACTIONS,reactionUserIds,toggleReactionLocally,type CommentReactionKey,type CommentReactions} from '../../src/lib/reactions';
+import {COMMENT_REACTIONS,reactionUserIds,toggleReactionLocally,type CommentReactions} from '../../src/lib/reactions';
 import markdownCSS from '../../src/lib/comment-markdown.css?raw';
 import {searchSelect} from '../../src/lib/search-select';
 import themeCSS from '../../src/lib/theme.css?raw';
@@ -369,43 +369,58 @@ import {pinPopoverPosition} from './pin-popover';
      bar.setAttribute('aria-label','Comment reactions');
      let state:CommentReactions=comment.reactions||{};
      let busy=false;
-     const renderBar=()=>{
-      bar.replaceChildren();
-      for(const meta of COMMENT_REACTIONS){
+     const buttons=COMMENT_REACTIONS.map(meta=>{
+      const btn=document.createElement('button');
+      btn.type='button';
+      btn.setAttribute('aria-label',meta.label);
+      btn.title=meta.label;
+      btn.onclick=async()=>{
+       if(busy)return;
+       busy=true;
+       const previous=state;
+       const active=!reactionUserIds(state,meta.key).includes(currentUserId);
+       state=toggleReactionLocally(state,meta.key,currentUserId,active);
+       renderBar();
+       try{
+        const res=await send({type:'react',id,commentId:comment._id,reaction:meta.key,active});
+        if(!current())return;
+        state=res.reactions||{};
+        destination.querySelector(':scope > .error')?.remove();
+       }catch(cause){
+        if(!current())return;
+        state=previous;
+        error((cause as Error).message,destination);
+       }finally{
+        busy=false;
+        if(current()){
+         renderBar();
+         if(nearPin)positionPopover();
+        }
+       }
+      };
+      bar.append(btn);
+      return {btn,meta};
+     });
+     function renderBar(){
+      for(const {btn,meta} of buttons){
        const users=reactionUserIds(state,meta.key);
        const count=users.length;
        const active=users.includes(currentUserId);
-       const btn=document.createElement('button');
-       btn.type='button';
        btn.className='reaction-btn'+(active?' active':'')+(count>0?' has-count':'');
        btn.setAttribute('aria-pressed',String(active));
-       btn.setAttribute('aria-label',active?`Remove ${meta.label.toLowerCase()} (${count})`:count>0?`${meta.label} (${count})`:meta.label);
-       btn.title=meta.label;
+       btn.setAttribute('aria-disabled',String(busy));
+       btn.setAttribute('aria-description',String(count));
        btn.innerHTML=thumbsSvg(active);
        if(count>0){const num=el('span',String(count));num.className='reaction-count';btn.append(num);}
-       btn.onclick=()=>{
-        if(busy)return;
-        busy=true;
-        const previous=state;
-        const nextActive=!active;
-        state=toggleReactionLocally(state,meta.key,currentUserId,nextActive);
-        renderBar();
-        void send({type:'react',id,commentId:comment._id,reaction:meta.key as CommentReactionKey,active:nextActive}).then(res=>{
-         if(current()){state=res.reactions||{};renderBar();}
-        }).catch(e=>{
-         if(current()){state=previous;renderBar();error(e.message,destination);}
-        }).finally(()=>{busy=false;});
-       };
-       bar.append(btn);
       }
-     };
+     }
      renderBar();
      item.append(bar);
     }
     destination.append(item);
    }
    if(!data.comments.length)destination.append(el('p','No comments yet.'));
-   const input=el('textarea');input.placeholder='Add a comment';input.setAttribute('aria-label','Add a comment');input.maxLength=5000;
+   const input=el('textarea');input.className='comment-input';input.placeholder='Add a comment';input.setAttribute('aria-label','Add a comment');input.maxLength=5000;
    const suggestions=el('div');suggestions.className='mention-menu';suggestions.setAttribute('aria-label','Mention suggestions');
    const post=button('Comment',()=>{if(!input.value.trim())return;post.disabled=true;void send({type:'comment',id,body:input.value}).then(()=>{if(current())return detail(id,nearPin);}).catch(e=>{if(current()){error(e.message,destination);post.disabled=false;}});});destination.append(input,suggestions,el('small','Type @ to tag a project participant.'),post);
    picker=mentionMenu(suggestions,{input,people:data.mentionable||[],search:(query,after)=>send({type:'mentions',id,query,after})});

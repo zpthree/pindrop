@@ -23,12 +23,14 @@
   statusLabels
  } from '#lib/app/feedback.ts';
  import { DEFAULT_BRANDING, type PublicBranding } from '#lib/branding.ts';
+ import { theme } from '#lib/theme.ts';
  import { peekPin } from '#lib/peek-pin.ts';
  import { selectArea, type PinPosition } from '#lib/pin-selection.ts';
- import { formatFileSize, formatTimestamp, type FilePin } from '#lib/file-feedback.ts';
+ import { fileViewerUrl, formatFileSize, formatTimestamp, type FilePin, type ProofFileRevision } from '#lib/file-feedback.ts';
  import { mediaDescriptor } from '#lib/files/registry.ts';
  import {
   createOfflineId,
+  isOfflineId,
   defaultSyncExecutor,
   isTransientConnectivityError,
   type PendingFeedbackItem
@@ -40,6 +42,7 @@
   commentAuthorsFor,
   commentCountFor,
   commentThreadsFor,
+  feedbackFileId,
   pendingCommentsFor,
   pendingThreadRootId,
   reportRecordFor,
@@ -54,10 +57,12 @@
  export let mediaSource: ViewerMediaSource;
  export let user: ({ _id: string; email: string; name?: string; role?: string; username?: string; avatarUrl?: string | null; guest?: boolean } & Record<string, any>) | null = null;
  export let siteOwner = false;
- export let account: string | null = null;
  export let backHref = '';
  export let backLabel = '';
+ export let breadcrumbs: { label: string; href?: string; title?: string }[] = [];
  export let reports: Record<string, any>[] = [];
+ export let history: ProofFileRevision[] = [];
+ export let proofId: string | undefined = undefined;
  export let users: Record<string, any>[] = [];
  export let mentionable: Record<string, any>[] = [];
  export let initialPinId = '';
@@ -75,6 +80,7 @@
  export let onQueueCreate: ((id: string, payload: Record<string, any>, lastError: string) => Promise<void>) | null = null;
  export let onQueueUpdate: ((reportId: string, values: Record<string, unknown>, lastError: string) => Promise<void>) | null = null;
  export let onQueueComment: ((reportId: string, payload: { body: string; replyToId?: string }, lastError?: string) => Promise<void>) | null = null;
+ export let onDiscardPending: ((item: PendingFeedbackItem) => Promise<void>) | null = null;
  export let onRetryPendingSync: ((includeFailed: boolean) => Promise<void>) | null = null;
  export let onPdfLoaded: ((pageCount: number) => void) | null = null;
  export let onImageLoaded: ((width: number, height: number) => void) | null = null;
@@ -94,9 +100,19 @@
  let pdfLoadTask: PDFDocumentLoadingTask | undefined;
  let canvases: Record<number, HTMLCanvasElement> = {};
  const visibility = new Map<number, number>();
+ const pdfPageSizes = new Map<number, { width: number; height: number }>();
+ const ZOOM_PRESETS = [50, 75, 100, 125, 150, 200] as const;
+ const MAX_ZOOM = 2.5;
  let pageNumber = 1;
- let jumpPage: number | undefined = 1;
+ let pageInput = '1';
+ let pageInputFocused = false;
+ let pageInputEl: HTMLInputElement | null = null;
  let zoom = 1;
+ let zoomMode: 'page' | 'width' | null = null;
+ let zoomMenuOpen = false;
+ let zoomPickerEl: HTMLButtonElement | null = null;
+ let dockStatus = '';
+ let fitTimer: ReturnType<typeof setTimeout> | undefined;
  let activeMediaUrl = '';
  let imgWidth = 0;
  let imgHeight = 0;
@@ -108,13 +124,17 @@
  let mediaError = '';
  let loadedMediaKey = '';
  let appliedInitialPinId = '';
+ let appliedInitialMediaPinId = '';
+ let pendingSeek: number | null = null;
 
  // Sidebar & interaction state
  let sidebar: HTMLElement;
  let workspaceEl: HTMLElement;
  let placing = false;
- let pinsVisible = true;
+ let commentsVisible = true;
+ let systemDark = false;
  let showResolved = false;
+ let currentRevisionOnly = false;
  let draft: FilePin | null = null;
  let title = '';
  let description = '';
@@ -129,7 +149,7 @@
  let reviewSending = false;
  let separateIssue = false;
  let requireChanges = false;
- let reviewEmail = reviewerEmail;
+ $: reviewEmail = reviewerEmail;
  let sessionReports: Record<string, any>[] = [];
 
  // Selected feedback & inline thread cache
@@ -137,6 +157,9 @@
  let detailsById: Record<string, Record<string, any>> = {};
  let loadingDetailId = '';
  let detailReqSeq = 0;
+ const detailRequests = new Map<string, number>();
+ let activeFileId = file._id;
+ let mediaSequence = 0;
  let showAssigneesForId = '';
  let readyOverflowId = '';
  let overflowTimer: ReturnType<typeof setTimeout> | undefined;
@@ -151,25 +174,86 @@
  let frame = 0;
  let peekUntil = 0;
 
+ $: if (activeFileId !== file._id) resetFile(file._id);
+
+ function resetFile(id: string) {
+  activeFileId = id;
+  loadedMediaKey = appliedInitialPinId = appliedInitialMediaPinId = '';
+  pendingSeek = null;
+  disposeMedia();
+  pageNumber = zoom = 1;
+  pageInputFocused = placing = busy = reviewSending = mediaLoading = headerStuck = false;
+  showResolved = currentRevisionOnly = separateIssue = requireChanges = false;
+  versionFilter = 'all';
+  commentsVisible = true;
+  draft = replyingTo = null;
+  screenshotNotice = reportNotice = replyNotice = null;
+  title = description = notice = error = mediaError = dockStatus = connector = '';
+  selectedId = loadingDetailId = showAssigneesForId = readyOverflowId = highlightedCommentId = '';
+  sessionReports = [];
+  detailsById = {};
+  reactionBusy = {};
+  detailRequests.clear();
+  detailReqSeq++;
+  reviewEmail = reviewerEmail;
+  clearTimeout(fitTimer);
+  clearTimeout(overflowTimer);
+  clearTimeout(highlightTimer);
+ }
+
  $: descriptor = mediaDescriptor(file.mediaKind);
+ $: effectiveTheme = $theme === 'system' ? (systemDark ? 'dark' : 'light') : $theme;
  $: isMediaReady = mediaSource.status === 'ready' && !mediaError;
  $: isUpload = file.source === 'upload';
  $: isReviewMode = mode === 'review';
+ $: breadcrumbItems = breadcrumbs.length
+  ? breadcrumbs
+  : backHref && backLabel
+    ? [{ label: backLabel, href: backHref }]
+    : [];
  $: isProofCommentMode = Boolean(activeProof) && !separateIssue && !draft;
- $: jumpPage = pageNumber;
+ $: minZoom = file.mediaKind === 'image' ? 0.1 : 0.25;
+ $: hasDock = isMediaReady && (Boolean(doc) || (file.mediaKind === 'image' && Boolean(activeMediaUrl)));
+ $: if (!pageInputFocused) pageInput = String(pageNumber);
+ $: supportsPinMode = isMediaReady && descriptor.supportsSpatialPins;
+ $: canSpatialPin = supportsPinMode && !mediaLoading && Boolean(doc || activeMediaUrl);
+ $: canUsePinTool = supportsPinMode ? canSpatialPin : !isReviewMode;
+ $: pinToolActive = placing || (!isReviewMode && Boolean(draft));
+ $: pinToolLabel = isReviewMode
+  ? placing
+    ? 'Cancel pin'
+    : draft
+      ? 'Move pin'
+      : 'Drop pin'
+  : placing
+    ? 'Cancel pin'
+    : draft
+      ? supportsPinMode
+        ? 'Cancel pin'
+        : 'Cancel note'
+      : supportsPinMode
+        ? 'Drop pin'
+        : 'Add note';
  $: effectiveError = error || externalError;
  $: effectiveReports = isReviewMode ? sessionReports : reports;
- $: resolvedCount = effectiveReports.filter((r) => r.status === 'resolved').length;
- $: visibleReports = isReviewMode
-  ? sessionReports
-  : effectiveReports.filter((r) => {
-     if (!showResolved && r.status === 'resolved') return false;
-     if (versionFilter !== 'all' && String(r.fileFeedback?.revisionNumber ?? 1) !== versionFilter) return false;
-     return true;
-    });
+ $: revisionByFile = new Map(history.map((revision) => [revision.fileId, revision]));
+ $: currentOnly = currentRevisionOnly || versionFilter !== 'all';
+ $: scopedReports = isReviewMode || !currentOnly
+  ? effectiveReports
+  : effectiveReports.filter((r) =>
+     feedbackFileId(r, file._id) === file._id &&
+     (versionFilter === 'all' || String(r.fileFeedback?.revisionNumber ?? 1) === versionFilter)
+    );
+ $: resolvedCount = scopedReports.filter((r) => r.status === 'resolved').length;
+ $: visibleReports = isReviewMode || showResolved ? scopedReports : scopedReports.filter((r) => r.status !== 'resolved');
+ $: if (currentOnly && selectedId && effectiveReports.some((r) => r._id === selectedId)
+  && !scopedReports.some((r) => r._id === selectedId)) {
+  setExpandedId('');
+ }
  $: spatialPins =
-  pinsVisible && !placing
+  commentsVisible && !placing
    ? visibleReports.filter((r) => {
+      if (feedbackFileId(r, file._id) !== file._id) return false;
       const pin = r.fileFeedback?.pin as FilePin | undefined;
       return pin && typeof pin.x === 'number' && typeof pin.y === 'number';
      })
@@ -180,7 +264,7 @@
   : null;
  $: assignableUsers = users.filter((u) => !u.reviewer);
  $: activeMemberIds = new Set(assignableUsers.filter((u) => !u.guest).map((u) => u._id));
- $: pendingForFile = pendingItems.filter((i) => i.fileId === file._id);
+ $: pendingForFile = pendingItems.filter((i) => i.fileId === file._id || (!currentOnly && revisionByFile.has(i.fileId)));
 
  $: if (mounted) {
   if (mediaSource.status === 'ready') {
@@ -194,7 +278,14 @@
    }
    mediaLoading = false;
    mediaError = mediaSource.status === 'error' ? mediaSource.message : '';
+   if (mediaSource.status !== 'loading') void applyInitialPinIfNeeded();
   }
+ }
+
+ function filterRevisions(current: boolean) {
+  currentRevisionOnly = current;
+  versionFilter = 'all';
+  followConnector(320);
  }
 
  const userById = (id: string) => users.find((u) => u._id === id) || null;
@@ -245,14 +336,18 @@
   const pin = document.querySelector('.viewer-shell .pin.active');
   const anchor = pickedEntry?.querySelector('.num') ?? null;
   const ws = workspaceEl;
-  if (!pin || !anchor || !ws || !aside || aside.offsetTop > ws.offsetTop) {
+  if (!commentsVisible || !pin || !anchor || !ws || !aside) {
+   connector = '';
+   return;
+  }
+  const w = ws.getBoundingClientRect();
+  const side = aside.getBoundingClientRect();
+  if (side.width <= 0 || side.top > w.top + 8) {
    connector = '';
    return;
   }
   const p = pin.getBoundingClientRect();
   const a = anchor.getBoundingClientRect();
-  const w = ws.getBoundingClientRect();
-  const side = aside.getBoundingClientRect();
   const x = p.right - 1;
   const y = p.y + p.height / 2;
   const endX = a.left + 1;
@@ -319,7 +414,11 @@
 
  // --- Media loading ---
  function disposeMedia() {
+  mediaSequence++;
+  clearTimeout(fitTimer);
   activeMediaUrl = '';
+  placing = false;
+  pendingSeek = null;
   if (pdfLoadTask) {
    void pdfLoadTask.destroy().catch(() => {});
    pdfLoadTask = undefined;
@@ -327,23 +426,36 @@
   doc = undefined;
   canvases = {};
   visibility.clear();
+  pdfPageSizes.clear();
+  zoomMode = null;
+  zoomMenuOpen = false;
   imgWidth = 0;
   imgHeight = 0;
  }
 
  async function applyInitialPinIfNeeded() {
-  if (!initialPinId || appliedInitialPinId === initialPinId || isReviewMode) return;
+  if (!initialPinId || isReviewMode) return;
   const target = effectiveReports.find((r) => r._id === initialPinId);
   if (!target) return;
-  appliedInitialPinId = initialPinId;
-  if (target.status === 'resolved') showResolved = true;
-  await selectReport(target, true);
+  const mediaReadyNow = isMediaReady && !mediaLoading && Boolean(doc || activeMediaUrl);
+  if (appliedInitialPinId !== initialPinId) {
+   appliedInitialPinId = initialPinId;
+   if (target.status === 'resolved') showResolved = true;
+   if (mediaReadyNow) appliedInitialMediaPinId = initialPinId;
+   await selectReport(target, true);
+   if (selectedId === target._id) document.getElementById(`fb-${target._id}-head`)?.focus({ preventScroll: true });
+  } else if (mediaReadyNow && appliedInitialMediaPinId !== initialPinId && selectedId === initialPinId) {
+   appliedInitialMediaPinId = initialPinId;
+   await selectReport(target, true);
+  }
  }
 
  async function loadReadyMedia(source: Extract<ViewerMediaSource, { status: 'ready' }>) {
   const key = source.key;
   loadedMediaKey = key;
   disposeMedia();
+  const sequence = mediaSequence;
+  const isCurrent = () => !destroyed && sequence === mediaSequence && key === loadedMediaKey;
   mediaLoading = true;
   mediaError = '';
   try {
@@ -354,32 +466,43 @@
        ? { url: source.pdfUrl }
        : null;
     if (!taskInput) throw new Error('Missing PDF source.');
-    pdfLoadTask = await createPdfLoadTask(taskInput);
-    if (destroyed || key !== loadedMediaKey) {
-     void pdfLoadTask.destroy().catch(() => {});
+    const task = await createPdfLoadTask(taskInput);
+    if (!isCurrent()) {
+     void task.destroy().catch(() => {});
      return;
     }
-    const loadedDoc = await pdfLoadTask.promise;
-    if (destroyed || key !== loadedMediaKey) {
-     void pdfLoadTask.destroy().catch(() => {});
-     return;
-    }
+    pdfLoadTask = task;
+    // disposeMedia owns the task once assigned and cancels it on the next load.
+    const loadedDoc = await task.promise;
+    if (!isCurrent() || pdfLoadTask !== task) return;
+    const firstPage = await loadedDoc.getPage(1);
+    if (!isCurrent() || pdfLoadTask !== task) return;
+    const firstViewport = firstPage.getViewport({ scale: 1 });
+    pdfPageSizes.set(1, { width: firstViewport.width, height: firstViewport.height });
     doc = loadedDoc;
     pageNumber = 1;
+    pageInput = '1';
+    zoomMode = 'page';
+    const initialZoom = computeFitScale('page');
+    if (initialZoom !== null) zoom = initialZoom;
     onPdfLoaded?.(loadedDoc.numPages);
-    await tick();
-    await applyInitialPinIfNeeded();
    } else if (file.mediaKind === 'image' || file.mediaKind === 'video' || file.mediaKind === 'audio') {
     activeMediaUrl = source.mediaUrl || '';
-    await tick();
-    await applyInitialPinIfNeeded();
    }
   } catch (cause) {
-   if (!destroyed && key === loadedMediaKey) {
+   if (isCurrent()) {
+    if (pdfLoadTask) {
+     void pdfLoadTask.destroy().catch(() => {});
+     pdfLoadTask = undefined;
+    }
     mediaError = (cause as Error)?.message || 'Could not load this file.';
    }
   } finally {
-   if (!destroyed && key === loadedMediaKey) mediaLoading = false;
+   if (isCurrent()) {
+    mediaLoading = false;
+    await tick();
+    if (isCurrent()) await applyInitialPinIfNeeded();
+   }
   }
  }
 
@@ -396,15 +519,162 @@
   if (best?.[1] > 0) pageNumber = best[0];
  }
 
- async function navigate(next: number) {
-  if (!doc || !Number.isInteger(next) || next < 1 || next > doc.numPages) return;
-  pageNumber = next;
-  await tick();
-  document.getElementById('pdf-page-' + next)?.scrollIntoView({ block: 'start', behavior: 'instant' });
+ function onPdfPageSized(number: number, width: number, height: number) {
+  pdfPageSizes.set(number, { width, height });
  }
 
- function resize(amount: number) {
-  zoom = Math.max(0.5, Math.min(2, Math.round((zoom + amount) * 100) / 100));
+ function currentNaturalSize(): { width: number; height: number } | null {
+  if (file.mediaKind === 'pdf' && doc) {
+   return pdfPageSizes.get(pageNumber) ?? pdfPageSizes.get(1) ?? null;
+  }
+  if (file.mediaKind === 'image' && imgWidth > 0 && imgHeight > 0) {
+   return { width: imgWidth, height: imgHeight };
+  }
+  return null;
+ }
+
+ function computeFitScale(targetMode: 'page' | 'width'): number | null {
+  const size = currentNaturalSize();
+  if (!size || !workspaceEl) return null;
+  const css = getComputedStyle(workspaceEl);
+  const padX = (parseFloat(css.paddingLeft) || 24) + (parseFloat(css.paddingRight) || 24);
+  const padTop = parseFloat(css.paddingTop) || 24;
+  const padBottom = Math.max(parseFloat(css.paddingBottom) || 0, 76);
+  const availW = Math.max(120, workspaceEl.clientWidth - padX);
+  const availH = Math.max(120, workspaceEl.clientHeight - padTop - padBottom);
+  const raw =
+   targetMode === 'width'
+    ? availW / size.width
+    : Math.min(availW / size.width, availH / size.height);
+  const clamped = Math.max(minZoom, Math.min(MAX_ZOOM, raw));
+  return Math.round(clamped * 100) / 100;
+ }
+
+ function announceDock() {
+  const pct = `${Math.round(zoom * 100)}% zoom`;
+  dockStatus = doc ? `Page ${pageNumber} of ${doc.numPages}, ${pct}` : pct;
+ }
+
+ async function applyFitZoom(targetMode: 'page' | 'width', announce = true) {
+  const next = computeFitScale(targetMode);
+  if (next === null) return;
+  zoomMode = targetMode;
+  if (Math.abs(next - zoom) >= 0.005) {
+   zoom = next;
+   await tick();
+  }
+  if (announce) announceDock();
+  followConnector(320);
+ }
+
+ async function setZoomTarget(target: 'page' | 'width' | number) {
+  zoomMenuOpen = false;
+  const prevZoom = zoom;
+  let centerRatioX = 0.5;
+  let centerRatioY = 0.5;
+  const activeSheet =
+   file.mediaKind === 'image' ? imageSheetEl : document.getElementById('pdf-page-' + pageNumber);
+  if (workspaceEl && activeSheet) {
+   const box = activeSheet.getBoundingClientRect();
+   const frame = workspaceEl.getBoundingClientRect();
+   if (box.width > 0 && box.height > 0) {
+    centerRatioX = (frame.left + workspaceEl.clientWidth / 2 - box.left) / box.width;
+    centerRatioY = (frame.top + workspaceEl.clientHeight / 2 - box.top) / box.height;
+   }
+  }
+  if (typeof target === 'string') {
+   await applyFitZoom(target, true);
+  } else {
+   zoomMode = null;
+   zoom = Math.max(minZoom, Math.min(MAX_ZOOM, Math.round(target * 100) / 100));
+   await tick();
+   announceDock();
+   followConnector(320);
+  }
+  if (workspaceEl && activeSheet && Math.abs(zoom - prevZoom) >= 0.005) {
+   const now = activeSheet.getBoundingClientRect();
+   const frame = workspaceEl.getBoundingClientRect();
+   workspaceEl.scrollLeft +=
+    now.left + centerRatioX * now.width - frame.left - workspaceEl.clientWidth / 2;
+   if (target === 'width' && file.mediaKind === 'image') {
+    workspaceEl.scrollTop = 0;
+   } else {
+    workspaceEl.scrollTop +=
+     now.top + centerRatioY * now.height - frame.top - workspaceEl.clientHeight / 2;
+   }
+  }
+ }
+
+ function stepZoom(direction: -1 | 1) {
+  const pct = Math.round(zoom * 100);
+  const minPct = Math.round(minZoom * 100);
+  const maxPct = Math.round(MAX_ZOOM * 100);
+  let nextPct: number;
+  if (direction < 0) {
+   nextPct = pct > 25 ? Math.max(25, (Math.ceil(pct / 25) - 1) * 25) : Math.max(minPct, pct - 5);
+  } else {
+   nextPct = pct < 25 ? 25 : Math.min(maxPct, (Math.floor(pct / 25) + 1) * 25);
+  }
+  void setZoomTarget(nextPct / 100);
+ }
+
+ function scheduleFitOnResize() {
+  scheduleConnector();
+  if (!zoomMode) return;
+  clearTimeout(fitTimer);
+  fitTimer = setTimeout(
+   () => {
+    if (zoomMode && !destroyed) void applyFitZoom(zoomMode, false);
+   },
+   file.mediaKind === 'pdf' ? 90 : 16
+  );
+ }
+
+ async function navigate(next: number) {
+  if (!doc || !Number.isInteger(next) || next < 1 || next > doc.numPages) return;
+  zoomMenuOpen = false;
+  pageNumber = next;
+  pageInput = String(next);
+  await tick();
+  document.getElementById('pdf-page-' + next)?.scrollIntoView({ block: 'start', behavior: 'instant' });
+  announceDock();
+ }
+
+ function commitPageInput() {
+  if (!doc) return;
+  const parsed = Number.parseInt(pageInput.trim(), 10);
+  if (Number.isInteger(parsed) && parsed >= 1 && parsed <= doc.numPages) {
+   if (parsed !== pageNumber) void navigate(parsed);
+   else pageInput = String(pageNumber);
+  } else {
+   pageInput = String(pageNumber);
+  }
+ }
+
+ async function setCommentsVisible(next: boolean) {
+  if (commentsVisible === next) return;
+  if (!next) placing = false;
+  commentsVisible = next;
+  zoomMenuOpen = false;
+  await tick();
+  if (zoomMode) await applyFitZoom(zoomMode, false);
+  followConnector(240);
+ }
+
+ function handlePinToolClick() {
+  zoomMenuOpen = false;
+  if (placing) {
+   placing = false;
+   return;
+  }
+  if (!isReviewMode && draft) {
+   draft = null;
+   return;
+  }
+  if (!commentsVisible) {
+   void setCommentsVisible(true);
+  }
+  toggleDropPin();
  }
 
  function placePdfPin(position: PinPosition, number: number) {
@@ -429,7 +699,7 @@
   const selection = selectArea(
    node,
    node,
-   () => placing && Boolean(activeMediaUrl),
+   () => placing && imgWidth > 0 && imgHeight > 0 && Boolean(activeMediaUrl),
    (_, area) => placeImagePin(area),
    'var(--fn-accent)'
   );
@@ -442,8 +712,9 @@
  }
 
  function handleImageClick(event: MouseEvent) {
-  if (!placing || !imageSheetEl) return;
+  if (!placing || !imageSheetEl || !imgEl?.naturalWidth || !imgEl.naturalHeight) return;
   const rect = imageSheetEl.getBoundingClientRect();
+  if (!(rect.width > 0 && rect.height > 0)) return;
   const clamp = (v: number) => Math.max(0, Math.min(1, v));
   placeImagePin({
    x: clamp((event.clientX - rect.left) / rect.width),
@@ -455,26 +726,28 @@
   const img = event.currentTarget as HTMLImageElement;
   imgWidth = img.naturalWidth || 800;
   imgHeight = img.naturalHeight || 600;
-  if (workspaceEl && imgWidth > 0) {
-   const available = Math.max(320, workspaceEl.clientWidth - 64);
-   if (imgWidth > available) {
-    zoom = Math.max(0.5, Math.min(1, Math.round((available / imgWidth) * 20) / 20));
-   }
+  const fitScale = computeFitScale('page');
+  if (fitScale !== null && fitScale < 1) {
+   zoomMode = 'page';
+   zoom = fitScale;
+  } else {
+   zoomMode = null;
+   zoom = 1;
   }
   onImageLoaded?.(img.naturalWidth, img.naturalHeight);
  }
 
  function toggleDropPin() {
-  if (isMediaReady && descriptor.supportsSpatialPins && (doc || activeMediaUrl)) {
+  if (canSpatialPin) {
    placing = !placing;
    if (placing) {
     setExpandedId('');
     notice = '';
-    sidebar?.scrollTo(0, 0);
+    void tick().then(() => sidebar?.scrollTo(0, 0));
    }
    return;
   }
-  if (isReviewMode) return;
+  if (isReviewMode || supportsPinMode) return;
   const ts =
    file.mediaKind === 'video'
     ? videoEl?.currentTime
@@ -489,7 +762,7 @@
   };
   placing = false;
   setExpandedId('');
-  sidebar?.scrollTo(0, 0);
+  void tick().then(() => sidebar?.scrollTo(0, 0));
  }
 
  // --- Screenshot capture ---
@@ -516,7 +789,8 @@
 
  async function updateSelectedScreenshot(targetReport?: Record<string, any>) {
   const report = targetReport ?? selectedReport;
-  if (busy || !report || report._id.startsWith('offline:') || isReviewMode) return;
+  if (busy || !report || isOfflineId(report._id) || isReviewMode) return;
+  if (feedbackFileId(reports.find((r) => r._id === report._id) ?? report, file._id) !== file._id) return;
   const existingPin = (report.fileFeedback?.pin as FilePin | undefined) ?? null;
   const screenshot = captureScreenshotForPin(existingPin);
   if (!screenshot) {
@@ -528,7 +802,7 @@
   }
   const sameVersion = isUpload || report.fileFeedback?.fingerprint === file.currentFingerprint;
   const screenshotPin =
-   sameVersion && existingPin && typeof existingPin.x === 'number' && typeof existingPin.y === 'number'
+   descriptor.supportsSpatialPins && sameVersion && existingPin && typeof existingPin.x === 'number' && typeof existingPin.y === 'number'
     ? {
        x: existingPin.x,
        y: existingPin.y,
@@ -563,7 +837,7 @@
   notice = '';
   const clientMutationId = createOfflineId('report');
   const screenshot = captureScreenshotForPin(draft);
-  const screenshotPin = screenshot
+  const screenshotPin = screenshot && descriptor.supportsSpatialPins
    ? {
       x: draft.x,
       y: draft.y,
@@ -601,16 +875,16 @@
     draft = null;
     title = '';
     description = '';
-    pinsVisible = true;
-    notice = 'Feedback saved.';
+    commentsVisible = true;
     await refreshViewer();
     await selectReport(result.data, false, false);
+    notice = 'Feedback saved.';
    } else if (onQueueCreate && isTransientConnectivityError(new Error(result.error), result.status)) {
     await onQueueCreate(clientMutationId, payload, result.error);
     draft = null;
     title = '';
     description = '';
-    pinsVisible = true;
+    commentsVisible = true;
     notice = 'Offline — feedback saved locally and will sync automatically when online.';
    } else {
     throw new Error(result.error);
@@ -623,20 +897,40 @@
  }
 
  export async function fetchReportDetail(reportId: string) {
-  if (!reportId || reportId.startsWith('offline:') || isReviewMode) return;
+  if (!reportId || isOfflineId(reportId) || isReviewMode) return;
   const seq = ++detailReqSeq;
+  detailRequests.set(reportId, seq);
   loadingDetailId = reportId;
   try {
    const res = await api(`reports/${encodeURIComponent(reportId)}?activity=1`);
-   if (destroyed) return;
+   if (destroyed || detailRequests.get(reportId) !== seq) return;
    detailsById = { ...detailsById, [reportId]: res };
    await tick();
    followConnector(360);
   } catch (cause) {
-   if (seq === detailReqSeq) error = (cause as Error).message || 'Could not load feedback thread.';
+   if (!destroyed && seq === detailReqSeq) error = (cause as Error).message || 'Could not load feedback thread.';
   } finally {
+   if (detailRequests.get(reportId) === seq) detailRequests.delete(reportId);
    if (seq === detailReqSeq && loadingDetailId === reportId) loadingDetailId = '';
   }
+ }
+
+ function seekMedia(media: HTMLMediaElement | null, timestamp: number) {
+  if (!media || !Number.isFinite(timestamp) || timestamp < 0) return;
+  if (media.readyState >= 1) {
+   pendingSeek = null;
+   media.currentTime = timestamp;
+  } else {
+   pendingSeek = timestamp;
+  }
+ }
+
+ function applyPendingSeek(event: Event) {
+  if (pendingSeek === null) return;
+  const media = event.currentTarget as HTMLMediaElement;
+  const target = pendingSeek;
+  pendingSeek = null;
+  if (Number.isFinite(target) && target >= 0) media.currentTime = target;
  }
 
  async function selectReport(report: Record<string, any>, fromList = false, allowCollapse = false) {
@@ -648,29 +942,34 @@
   error = '';
   notice = '';
   placing = false;
+  pendingSeek = null;
   setExpandedId(report._id);
 
   const pin = report.fileFeedback?.pin as FilePin | undefined;
-  if (fromList && pin) {
-   pinsVisible = true;
+  const onCurrentFile = feedbackFileId(report, file._id) === file._id;
+  if (fromList && onCurrentFile && pin) {
+   commentsVisible = true;
    if (file.mediaKind === 'pdf' && pin.pageNumber && doc) {
     await navigate(pin.pageNumber);
+   } else if (typeof pin.timestamp === 'number') {
+    const media = file.mediaKind === 'video' ? videoEl : file.mediaKind === 'audio' ? audioEl : null;
+    seekMedia(media, pin.timestamp);
    }
   }
 
   const detailPromise =
-   isReviewMode || report._id.startsWith('offline:')
+   isReviewMode || isOfflineId(report._id)
     ? Promise.resolve()
     : fetchReportDetail(report._id);
 
   await tick();
-  if (fromList) {
+  if (fromList && onCurrentFile) {
    document.querySelector('.viewer-shell .pin.active')?.scrollIntoView({
     block: 'center',
     inline: 'center',
     behavior: 'instant'
    });
-  } else {
+  } else if (!fromList) {
    document.querySelector('.viewer-shell .entry.picked')?.scrollIntoView({
     block: 'nearest',
     behavior: 'smooth'
@@ -688,8 +987,9 @@
   }
  }
 
- async function updateReportById(report: Record<string, any>, values: Record<string, unknown>) {
-  if (!report || report._id.startsWith('offline:') || isReviewMode) return;
+ async function updateReportById(report: Record<string, any>, values: Record<string, unknown>, select?: HTMLSelectElement) {
+  if (select && report) select.value = report.status;
+  if (busy || !report || isOfflineId(report._id) || isReviewMode) return;
   busy = true;
   error = '';
   try {
@@ -714,7 +1014,7 @@
 
  async function postCommentFor(report: Record<string, any>, body: string, replyToId?: string) {
   if (!report || isReviewMode) return;
-  if (report._id.startsWith('offline:')) {
+  if (isOfflineId(report._id)) {
    if (onQueueComment) {
     await onQueueComment(report._id, { body, replyToId });
     replyNotice = { reportId: report._id, text: 'Reply queued locally.' };
@@ -750,9 +1050,9 @@
   reaction: CommentReactionKey,
   active: boolean
  ) {
-  if (!reportId || reportId.startsWith('offline:') || isReviewMode || !user) return;
+  if (!reportId || isOfflineId(reportId) || isReviewMode || !user) return;
   const commentId = comment._id;
-  const key = commentId + ':' + reaction;
+  const key = commentId;
   if (reactionBusy[key]) return;
   const prevDetail = detailsById[reportId];
   const prevActivity = prevDetail?.activity;
@@ -771,6 +1071,7 @@
     'POST',
     { reaction, active }
    );
+   if (destroyed) return;
    const latestDetail = detailsById[reportId];
    if (latestDetail && Array.isArray(latestDetail.activity)) {
     detailsById = {
@@ -784,8 +1085,13 @@
     };
    }
   } catch (cause) {
-   if (prevDetail && Array.isArray(prevActivity)) {
-    detailsById = { ...detailsById, [reportId]: prevDetail };
+   if (destroyed) return;
+   const current = detailsById[reportId];
+   if (Array.isArray(current?.activity)) {
+    const activity = current.activity.map((item: any) => item._id === commentId
+     ? { ...item, reactions: toggleReactionLocally(item.reactions, reaction, user._id, !active) }
+     : item);
+    detailsById = { ...detailsById, [reportId]: { ...current, activity } };
    }
    error = (cause as Error).message || 'Could not update reaction.';
   } finally {
@@ -796,18 +1102,26 @@
 
  onMount(() => {
   mounted = true;
+  const darkQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+  const syncSystemTheme = () => {
+   systemDark = Boolean(darkQuery?.matches);
+  };
+  syncSystemTheme();
+  darkQuery?.addEventListener('change', syncSystemTheme);
   document.addEventListener('pin-peek', peek);
   document.addEventListener('scroll', scheduleConnector, true);
-  window.addEventListener('resize', scheduleConnector);
-  const ro = new ResizeObserver(scheduleConnector);
+  window.addEventListener('resize', scheduleFitOnResize);
+  const ro = new ResizeObserver(scheduleFitOnResize);
   if (workspaceEl) ro.observe(workspaceEl);
   if (sidebar) ro.observe(sidebar);
 
   return () => {
+   darkQuery?.removeEventListener('change', syncSystemTheme);
    document.removeEventListener('pin-peek', peek);
    document.removeEventListener('scroll', scheduleConnector, true);
-   window.removeEventListener('resize', scheduleConnector);
+   window.removeEventListener('resize', scheduleFitOnResize);
    ro.disconnect();
+   clearTimeout(fitTimer);
    cancelAnimationFrame(frame);
   };
  });
@@ -816,17 +1130,61 @@
   destroyed = true;
   clearTimeout(overflowTimer);
   clearTimeout(highlightTimer);
+  clearTimeout(fitTimer);
   disposeMedia();
  });
 </script>
 
 <svelte:window
  onkeydown={(event) => {
+  const target = event.target as HTMLElement | null;
+  if (event.defaultPrevented || target?.closest('dialog')) return;
+  if (target !== pageInputEl && target?.closest('input, textarea, select, [contenteditable]')) return;
   if (event.key === 'Escape') {
-   if (placing) placing = false;
+   if (zoomMenuOpen) zoomMenuOpen = false;
+   else if (pageInputFocused) {
+    pageInput = String(pageNumber);
+    pageInputEl?.blur();
+   } else if (placing) placing = false;
    else if (replyingTo) replyingTo = null;
    else if (showAssigneesForId) showAssigneesForId = '';
    else if (selectedId && !draft) setExpandedId('');
+   return;
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey || draft || zoomMenuOpen || showAssigneesForId) return;
+  if (target === pageInputEl) return;
+  if (doc) {
+   if (event.key === 'ArrowLeft' && pageNumber > 1 && !busy) {
+    event.preventDefault();
+    void navigate(pageNumber - 1);
+    return;
+   }
+   if (event.key === 'ArrowRight' && pageNumber < doc.numPages && !busy) {
+    event.preventDefault();
+    void navigate(pageNumber + 1);
+    return;
+   }
+  }
+  if (hasDock && !busy) {
+   if ((event.key === '+' || event.key === '=') && zoom < MAX_ZOOM) {
+    event.preventDefault();
+    stepZoom(1);
+   } else if (event.key === '-' && zoom > minZoom) {
+    event.preventDefault();
+    stepZoom(-1);
+   } else if (event.key === '0') {
+    event.preventDefault();
+    void setZoomTarget('page');
+   }
+  }
+ }}
+ onpointerdown={(event) => {
+  const target = event.target as HTMLElement | null;
+  if (zoomMenuOpen && !target?.closest('[data-zoom-menu]')) {
+   zoomMenuOpen = false;
+  }
+  if (showAssigneesForId && !target?.closest('[data-assignee-popover]')) {
+   showAssigneesForId = '';
   }
  }}
 />
@@ -834,45 +1192,40 @@
 <div class="dashboard fullscreen-viewer viewer-shell">
  <header class="extension-header">
   <div class="file-info">
-   {#if backHref && backLabel}
-    <a class="back-link" href={backHref} title={'Back to ' + backLabel}>
-     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
-     <span>{backLabel}</span>
+   {#if isReviewMode}
+    <div class="extension-brand"><BrandMark {branding} size="sm" /></div>
+   {:else}
+    <a class="extension-brand" href="/inbox" aria-label={branding.appName + ' home'}>
+     <BrandMark {branding} size="sm" />
     </a>
    {/if}
-   <div class="extension-brand"><BrandMark {branding} size="sm" /></div>
-   <h1 class="file-title" title={file.relativePath}>{file.name}</h1>
+   {#if breadcrumbItems.length}
+    <nav class="viewer-breadcrumb" aria-label="Breadcrumb">
+     {#each breadcrumbItems as crumb, index (crumb.href || crumb.label)}
+      {@const hideOnMobile = breadcrumbItems.length > 1 && index === 0}
+      {#if crumb.href}
+       <a
+        class="crumb-link"
+        class:crumb-root={hideOnMobile}
+        href={crumb.href}
+        title={crumb.title || crumb.label}
+       >
+        {crumb.label}
+       </a>
+      {:else}
+       <span class="crumb-text" class:crumb-root={hideOnMobile} title={crumb.title || crumb.label}>
+        {crumb.label}
+       </span>
+      {/if}
+      <span class="crumb-sep" class:crumb-root={hideOnMobile} aria-hidden="true">›</span>
+     {/each}
+     <h1 class="file-title" aria-current="page" title={file.relativePath}>{file.name}</h1>
+    </nav>
+   {:else}
+    <h1 class="file-title" title={file.relativePath}>{file.name}</h1>
+   {/if}
    {@render headerMeta?.()}
   </div>
-
-  {#if doc}
-   <nav aria-label="PDF controls">
-    <form class="page-jump" onsubmit={(event) => { event.preventDefault(); if (jumpPage !== undefined) void navigate(jumpPage); }}>
-     <label>
-      Page
-      <input aria-label="Page number" type="number" inputmode="numeric" min="1" max={doc.numPages} step="1" required bind:value={jumpPage} />
-     </label>
-     <span>of {doc.numPages}</span>
-    </form>
-    <button type="button" class="secondary" aria-label="Zoom out" disabled={busy || zoom <= 0.5} onclick={() => resize(-0.25)}>
-     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
-    </button>
-    <span>{Math.round(zoom * 100)}%</span>
-    <button type="button" class="secondary" aria-label="Zoom in" disabled={busy || zoom >= 2} onclick={() => resize(0.25)}>
-     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-    </button>
-   </nav>
-  {:else if file.mediaKind === 'image' && activeMediaUrl}
-   <nav aria-label="Image controls">
-    <button type="button" class="secondary" aria-label="Zoom out" disabled={busy || zoom <= 0.5} onclick={() => resize(-0.25)}>
-     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="5" y1="12" x2="19" y2="12"/></svg>
-    </button>
-    <span>{Math.round(zoom * 100)}%</span>
-    <button type="button" class="secondary" aria-label="Zoom in" disabled={busy || zoom >= 2} onclick={() => resize(0.25)}>
-     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-    </button>
-   </nav>
-  {/if}
 
   <div class="header-right">
    {@render headerActions?.()}
@@ -884,27 +1237,69 @@
 
  {#if effectiveError}<p class="top-error" role="alert">{effectiveError}</p>{/if}
 
- <div class="viewer-main">
-  <div class="workspace" bind:this={workspaceEl} aria-label="File preview">
-   {#if mediaSource.status === 'loading' || mediaLoading}
-    <section class="load panel">
-     <p role="status">Loading {file.name}…</p>
-    </section>
-   {:else if isMediaReady}
-    {#if file.mediaKind === 'pdf' && doc}
-     {#each Array(doc.numPages) as _, index}
-      <PdfPage
-       {doc}
-       number={index + 1}
-       retain={draft?.pageNumber === index + 1}
-       {zoom}
-       {placing}
-       {ready}
-       {visible}
-       place={placePdfPin}
-       failed={(msg) => (error = msg)}
+ <div class="viewer-main" class:clean={!commentsVisible}>
+  <div class="workspace-stage">
+   <div class="workspace" class:has-dock={hasDock} bind:this={workspaceEl} aria-label="File preview">
+    {#if mediaSource.status === 'loading' || mediaLoading}
+     <section class="load panel">
+      <p role="status">Loading {file.name}…</p>
+     </section>
+    {:else if isMediaReady}
+     {#if file.mediaKind === 'pdf' && doc}
+      {#each Array(doc.numPages) as _, index}
+       <PdfPage
+        {doc}
+        number={index + 1}
+        retain={draft?.pageNumber === index + 1}
+        {zoom}
+        {placing}
+        {ready}
+        {visible}
+        sized={onPdfPageSized}
+        place={placePdfPin}
+        failed={(msg) => (error = msg)}
+       >
+        {#each spatialPins.filter((r) => (r.fileFeedback?.pin?.pageNumber ?? 1) === index + 1) as report (report._id)}
+         <PinRectangle position={report.fileFeedback.pin} />
+         <button
+          type="button"
+          use:peekPin
+          disabled={Boolean(draft) && !isReviewMode}
+          title="Drag aside to peek underneath"
+          class="pin"
+          class:active={selectedId === report._id}
+          aria-pressed={selectedId === report._id}
+          style:left={report.fileFeedback.pin.x * 100 + '%'}
+          style:top={report.fileFeedback.pin.y * 100 + '%'}
+          aria-label={'Open feedback: ' + report.title}
+          onclick={(event) => {
+           event.stopPropagation();
+           void selectReport(report, false, true);
+          }}
+         >
+          {feedbackNumber(report)}
+         </button>
+        {/each}
+        {#if commentsVisible && draft?.pageNumber === index + 1}
+         <PinRectangle position={draft} />
+         <span class="pin draft" style:left={draft.x * 100 + '%'} style:top={draft.y * 100 + '%'}>+</span>
+        {/if}
+       </PdfPage>
+      {/each}
+     {:else if file.mediaKind === 'image' && activeMediaUrl}
+      <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
+      <div
+       bind:this={imageSheetEl}
+       class="sheet image-sheet"
+       class:placing
+       style:width={imgWidth ? imgWidth * zoom + 'px' : 'auto'}
+       use:imagePicker={placing}
+       onclick={handleImageClick}
       >
-       {#each spatialPins.filter((r) => (r.fileFeedback?.pin?.pageNumber ?? 1) === index + 1) as report (report._id)}
+       {#key loadedMediaKey}
+       <img bind:this={imgEl} src={activeMediaUrl} onerror={() => { placing = false; mediaError = 'Could not load this image.'; }} alt={file.name} onload={handleImageLoad} draggable="false" />
+       {/key}
+       {#each spatialPins as report (report._id)}
         <PinRectangle position={report.fileFeedback.pin} />
         <button
          type="button"
@@ -925,122 +1320,216 @@
          {feedbackNumber(report)}
         </button>
        {/each}
-       {#if draft?.pageNumber === index + 1}
+       {#if commentsVisible && draft}
         <PinRectangle position={draft} />
         <span class="pin draft" style:left={draft.x * 100 + '%'} style:top={draft.y * 100 + '%'}>+</span>
        {/if}
-      </PdfPage>
-     {/each}
-    {:else if file.mediaKind === 'image' && activeMediaUrl}
-     <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-     <div
-      bind:this={imageSheetEl}
-      class="sheet image-sheet"
-      class:placing
-      style:width={imgWidth ? imgWidth * zoom + 'px' : 'auto'}
-      use:imagePicker={placing}
-      onclick={handleImageClick}
-     >
-      <img bind:this={imgEl} src={activeMediaUrl} alt={file.name} onload={handleImageLoad} draggable="false" />
-      {#each spatialPins as report (report._id)}
-       <PinRectangle position={report.fileFeedback.pin} />
+      </div>
+     {:else if file.mediaKind === 'video' && activeMediaUrl}
+      <div class="sheet media-sheet">
+       {#key loadedMediaKey}
+       <!-- svelte-ignore a11y_media_has_caption -->
+       <video bind:this={videoEl} src={activeMediaUrl} preload="metadata" onloadedmetadata={applyPendingSeek} onerror={() => { placing = false; mediaError = 'Could not load this video.'; }} controls></video>
+       {/key}
+      </div>
+     {:else if file.mediaKind === 'audio' && activeMediaUrl}
+      <div class="sheet media-sheet audio-sheet">
+       <h3>{file.name}</h3>
+       {#key loadedMediaKey}
+       <audio bind:this={audioEl} src={activeMediaUrl} preload="metadata" onloadedmetadata={applyPendingSeek} onerror={() => { placing = false; mediaError = 'Could not load this audio.'; }} controls></audio>
+       {/key}
+      </div>
+     {:else}
+      <section class="load panel">
+       <h2>{file.name}</h2>
+       <p class="muted">{file.relativePath} · {formatFileSize(file.size)} · {file.mimeType}</p>
+       <p>Inline preview isn’t available for this file format, but you can still add and track feedback in the sidebar.</p>
+      </section>
+     {/if}
+    {:else if mediaError || mediaSource.status === 'error'}
+     <section class="load panel">
+      <h2>Could not display file</h2>
+      <p>{mediaError || (mediaSource.status === 'error' ? mediaSource.message : '')}</p>
+      {#if onRetryMedia}
+       <button type="button" class="secondary" onclick={onRetryMedia}>Try again</button>
+      {/if}
+     </section>
+    {:else}
+     {@render unavailable?.()}
+    {/if}
+   </div>
+
+   {#if hasDock}
+    <nav class="dock" aria-label={doc ? 'Page navigation and zoom' : 'Image zoom controls'}>
+     {#if doc}
+      <div class="page-buttons">
        <button
         type="button"
-        use:peekPin
-        disabled={Boolean(draft) && !isReviewMode}
-        title="Drag aside to peek underneath"
-        class="pin"
-        class:active={selectedId === report._id}
-        aria-pressed={selectedId === report._id}
-        style:left={report.fileFeedback.pin.x * 100 + '%'}
-        style:top={report.fileFeedback.pin.y * 100 + '%'}
-        aria-label={'Open feedback: ' + report.title}
-        onclick={(event) => {
-         event.stopPropagation();
-         void selectReport(report, false, true);
+        class="nav-btn prev-btn"
+        aria-label="Previous page"
+        disabled={busy || pageNumber <= 1}
+        onclick={() => void navigate(pageNumber - 1)}
+       >
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>
+       </button>
+       <form
+        class="page-jump"
+        onsubmit={(event) => {
+         event.preventDefault();
+         commitPageInput();
+         pageInputEl?.blur();
         }}
        >
-        {feedbackNumber(report)}
+        <input
+         bind:this={pageInputEl}
+         class="page-input"
+         style:width={`calc(${Math.max(1, String(doc.numPages).length)}ch + 18px)`}
+         inputmode="numeric"
+         autocomplete="off"
+         aria-label="Page number"
+         bind:value={pageInput}
+         onfocus={(event) => {
+          pageInputFocused = true;
+          event.currentTarget.select();
+         }}
+         onblur={() => {
+          pageInputFocused = false;
+          commitPageInput();
+         }}
+         onchange={commitPageInput}
+        />
+        <span class="of">of</span>
+        <span class="total">{doc.numPages}</span>
+       </form>
+       <button
+        type="button"
+        class="nav-btn next-btn"
+        aria-label="Next page"
+        disabled={busy || pageNumber >= doc.numPages}
+        onclick={() => void navigate(pageNumber + 1)}
+       >
+        <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
        </button>
-      {/each}
-      {#if draft}
-       <PinRectangle position={draft} />
-       <span class="pin draft" style:left={draft.x * 100 + '%'} style:top={draft.y * 100 + '%'}>+</span>
+      </div>
+      <i class="vr" aria-hidden="true"></i>
+     {/if}
+
+     <div class="scale-buttons" data-zoom-menu>
+      <button
+       type="button"
+       class="nav-btn"
+       aria-label="Zoom out"
+       disabled={busy || zoom <= minZoom}
+       onclick={() => stepZoom(-1)}
+      >
+       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+      </button>
+      <button
+       bind:this={zoomPickerEl}
+       type="button"
+       class="magnification-btn"
+       aria-label={`Zoom level, ${Math.round(zoom * 100)}%`}
+       aria-expanded={zoomMenuOpen}
+       aria-controls="viewer-zoom-levels"
+       onclick={() => (zoomMenuOpen = !zoomMenuOpen)}
+      >
+       <span class="scale-value">{Math.round(zoom * 100)}%</span>
+       <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
+      <button
+       type="button"
+       class="nav-btn"
+       aria-label="Zoom in"
+       disabled={busy || zoom >= MAX_ZOOM}
+       onclick={() => stepZoom(1)}
+      >
+       <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+      </button>
+
+      {#if zoomMenuOpen}
+       <div class="zoom-levels" id="viewer-zoom-levels" role="menu" aria-label="Zoom options">
+        <button
+         type="button"
+         role="menuitemradio"
+         aria-checked={zoomMode === 'page'}
+         aria-current={zoomMode === 'page' ? 'true' : undefined}
+         onclick={() => {
+          void setZoomTarget('page');
+          zoomPickerEl?.focus({ preventScroll: true });
+         }}
+        >
+         <span>Fit page</span>
+         {#if zoomMode === 'page'}
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+         {/if}
+        </button>
+        <button
+         type="button"
+         role="menuitemradio"
+         class="fit-divider"
+         aria-checked={zoomMode === 'width'}
+         aria-current={zoomMode === 'width' ? 'true' : undefined}
+         onclick={() => {
+          void setZoomTarget('width');
+          zoomPickerEl?.focus({ preventScroll: true });
+         }}
+        >
+         <span>Fit width</span>
+         {#if zoomMode === 'width'}
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+         {/if}
+        </button>
+        {#each ZOOM_PRESETS as level (level)}
+         {@const isSelected = !zoomMode && Math.round(zoom * 100) === level}
+         <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={isSelected}
+          aria-current={isSelected ? 'true' : undefined}
+          onclick={() => {
+           void setZoomTarget(level / 100);
+           zoomPickerEl?.focus({ preventScroll: true });
+          }}
+         >
+          <span>{level}%</span>
+          {#if isSelected}
+           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12 4 4L19 6"/></svg>
+          {/if}
+         </button>
+        {/each}
+       </div>
       {/if}
      </div>
-    {:else if file.mediaKind === 'video' && activeMediaUrl}
-     <div class="sheet media-sheet">
-      <!-- svelte-ignore a11y_media_has_caption -->
-      <video bind:this={videoEl} src={activeMediaUrl} controls></video>
-     </div>
-    {:else if file.mediaKind === 'audio' && activeMediaUrl}
-     <div class="sheet media-sheet audio-sheet">
-      <h3>{file.name}</h3>
-      <audio bind:this={audioEl} src={activeMediaUrl} controls></audio>
-     </div>
-    {:else}
-     <section class="load panel">
-      <h2>{file.name}</h2>
-      <p class="muted">{file.relativePath} · {formatFileSize(file.size)} · {file.mimeType}</p>
-      <p>Inline preview isn’t available for this file format, but you can still add and track feedback in the sidebar.</p>
-     </section>
-    {/if}
-   {:else if mediaError || mediaSource.status === 'error'}
-    <section class="load panel">
-     <h2>Could not display file</h2>
-     <p>{mediaError || (mediaSource.status === 'error' ? mediaSource.message : '')}</p>
-     {#if onRetryMedia}
-      <button type="button" class="secondary" onclick={onRetryMedia}>Try again</button>
-     {/if}
-    </section>
-   {:else}
-    {@render unavailable?.()}
+
+     <i class="vr vr-fit" aria-hidden="true"></i>
+     <button
+      type="button"
+      class="nav-btn fit-btn"
+      aria-label="Fit to page"
+      disabled={busy}
+      onclick={() => void setZoomTarget('page')}
+     >
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+       <path d="M8 3H4a1 1 0 0 0-1 1v4m13-5h4a1 1 0 0 1 1 1v4M3 16v4a1 1 0 0 0 1 1h4m8 0h4a1 1 0 0 0 1-1v-4"/>
+       <rect x="8" y="6.5" width="8" height="11" rx="1"/>
+      </svg>
+     </button>
+     <span class="sr-only" role="status">{dockStatus}</span>
+    </nav>
+   {/if}
+
+   {#if placing}
+    <div class="placing-hint" class:above-dock={hasDock} role="status">
+     Click to drop a pin or drag to select an area
+    </div>
    {/if}
   </div>
 
-  <aside bind:this={sidebar} aria-label="File feedback">
+  <aside id="viewer-feedback-sidebar" bind:this={sidebar} aria-label="File feedback">
    {#if isReviewMode}
     <div class="ashead">
      <h2>Leave feedback</h2>
     </div>
-
-    {#if descriptor.supportsSpatialPins && isMediaReady && (doc || activeMediaUrl)}
-     <div class="pin-actions" class:single-action={!sessionReports.length}>
-      <button type="button" class="pin-action-btn" disabled={reviewSending} onclick={toggleDropPin}>
-       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0z" />
-        <circle cx="12" cy="10" r="2.75" />
-       </svg>
-       <span>{placing ? 'Cancel pin' : draft ? 'Move pin' : 'Drop pin'}</span>
-      </button>
-      {#if sessionReports.length}
-       <button
-        type="button"
-        class="secondary pin-action-btn"
-        disabled={reviewSending || placing}
-        onclick={() => {
-         pinsVisible = !pinsVisible;
-         followConnector(240);
-        }}
-       >
-        {#if pinsVisible}
-         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M3 3l18 18M9 5.6A12 12 0 0 1 12 5c6.5 0 10 7 10 7a19 19 0 0 1-3 4M6.2 7C3.4 8.9 2 12 2 12s3.5 7 10 7c1.7 0 3.2-.4 4.5-1M9.8 9.8a3.1 3.1 0 0 0 4.4 4.4" />
-         </svg>
-         <span>Hide pins</span>
-        {:else}
-         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
-          <circle cx="12" cy="12" r="3" />
-         </svg>
-         <span>Show pins</span>
-        {/if}
-       </button>
-      {/if}
-     </div>
-    {/if}
-
-    {#if placing}<p class="info" role="status">Click to drop a pin or drag to select an area.</p>{/if}
 
     {#if reviewForm?.success}
      <p class="notice" role="status">
@@ -1075,7 +1564,7 @@
          const payload = result.data as Record<string, any> | undefined;
          if (payload?.report?.fileFeedback?.pin) {
           sessionReports = [payload.report, ...sessionReports];
-          pinsVisible = true;
+          commentsVisible = true;
          }
          draft = null;
          placing = false;
@@ -1198,9 +1687,6 @@
      </div>
     {/if}
    {:else}
-    {#if account}
-     <input type="hidden" name="account" value={account} />
-    {/if}
     <div class="ashead">
      <h2>Feedback</h2>
      {#if resolvedCount}
@@ -1222,6 +1708,13 @@
      {/if}
     </div>
 
+    {#if history.length > 1}
+     <div class="revision-filter" role="group" aria-label="Filter feedback by revision">
+      <button type="button" aria-pressed={!currentOnly} onclick={() => filterRevisions(false)}>All comments</button>
+      <button type="button" aria-pressed={currentOnly} onclick={() => filterRevisions(true)}>Current revision</button>
+     </div>
+    {/if}
+
     {#if pendingForFile.length > 0 && onRetryPendingSync}
      <div class="offline-box">
       <span>{pendingForFile.length} queued locally</span>
@@ -1229,52 +1722,31 @@
        {syncingPending ? 'Syncing…' : 'Retry sync'}
       </button>
      </div>
-    {/if}
-
-    {#if !draft}
-     <div class="pin-actions">
-      <button type="button" class="pin-action-btn" disabled={busy} onclick={toggleDropPin}>
-       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-        <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0z" />
-        <circle cx="12" cy="10" r="2.75" />
-       </svg>
-       <span>{placing ? 'Cancel pin' : isMediaReady && descriptor.supportsSpatialPins ? 'Drop pin' : 'Add note'}</span>
-      </button>
-      <button
-       type="button"
-       class="secondary pin-action-btn"
-       disabled={busy || placing || !descriptor.supportsSpatialPins}
-       onclick={() => {
-        pinsVisible = !pinsVisible;
-        followConnector(240);
-       }}
-      >
-       {#if pinsVisible}
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-         <path d="M3 3l18 18M9 5.6A12 12 0 0 1 12 5c6.5 0 10 7 10 7a19 19 0 0 1-3 4M6.2 7C3.4 8.9 2 12 2 12s3.5 7 10 7c1.7 0 3.2-.4 4.5-1M9.8 9.8a3.1 3.1 0 0 0 4.4 4.4" />
-        </svg>
-        <span>Hide pins</span>
-       {:else}
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-         <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
-         <circle cx="12" cy="12" r="3" />
-        </svg>
-        <span>Show pins</span>
-       {/if}
-      </button>
-     </div>
+     {#each pendingForFile.filter(item => item.status === 'failed') as item (item.id)}
+      <div class="offline-box">
+       <span>{item.lastError || 'Could not sync feedback.'}</span>
+       <button type="button" class="secondary" disabled={syncingPending} onclick={() => void onDiscardPending?.(item)}>Discard</button>
+      </div>
+     {/each}
     {/if}
 
     {#if notice}<p class="notice" role="status">{notice}</p>{/if}
-    {#if placing}<p class="info" role="status">Click to drop a pin or drag to select an area.</p>{/if}
 
     {#if draft}
      {#if !isUpload}
-      <small class="local-note">The original file stays local. Saved pins include a screenshot of the pinned page or image.</small>
+      <small class="local-note">
+       {#if file.mediaKind === 'video'}
+        The original file stays local. Saved notes include a screenshot of the current video frame.
+       {:else if descriptor.supportsSpatialPins}
+        The original file stays local. Saved pins include a screenshot of the pinned page or image.
+       {:else}
+        The original file stays local. Feedback is saved to this workspace.
+       {/if}
+      </small>
      {/if}
      <form class="draft-form" onsubmit={saveDraft}>
       <h3>
-       New pin{#if draft.pageNumber} · Page {draft.pageNumber}{/if}{#if typeof draft.timestamp === 'number'} · {formatTimestamp(draft.timestamp)}{/if}
+       {supportsPinMode ? 'New pin' : 'New note'}{#if draft.pageNumber} · Page {draft.pageNumber}{/if}{#if typeof draft.timestamp === 'number'} · {formatTimestamp(draft.timestamp)}{/if}
       </h3>
       <label>
        Title
@@ -1327,6 +1799,7 @@
         <CommentReactions
          inline
          compact
+         disabled={Boolean(reactionBusy[entry._id])}
          reactions={entry.reactions}
          currentUserId={user._id}
          {person}
@@ -1358,7 +1831,9 @@
     <div class="items">
      {#each visibleReports as report (report._id)}
       {@const isExpanded = selectedId === report._id}
-      {@const isOffline = report._id.startsWith('offline:')}
+      {@const revision = revisionByFile.get(feedbackFileId(report, file._id))}
+      {@const onCurrentFile = !revision || revision.fileId === file._id}
+      {@const isOffline = isOfflineId(report._id)}
       {@const rec = reportRecordFor(report, detailsById)}
       {@const repThreads = commentThreadsFor(report, detailsById)}
       {@const repAuthors = commentAuthorsFor(report, detailsById)}
@@ -1395,13 +1870,16 @@
          <div>
           <div class="meta">
            <span class="meta-badge"><StatusBadge status={rec.status} /></span>
+           {#if revision}
+            <span class="revision-tag" title={revision.name}>Revision {revision.number}</span>
+           {/if}
            <span>
             {#if rec.fileFeedback?.pin?.pageNumber}
              Page {rec.fileFeedback.pin.pageNumber}
             {:else if typeof rec.fileFeedback?.pin?.timestamp === 'number'}
              {formatTimestamp(rec.fileFeedback.pin.timestamp)}
             {:else if rec.fileFeedback?.pin}
-             {isUpload ? 'Pinned' : `v${rec.fileFeedback.revisionNumber ?? 1}`}
+             {isUpload || revision ? 'Pinned' : `v${rec.fileFeedback.revisionNumber ?? 1}`}
             {:else}
              File note
             {/if}
@@ -1428,8 +1906,21 @@
         aria-labelledby={`fb-${report._id}-head`}
         inert={!isExpanded}
        >
-        <div class="crop" class:ready={readyOverflowId === report._id}>
+        <div class="crop" class:ready={readyOverflowId === report._id || showAssigneesForId === report._id}>
          <div class="pane">
+          {#if isExpanded && revision && !onCurrentFile}
+           <a
+            class="see-revision"
+            href={fileViewerUrl(revision.fileId, {
+             source: revision.source, pinId: report._id, proofId: revision.source === 'upload' ? proofId : undefined
+            })}
+            data-sveltekit-reload
+            title={revision.name}
+           >
+            See in revision {revision.number}
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>
+           </a>
+          {/if}
           <div class="toolbar">
            {#if canEditReport}
             <label class="chooser">
@@ -1441,7 +1932,7 @@
               aria-label="Status"
               value={rec.status}
               disabled={busy}
-              onchange={(e) => void updateReportById(rec, { status: e.currentTarget.value })}
+              onchange={(e) => void updateReportById(rec, { status: e.currentTarget.value }, e.currentTarget)}
              >
               {#each Object.entries(statusLabels) as [value, label]}
                <option {value} disabled={value === 'resolved' && repResolveBlocked}>{label}</option>
@@ -1453,10 +1944,11 @@
              type="button"
              class="choice-btn"
              class:open={showAssigneesForId === report._id}
+             data-assignee-popover={report._id}
+             aria-haspopup="dialog"
              aria-expanded={showAssigneesForId === report._id}
              onclick={() => {
               showAssigneesForId = showAssigneesForId === report._id ? '' : report._id;
-              followConnector(300);
              }}
             >
              {#if firstAssignee}
@@ -1470,6 +1962,28 @@
              <span>{assigneeSummary(repAssigneeIds, userById)}</span>
              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
             </button>
+
+            {#if showAssigneesForId === report._id}
+             <div class="assignee-popover" data-assignee-popover={report._id} role="dialog" aria-label="Manage assignees">
+              <AssigneePicker
+               inlineMenu={true}
+               canAddRequiredApprover={rec.status !== 'resolved'}
+               onClose={() => (showAssigneesForId = '')}
+               users={assignableUsers}
+               selectedIds={repAssigneeIds}
+               requiredApproverIds={repRequiredIds}
+               approvals={repApprovals}
+               disabled={busy}
+               onChange={(ids) => void updateReportById(rec, { assigneeIds: ids })}
+               onToggleRequired={(uid, req) => {
+                if (req && !activeMemberIds.has(uid)) return;
+                const activeReq = repRequiredIds.filter((id) => activeMemberIds.has(id));
+                const next = req ? (activeReq.includes(uid) ? activeReq : [...activeReq, uid]) : activeReq.filter((id) => id !== uid);
+                void updateReportById(rec, { requiredApproverIds: next });
+               }}
+              />
+             </div>
+            {/if}
            {:else if isOffline}
             <span class="tiny">Pending local sync…</span>
            {:else}
@@ -1487,25 +2001,6 @@
            <small class="block-hint">{repBlockReason}</small>
           {/if}
 
-          {#if showAssigneesForId === report._id && canEditReport}
-           <div class="assignee-box">
-            <AssigneePicker
-             users={assignableUsers}
-             selectedIds={repAssigneeIds}
-             requiredApproverIds={repRequiredIds}
-             approvals={repApprovals}
-             disabled={busy}
-             onChange={(ids) => void updateReportById(rec, { assigneeIds: ids })}
-             onToggleRequired={(uid, req) => {
-              if (req && !activeMemberIds.has(uid)) return;
-              const activeReq = repRequiredIds.filter((id) => activeMemberIds.has(id));
-              const next = req ? (activeReq.includes(uid) ? activeReq : [...activeReq, uid]) : activeReq.filter((id) => id !== uid);
-              void updateReportById(rec, { requiredApproverIds: next });
-             }}
-            />
-           </div>
-          {/if}
-
           {#if rec.description}
            <div class="copy">
             <CommentMarkdown
@@ -1516,7 +2011,7 @@
            </div>
           {/if}
 
-          {#if isMediaReady && !isOffline && !user?.guest && (rec.fileFeedback || isUpload)}
+          {#if onCurrentFile && isMediaReady && !isOffline && !user?.guest && Boolean(rec.fileFeedback)}
            {#if file.mediaKind === 'pdf' && doc && (rec.fileFeedback?.pin?.pageNumber ? rec.fileFeedback.pin.pageNumber <= doc.numPages : true)}
             {@const targetPage = rec.fileFeedback?.pin?.pageNumber ?? pageNumber}
             <div class="recapture-row">
@@ -1581,13 +2076,14 @@
             {#each repThreads as thread (thread.root._id)}
              {@const threadPending = repPendingComments.filter((p) => pendingThreadRootId(p.payload.replyToId, report, detailsById) === thread.root._id)}
              {@const replyActive = Boolean(replyingTo && replyingTo.reportId === report._id && (replyingTo.comment.parentId ?? replyingTo.comment._id) === thread.root._id)}
-             <div class="story-thread">
+             {@const hasReplies = Boolean(thread.replies.length || threadPending.length || replyActive)}
+             <div class="story-thread" class:has-replies={hasReplies && !thread.root.deletedAt}>
               {#if thread.root.deletedAt}
                <small class="deleted-comment">Comment deleted</small>
               {:else}
                {@render storyComment(thread.root, report._id, isOffline, repAuthors, false)}
               {/if}
-              {#if thread.replies.length || threadPending.length || replyActive}
+              {#if hasReplies}
                <div class="story-replies">
                 {#each thread.replies as reply (reply._id)}
                  {@render storyComment(reply, report._id, isOffline, repAuthors, true)}
@@ -1661,13 +2157,81 @@
      {:else}
       {#if !draft && !placing}
        <p class="empty-msg">
-        {resolvedCount ? 'All feedback on this file is resolved.' : 'No feedback yet. Choose Drop pin to start.'}
+        {#if resolvedCount}
+         {currentOnly ? 'All feedback on this revision is resolved.' : 'All feedback on this file is resolved.'}
+        {:else if currentOnly}
+         No feedback on this revision yet.
+        {:else}
+         No feedback yet. Choose {supportsPinMode ? 'Drop pin' : 'Add note'} to start.
+        {/if}
        </p>
       {/if}
      {/each}
     </div>
    {/if}
   </aside>
+
+  <div class="tools" role="toolbar" aria-orientation="vertical" aria-label="Feedback tools">
+   {#if !isReviewMode || descriptor.supportsSpatialPins}
+    <button
+     type="button"
+     class="tool tool-pin"
+     aria-label={pinToolLabel}
+     aria-pressed={pinToolActive}
+     disabled={busy || reviewSending || !canUsePinTool}
+     onclick={handlePinToolClick}
+    >
+     {#if pinToolActive}
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
+     {:else}
+      <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+       <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0Z"/>
+       <circle cx="12" cy="10" r="2.85"/>
+      </svg>
+     {/if}
+    </button>
+   {/if}
+   <button
+    type="button"
+    class="tool tool-comments"
+    aria-label={commentsVisible ? 'Hide comments' : 'Show comments'}
+    aria-pressed={commentsVisible}
+    aria-controls="viewer-feedback-sidebar"
+    onclick={() => void setCommentsVisible(!commentsVisible)}
+   >
+    <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+     <path d="M20.5 14.5a3.5 3.5 0 0 1-3.5 3.5H9.5l-5.9 3.2.9-5.1a3.3 3.3 0 0 1-1-2.5V6.9A3.4 3.4 0 0 1 7 3.5h10a3.5 3.5 0 0 1 3.5 3.5z"/>
+     {#if commentsVisible}
+      <path d="M7.8 8.7h8.4M7.8 12.6h5.3"/>
+     {/if}
+    </svg>
+   </button>
+
+   <div class="tools-bottom" role="group" aria-label="Appearance">
+    <button
+     type="button"
+     class="tool tool-theme"
+     aria-label="Light mode"
+     aria-pressed={effectiveTheme === 'light'}
+     onclick={() => theme.set('light')}
+    >
+     <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 3v1.5m0 15V21m9-9h-1.5m-15 0H3m15.364-6.364-1.06 1.06M6.696 17.304l-1.06 1.06m12.728 0-1.06-1.06M6.696 6.696l-1.06-1.06M15.75 12a3.75 3.75 0 1 1-7.5 0 3.75 3.75 0 0 1 7.5 0Z"/>
+     </svg>
+    </button>
+    <button
+     type="button"
+     class="tool tool-theme"
+     aria-label="Dark mode"
+     aria-pressed={effectiveTheme === 'dark'}
+     onclick={() => theme.set('dark')}
+    >
+     <svg class="ico" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M21.752 15.002A9.718 9.718 0 0 1 18 15.75c-5.385 0-9.75-4.365-9.75-9.75 0-1.33.266-2.597.748-3.752A9.753 9.753 0 0 0 2.25 12c0 5.385 4.365 9.75 9.75 9.75a9.753 9.753 0 0 0 9.752-6.748Z"/>
+     </svg>
+    </button>
+   </div>
+  </div>
  </div>
 </div>
 
@@ -1690,13 +2254,14 @@
  header.extension-header {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 16px;
   align-items: center;
   min-height: 60px;
   padding: 10px 24px;
   background: var(--fn-surface);
   flex: none;
+  z-index: 8;
  }
  header.extension-header::after {
   position: absolute;
@@ -1711,75 +2276,72 @@
   gap: 12px;
   min-width: 0;
  }
- .back-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 10px;
-  border-radius: var(--fn-radius);
-  color: var(--fn-body);
-  text-decoration: none;
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  flex: none;
- }
- .back-link:hover {
-  background: var(--fn-soft);
-  color: var(--fn-ink);
- }
  .extension-brand {
   display: inline-flex;
   align-items: center;
   flex: none;
+  color: var(--fn-ink);
+  text-decoration: none;
+  font-size: 17px;
+  border-radius: 6px;
+ }
+ .viewer-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-left: 12px;
+  border-left: 1px solid var(--fn-border);
+ }
+ .crumb-link,
+ .crumb-text {
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--fn-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+  max-width: 240px;
+ }
+ .crumb-link {
+  text-decoration: none;
+  padding: 3px 6px;
+  margin: -3px -6px;
+  border-radius: 6px;
+  transition: background-color 0.12s ease, color 0.12s ease;
+ }
+ .crumb-link:hover {
+  background: var(--fn-soft);
+  color: var(--fn-ink);
+ }
+ .crumb-root {
+  flex: none;
+ }
+ .crumb-sep {
+  color: var(--fn-muted);
+  opacity: 0.6;
+  font-size: 15px;
+  line-height: 1;
+  flex: none;
+  user-select: none;
  }
  .file-title {
   margin: 0;
   font-family: var(--fn-font-body, system-ui);
-  font-size: 14px;
+  font-size: 13.5px;
   letter-spacing: 0;
   line-height: 1.4;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  font-weight: 500;
- }
- nav,
- .page-jump,
- .page-jump label {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
- }
- nav {
-  justify-content: center;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
- }
- nav button {
-  display: inline-grid;
-  place-items: center;
-  height: 36px;
-  padding: 0 10px;
- }
- nav > span {
-  min-width: 46px;
-  text-align: center;
-  font-size: 14px;
- }
- .page-jump {
-  padding-right: 16px;
-  margin-right: 8px;
-  border-right: 1px solid var(--fn-border);
- }
- .page-jump input {
-  width: 68px;
-  padding: 5px 8px;
-  font-size: 15px;
+  font-weight: 560;
+  color: var(--fn-ink);
+  min-width: 0;
  }
  .header-right {
-  grid-column: 3;
+  grid-column: 2;
   justify-self: end;
   display: flex;
   align-items: center;
@@ -1791,23 +2353,446 @@
   font-size: 14px;
  }
  .viewer-main {
+  --side: 360px;
+  --rail: 48px;
   display: grid;
   position: relative;
-  grid-template-columns: minmax(0, 1fr) 360px;
+  grid-template-columns: minmax(0, 1fr) var(--side) var(--rail);
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   flex: 1;
  }
+ .viewer-main.clean {
+  grid-template-columns: minmax(0, 1fr) 0 var(--rail);
+ }
+ .viewer-main.clean aside {
+  display: none;
+ }
+ .workspace-stage {
+  position: relative;
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  container-type: inline-size;
+  background-color: var(--fn-canvas);
+  background-image: radial-gradient(
+   circle,
+   color-mix(in srgb, var(--fn-ink) 13%, transparent) 1px,
+   transparent 1.25px
+  );
+  background-size: 20px 20px;
+  background-position: 10px 10px;
+ }
  .workspace {
+  position: absolute;
+  inset: 0;
   overflow: auto;
   padding: 32px;
+  overscroll-behavior: contain;
+ }
+ .workspace.has-dock {
+  padding: 24px 24px 80px;
  }
  .sheet {
   position: relative;
   margin: 0 auto 24px;
   background: white;
-  box-shadow: 0 3px 18px #0003;
   flex-shrink: 0;
+ }
+ .ico {
+  width: 1em;
+  height: 1em;
+  flex: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  display: block;
+ }
+ .dock,
+ .page-buttons,
+ .scale-buttons,
+ .page-jump {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+ }
+ .dock {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: 14px;
+  z-index: 4;
+  padding: 5px;
+  gap: 4px;
+  background: var(--fn-surface);
+  border: 1px solid var(--fn-border);
+  border-radius: 12px;
+  box-shadow:
+   0 2px 4px light-dark(#2a151512, #00000038),
+   0 4px 16px light-dark(#2a151512, #00000044);
+  font-size: 12.5px;
+  color: var(--fn-body);
+  font-weight: 500;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+ }
+ .dock button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--fn-body);
+  font-weight: 500;
+  border-radius: 7px;
+  filter: none;
+  transition: background 0.12s ease, color 0.12s ease;
+ }
+ .dock button:hover:not(:disabled),
+ .dock button[aria-expanded='true'] {
+  background: var(--fn-soft);
+  color: var(--fn-ink);
+  filter: none;
+ }
+ .dock button:disabled {
+  opacity: 0.34;
+  cursor: default;
+ }
+ .nav-btn {
+  width: 28px;
+  height: 29px;
+  font-size: 17px;
+  position: relative;
+ }
+ .nav-btn .ico {
+  stroke-width: 1.95;
+ }
+ .fit-btn .ico {
+  stroke-width: 1.75;
+  font-size: 18px;
+ }
+ .page-buttons {
+  gap: 2px;
+ }
+ .scale-buttons {
+  position: relative;
+  gap: 1px;
+ }
+ .page-jump {
+  gap: 5px;
+  margin: 0 1px;
+  font-weight: 450;
+ }
+ .page-input,
+ .scale-value,
+ .total {
+  color: var(--fn-ink);
+  font-weight: 560;
+ }
+ .page-input {
+  min-width: 28px;
+  max-width: 64px;
+  height: 24px;
+  padding: 0 3px;
+  border-radius: 5px;
+  background: var(--fn-canvas);
+  border: 1px solid var(--fn-border);
+  text-align: center;
+  font-size: 12.5px;
+  line-height: 1.2;
+  cursor: text;
+ }
+ .page-input:hover {
+  border-color: var(--fn-muted);
+ }
+ @media (max-width: 767px), (pointer: coarse) {
+  .page-input {
+   height: 28px;
+   min-width: 34px;
+  }
+ }
+ .of {
+  font-size: 11.5px;
+  color: var(--fn-muted);
+ }
+ .total {
+  padding-right: 2px;
+ }
+ .scale-value {
+  min-width: 36px;
+  text-align: center;
+ }
+ .magnification-btn {
+  height: 29px;
+  padding: 0 5px;
+  gap: 2px;
+  font-size: 12.5px;
+ }
+ .magnification-btn .chev {
+  font-size: 12px;
+  stroke-width: 2.1;
+  color: var(--fn-muted);
+ }
+ .vr {
+  width: 1px;
+  height: 18px;
+  background: var(--fn-border);
+  flex: none;
+  display: block;
+ }
+ .zoom-levels {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: calc(100% + 9px);
+  background: var(--fn-surface);
+  border: 1px solid var(--fn-border);
+  box-shadow: 0 4px 17px light-dark(#13080923, #00000055);
+  border-radius: 10px;
+  min-width: 122px;
+  padding: 4px;
+  max-height: 246px;
+  overflow: auto;
+  scrollbar-width: thin;
+  z-index: 10;
+ }
+ .zoom-levels button {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  color: var(--fn-body);
+  font-size: 12px;
+  border-radius: 6px;
+ }
+ .zoom-levels button[aria-current='true'] {
+  color: var(--fn-accent-ink);
+  background: color-mix(in srgb, var(--fn-accent) 9%, var(--fn-surface));
+ }
+ .zoom-levels button.fit-divider {
+  border-bottom: 1px solid var(--fn-border);
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  margin-bottom: 3px;
+ }
+ .nav-btn::after {
+  content: attr(aria-label);
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  transform: translate(-50%, 3px);
+  opacity: 0;
+  pointer-events: none;
+  border-radius: 6px;
+  padding: 6px 9px;
+  color: #fff;
+  background: #292526;
+  font: 500 11.5px/1.35 var(--fn-font-body, system-ui);
+  box-shadow: 0 2px 8px #0003;
+  transition: opacity 0.12s ease, transform 0.13s ease;
+  z-index: 8;
+ }
+ .nav-btn:where(:hover, :focus-visible):not(:disabled)::after {
+  transform: translate(-50%, 0);
+  opacity: 1;
+  transition-delay: 0.25s;
+ }
+ .placing-hint {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 8px 13px;
+  border-radius: var(--fn-radius);
+  background: #292526f2;
+  color: #fff;
+  white-space: nowrap;
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-weight: 500;
+  box-shadow: 0 2px 10px #0003;
+  pointer-events: none;
+  z-index: 3;
+ }
+ .placing-hint.above-dock {
+  bottom: 66px;
+ }
+ .tools {
+  position: relative;
+  grid-column: 3;
+  grid-row: 1;
+  align-self: stretch;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 12px 0;
+  background: var(--fn-surface);
+  border-left: 1px solid var(--fn-border);
+  z-index: 6;
+ }
+ .tools-bottom {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-top: 10px;
+  position: relative;
+ }
+ .tools-bottom::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 22px;
+  height: 1px;
+  background: var(--fn-border);
+ }
+ .tool {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 0;
+  flex: none;
+  border-radius: var(--fn-radius);
+  font-size: 19px;
+  filter: none;
+  transition: background-color 0.12s ease, color 0.12s ease, box-shadow 0.12s ease;
+ }
+ .tool:disabled {
+  opacity: 0.45;
+  cursor: default;
+ }
+ .tool-pin {
+  background: var(--fn-accent);
+  color: var(--fn-accent-contrast, #fff);
+  box-shadow: 0 1px 2px #50080d17;
+ }
+ .tool-pin:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fn-accent) 90%, black);
+  filter: none;
+ }
+ .tool-pin[aria-pressed='true'] {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fn-accent) 22%, transparent);
+ }
+ .tool-comments,
+ .tool-theme {
+  background: transparent;
+  color: var(--fn-body);
+ }
+ .tool-comments[aria-pressed='true'],
+ .tool-theme[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--fn-accent) 9%, var(--fn-surface));
+  color: var(--fn-accent-ink);
+ }
+ .tool-comments:hover:not(:disabled),
+ .tool-theme:hover:not(:disabled) {
+  background: var(--fn-soft);
+  color: var(--fn-ink);
+  filter: none;
+ }
+ .tool-comments[aria-pressed='true']:hover:not(:disabled),
+ .tool-theme[aria-pressed='true']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--fn-accent) 14%, var(--fn-surface));
+  color: var(--fn-accent-ink);
+ }
+ .tool::after {
+  content: attr(aria-label);
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(2px, -50%);
+  position: absolute;
+  right: calc(100% + 10px);
+  top: 50%;
+  padding: 7px 10px;
+  border-radius: 6px;
+  background: #2a2324;
+  color: #fff;
+  white-space: nowrap;
+  font: 500 11.5px/15px var(--fn-font-body, system-ui);
+  box-shadow: 0 2px 8px #0003;
+  transition: opacity 0.1s ease, transform 0.12s ease;
+  z-index: 12;
+ }
+ .tool:where(:hover, :focus-visible):not(:disabled)::after {
+  opacity: 1;
+  transform: translate(0, -50%);
+  transition-delay: 0.15s;
+ }
+ @container (max-width: 341px) {
+  .dock {
+   gap: 4px;
+   padding: 4px;
+   border-radius: 11px;
+  }
+  .nav-btn {
+   width: 27px;
+   height: 29px;
+  }
+  .page-buttons {
+   gap: 2px;
+  }
+  .scale-buttons {
+   gap: 0;
+  }
+  .page-jump {
+   gap: 4px;
+  }
+  .magnification-btn {
+   padding: 0 2px;
+   gap: 1px;
+  }
+  .prev-btn::after {
+   left: 37px;
+  }
+  .fit-btn::after {
+   left: -14px;
+   right: auto;
+  }
+ }
+ @container (max-width: 292px) {
+  .dock {
+   gap: 3px;
+  }
+  .nav-btn {
+   width: 25px;
+   height: 28px;
+  }
+  .page-buttons {
+   gap: 1px;
+  }
+  .page-jump {
+   gap: 3px;
+  }
+  .magnification-btn .chev {
+   display: none;
+  }
+ }
+ @container (max-width: 252px) {
+  .dock {
+   gap: 2px;
+  }
+  .fit-btn,
+  .vr-fit {
+   display: none;
+  }
  }
  .image-sheet {
   width: fit-content;
@@ -1848,6 +2833,9 @@
   font-size: 20px;
  }
  aside {
+  grid-column: 2;
+  grid-row: 1;
+  min-width: 0;
   --fb-speed: 310ms;
   --fb-ease: cubic-bezier(0.23, 0.75, 0.24, 1);
   --aside-pad: 18px;
@@ -1870,6 +2858,63 @@
   font-weight: 600;
   letter-spacing: -0.025em;
   line-height: 1.3;
+ }
+ .revision-filter {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 3px;
+  margin-bottom: 12px;
+  background: var(--fn-soft);
+  border: 1px solid var(--fn-border);
+  border-radius: var(--fn-radius);
+ }
+ .revision-filter button {
+  padding: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
+  color: var(--fn-muted);
+  font-size: 12.5px;
+  font-weight: 550;
+  filter: none;
+ }
+ .revision-filter button:hover {
+  color: var(--fn-body);
+  filter: none;
+ }
+ .revision-filter button[aria-pressed='true'] {
+  color: var(--fn-ink);
+  background: var(--fn-surface);
+  border-color: transparent;
+ }
+ .revision-tag {
+  color: var(--fn-accent-ink);
+  font-weight: 550;
+  white-space: nowrap;
+ }
+ .see-revision {
+  --see-revision-bg: color-mix(in srgb, var(--fn-accent) 8%, var(--fn-surface));
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  padding: 7px;
+  margin-bottom: 10px;
+  font-weight: 550;
+  color: var(--fn-ink);
+  background: var(--see-revision-bg);
+  border: 1px solid color-mix(in srgb, var(--fn-accent) 25%, var(--fn-surface));
+  border-radius: var(--fn-radius);
+  text-decoration: none;
+ }
+ @supports (color: contrast-color(red)) {
+  .see-revision {
+   color: contrast-color(var(--see-revision-bg));
+  }
+ }
+ .see-revision:hover {
+  border-color: var(--fn-accent);
  }
  .showdone {
   display: inline-flex;
@@ -1904,38 +2949,10 @@
   padding: 4px 8px;
   font-size: 12px;
  }
- .pin-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-  padding-bottom: 16px;
-  margin-bottom: 14px;
-  border-bottom: 1px solid var(--fn-border);
- }
- .pin-actions.single-action {
-  grid-template-columns: 1fr;
- }
- .pin-action-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 36px;
-  padding: 0 10px;
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
- }
  .notice {
   margin: 0 0 10px;
   font-size: 12.5px;
   color: var(--fn-success-ink, #15803d);
-  line-height: 1.45;
- }
- .info {
-  margin: 0 0 10px;
-  font-size: 12.5px;
-  color: var(--fn-accent-ink);
   line-height: 1.45;
  }
  .local-note {
@@ -2147,7 +3164,7 @@
  .tt {
   min-width: 0;
   font-weight: 550;
-  font-size: 13.5px;
+  font-size: 14px;
   letter-spacing: -0.02em;
   line-height: 1.35;
   overflow-wrap: anywhere;
@@ -2254,13 +3271,14 @@
   padding: 2px 3px 12px;
   transform: translateY(-8px);
   transition: transform var(--fb-speed) var(--fb-ease);
-  font-size: 13px;
+  font-size: 14px;
   color: var(--fn-body);
  }
  .entry.picked .pane {
   transform: none;
  }
  .toolbar {
+  position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -2376,16 +3394,30 @@
   font-size: 11.5px;
   color: var(--fn-muted);
  }
- .assignee-box {
-  margin: 10px 0 6px;
+ .assignee-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 20;
+  padding: 12px;
+  border: 1px solid var(--fn-border);
+  border-radius: 10px;
+  background: var(--fn-surface);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.18);
  }
  .copy {
   margin: 11px 0 6px;
-  color: var(--fn-body);
-  font-size: 13px;
+  color: var(--fn-ink);
+  font-size: 14px;
   line-height: 1.5;
   overflow-wrap: anywhere;
   --fn-markdown-surface: var(--fn-canvas);
+ }
+ @supports (color: contrast-color(red)) {
+  .copy {
+   color: contrast-color(var(--fn-surface));
+  }
  }
  .copy :global(p:first-child) {
   margin-top: 0;
@@ -2415,6 +3447,7 @@
   min-width: 0;
  }
  .story-thread {
+  position: relative;
   margin-top: 13px;
  }
  .story-thread:first-child {
@@ -2422,12 +3455,29 @@
   padding-top: 12px;
   margin-top: 10px;
  }
+ .story-thread.has-replies::before {
+  content: '';
+  position: absolute;
+  left: 12px;
+  top: 37px;
+  bottom: 0;
+  width: 2px;
+  border-radius: 999px;
+  background: var(--fn-border);
+  pointer-events: none;
+ }
+ .story-thread.has-replies:first-child::before {
+  top: 49px;
+ }
  .story-replies {
-  margin: 8px 0 0 12px;
-  padding-left: 12px;
-  border-left: 2px solid var(--fn-border);
+  margin: 10px 0 0 12px;
+  padding-left: 14px;
   display: grid;
   gap: 10px;
+ }
+ .story-thread:not(.has-replies) .story-replies {
+  border-left: 2px solid var(--fn-border);
+  padding-left: 12px;
  }
  .deleted-comment {
   display: block;
@@ -2442,21 +3492,30 @@
   align-items: center;
   border-radius: 6px;
   scroll-margin-top: 76px;
-  color: var(--fn-body);
+  color: var(--fn-ink);
   --fn-markdown-surface: var(--fn-canvas);
   transition: background 0.35s ease, box-shadow 0.35s ease;
+ }
+ @supports (color: contrast-color(red)) {
+  .story {
+   color: contrast-color(var(--fn-surface));
+  }
  }
  .story.nested {
   grid-template-columns: 22px minmax(0, 1fr);
   gap: 2px 8px;
  }
  .story.flash {
+  position: relative;
+  z-index: 1;
   background: color-mix(in srgb, var(--fn-focus) 20%, var(--fn-surface));
   box-shadow:
    0 0 0 6px color-mix(in srgb, var(--fn-focus) 20%, var(--fn-surface)),
    0 0 0 8px var(--fn-focus);
  }
  .story-avatar {
+  position: relative;
+  z-index: 1;
   grid-row: 1 / 3;
   align-self: start;
   margin-top: 1px;
@@ -2471,7 +3530,7 @@
   line-height: 1.45;
  }
  .story-head b {
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--fn-ink);
  }
@@ -2540,7 +3599,7 @@
  }
  .story .msg {
   grid-column: 2;
-  font-size: 12.5px;
+  font-size: 14px;
   line-height: 1.48;
   overflow-wrap: anywhere;
  }
@@ -2612,36 +3671,68 @@
  }
  @media (prefers-reduced-motion: reduce) {
   aside *,
-  .pin {
+  .pin,
+  .dock *,
+  .tools * {
    animation: none !important;
    transition: none !important;
   }
  }
  @media (max-width: 960px) {
-  header.extension-header {
-   grid-template-columns: minmax(0, 1fr) auto;
-   gap: 10px;
-  }
-  .header-right {
-   grid-column: 2;
-  }
-  nav {
-   grid-column: 1 / -1;
-   grid-row: 2;
-  }
   .viewer-main {
-   grid-template-columns: minmax(0, 1fr) 300px;
+   --side: 300px;
   }
  }
  @media (max-width: 720px) {
+  header.extension-header {
+   padding: 8px 12px;
+   gap: 8px;
+  }
+  .file-info {
+   gap: 8px;
+  }
+  .viewer-breadcrumb {
+   padding-left: 8px;
+   gap: 5px;
+  }
+  .crumb-root {
+   display: none;
+  }
+  .crumb-link,
+  .crumb-text {
+   max-width: 140px;
+  }
   .viewer-main {
-   grid-template-columns: minmax(0, 1fr);
+   --rail: 44px;
+   grid-template-columns: minmax(0, 1fr) var(--rail);
    grid-template-rows: minmax(0, 3fr) minmax(0, 2fr);
+  }
+  .viewer-main.clean {
+   grid-template-columns: minmax(0, 1fr) var(--rail);
+   grid-template-rows: minmax(0, 1fr);
+  }
+  .tools {
+   grid-column: 2;
+   grid-row: 1 / -1;
   }
   .workspace {
    padding: 16px;
   }
+  .workspace.has-dock {
+   padding: 14px 14px 66px;
+  }
+  .dock {
+   bottom: 10px;
+  }
+  .placing-hint.above-dock {
+   bottom: 58px;
+  }
+  .zoom-levels {
+   max-height: 210px;
+  }
   aside {
+   grid-column: 1;
+   grid-row: 2;
    --aside-pad: 16px;
    border: 0;
    border-top: 1px solid var(--fn-border);
@@ -2649,6 +3740,17 @@
   }
   .pin-connector {
    display: none;
+  }
+ }
+ @media (max-width: 480px) {
+  header.extension-header {
+   grid-template-columns: minmax(0, 1fr);
+   gap: 6px;
+  }
+  .header-right {
+   grid-column: 1;
+   grid-row: 2;
+   justify-self: end;
   }
  }
 </style>

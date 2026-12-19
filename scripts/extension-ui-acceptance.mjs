@@ -43,10 +43,14 @@ try {
       .filter(p=>p.email>message.after&&p.email.startsWith(message.query));
      return {guests:guests.slice(0,40),next:guests.length>40?guests[39].email:undefined};
     }
+    if(message.type==='react'){
+     if(window.failReaction)return {error:'Reaction unavailable'};
+     return {commentId:message.commentId,reactions:message.active?{thumbs_up:['u1']}:{}};
+    }
     if(message.type==='detail'){
      const mentionable=[{_id:'u1',username:'alex',email:'alex@example.test'}];
      if(mode==='plain')for(let i=0;i<40;i++)mentionable.push({_id:'z'+i,username:'zed'+i,email:'zed'+i+'@example.test'});
-     return {report:window.fixtureReport,comments:[],mentionable};
+     return {report:window.fixtureReport,comments:[{_id:'c1',body:'A comment'}],currentUserId:'u1',mentionable};
     }
     if(message.type==='refresh'&&window.failRefresh)throw Error('Refresh unavailable');
     if(message.type==='refresh')return {page:location.href,reports:[window.fixtureReport],projectName:'Fixture',projects:[{_id:'p1',name:'Fixture'},{_id:'p2',name:'Other'}],projectId:'p1',environment:'test'};
@@ -172,6 +176,26 @@ try {
   await page.waitForFunction(()=>window.feedbackShadow.querySelector('.pin:not(.draft-pin):not(.cursor-pin)'));
   await page.evaluate(()=>window.feedbackShadow.querySelector('.pin:not(.draft-pin):not(.cursor-pin)').click());
   await page.waitForFunction(()=>window.feedbackShadow.querySelector('.popover textarea'));
+  const react=fail=>page.evaluate(fail=>{
+   window.failReaction=fail;
+   const button=window.feedbackShadow.querySelector('.popover .reaction-btn');
+   button.focus();
+   window.reactionButton=button;
+   button.click();
+  },fail);
+  await react(true);
+  await page.waitForFunction(()=>window.feedbackShadow.querySelector('.popover .error')?.textContent==='Reaction unavailable');
+  assert.equal(await page.evaluate(()=>window.reactionButton.getAttribute('aria-pressed')),'false');
+  await react(false);
+  await page.waitForFunction(()=>window.reactionButton.getAttribute('aria-disabled')==='false');
+  assert.deepEqual(await page.evaluate(()=>({
+   focused:window.feedbackShadow.activeElement===window.reactionButton,
+   pressed:window.reactionButton.getAttribute('aria-pressed'),
+   count:window.reactionButton.textContent,error:!!window.feedbackShadow.querySelector('.popover .error'),
+   message:window.sent.filter(m=>m.type==='react').at(-1)
+  })),{focused:true,pressed:'true',count:'1',error:false,message:{type:'react',id:'r1',commentId:'c1',reaction:'thumbs_up',active:true}});
+  await react(false);
+  await page.waitForFunction(()=>window.reactionButton.getAttribute('aria-pressed')==='false'&&window.reactionButton.getAttribute('aria-disabled')==='false');
   assert.equal(await page.evaluate(()=>window.sent.some(message=>message.type==='update-screenshot')),false);
   const recapture=fail=>page.evaluate(fail=>{
    window.failCapture=fail;

@@ -155,10 +155,10 @@ test('dashboard routes render directly, preserve login destinations, and leave p
     assert.doesNotMatch(html,/<small class="report-meta[^>]* title=/);
     assert.ok(html.includes('aria-describedby="url-'+reportId+'"'));
     assert.match(html,/<span [^>]*role="tooltip"[^>]*>https:\/\/website\.test\/home<\/span>/);
-    assert.match(html,/<th[^>]*>Environment<\/th>/);
-    assert.match(html,/<td class="report-environment-cell[^"]*">(?:\s|<!--.*?-->)*<span [^>]*class="badge environment[^"]*">production<\/span>/);
+    assert.doesNotMatch(html,/<th[^>]*>Environment<\/th>/);
+    assert.doesNotMatch(html,/report-environment-cell/);
    }
-   if(path==='/inbox'||path.startsWith('/users/')||path===detail){
+   if(path===detail){
     assert.match(html,/<span [^>]*class="badge environment[^"]*">production<\/span>/,path+' shows the environment pill');
    }
    if(path.startsWith('/users/')){
@@ -179,7 +179,8 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    }
    if(path==='/inbox'){
     assert.match(html,/<header[^>]*class="[^"]*\bpage-header\b[\s\S]*?<h1>All feedback<\/h1>[\s\S]*?<form[^>]*class="[^"]*\bfilters\b[\s\S]*?<table[^>]*class="[^"]*\bfeedback-table\b/,'page title precedes filters which precede the feedback table');
-    assert.match(html,/<th[^>]*>Title<\/th>[\s\S]*?<th[^>]*>Date<\/th>[\s\S]*?<th[^>]*>Project<\/th>[\s\S]*?<th[^>]*>Environment<\/th>[\s\S]*?<th[^>]*>Status<\/th>[\s\S]*?<th[^>]*>Reported by<\/th>[\s\S]*?<th[^>]*>Assignees<\/th>/,'feedback table has expected columns in order');
+    assert.match(html,/<th[^>]*>Title<\/th>[\s\S]*?<th[^>]*>Date<\/th>[\s\S]*?<th[^>]*>Project<\/th>[\s\S]*?<th[^>]*>Status<\/th>[\s\S]*?<th[^>]*>Reported by<\/th>[\s\S]*?<th[^>]*>Assignees<\/th>/,'feedback table has expected columns in order');
+    assert.doesNotMatch(html,/aria-label="Environment filter"/,'inbox omits the environment filter');
     assert.ok(userWithAvatar.avatarUrl,'avatarUrl created');
     const escapedAvatar=userWithAvatar.avatarUrl.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
     const expectedName=(auth.user.name||auth.user.username||auth.user.email).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
@@ -217,9 +218,9 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    body:JSON.stringify({status:'resolved'})
   });
   assert.equal(viewRes.status,200);
-  assert.deepEqual((await viewRes.json()).feedbackView,{projectId:'',status:'resolved',assigneeId:'',q:'',environment:''});
+  assert.deepEqual((await viewRes.json()).feedbackView,{projectId:'',status:'resolved',assigneeId:'',q:''});
   const meAfterSave=await (await fetch(origin+'/api/me',{headers})).json();
-  assert.deepEqual(meAfterSave.user.feedbackView,{projectId:'',status:'resolved',assigneeId:'',q:'',environment:''});
+  assert.deepEqual(meAfterSave.user.feedbackView,{projectId:'',status:'resolved',assigneeId:'',q:''});
   const rememberedInbox=await (await fetch(origin+'/inbox',{headers})).text();
   assert.ok(rememberedInbox.includes('A resolved observation'),'/inbox applies saved feedback view from profile');
   assert.ok(!rememberedInbox.includes('A linked observation'),'/inbox excludes unresolved items when saved view is resolved');

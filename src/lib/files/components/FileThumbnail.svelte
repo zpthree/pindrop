@@ -10,32 +10,26 @@
  export let compact = false;
 
  let src: string | null = null;
- let loadedKey = '';
+ let sequence = 0;
+ $: loadThumbnail(fingerprint, mediaKind, localHandle, thumbnails);
 
- $: targetKey = localHandle ? `${fingerprint}:${mediaKind}` : '';
- $: if (targetKey && targetKey !== loadedKey) {
-  loadedKey = targetKey;
-  const cached = thumbnails.get(fingerprint);
-  if (cached) {
-   src = cached;
-  } else if (mediaKind === 'image' || mediaKind === 'pdf') {
-   src = null;
-   const requestedKey = targetKey;
-   void thumbnails.generate(fingerprint, mediaKind, localHandle!).then((url) => {
-    if (requestedKey === loadedKey) src = url;
-   });
-  } else {
-   src = null;
-  }
- } else if (!targetKey) {
-  loadedKey = '';
-  src = null;
+ function loadThumbnail(key: string, kind: FileMediaKind, handle: FileSystemFileHandle | undefined, cache: LocalThumbnailCache) {
+  const request = ++sequence;
+  src = handle ? cache.get(key) ?? null : null;
+  if (!handle || src || (kind !== 'image' && kind !== 'pdf')) return;
+  void cache.generate(key, kind, handle).then(url => {
+   if (sequence === request) src = url;
+  });
  }
 </script>
 
 <div class="thumb-box" class:compact class:has-image={Boolean(src)} data-kind={mediaKind}>
  {#if src}
-  <img {src} alt={name} loading="lazy" />
+  <img {src} alt={name} loading="lazy" onerror={(event) => {
+   const failed = event.currentTarget.getAttribute('src') || '';
+   thumbnails.evict(fingerprint, failed);
+   if (src === failed) src = null;
+  }} />
   {#if mediaKind === 'pdf'}
    <span class="thumb-type-tag">PDF</span>
   {/if}

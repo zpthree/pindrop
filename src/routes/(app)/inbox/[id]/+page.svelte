@@ -203,9 +203,11 @@
  async function toggleReaction(comment: Item, reaction: CommentReactionKey, active: boolean) {
   const id = selected._id;
   const commentId = comment._id;
-  const key = commentId + ':' + reaction;
+  const key = commentId;
   if (reactionBusy[key]) return;
-  const current = reactionOverrides[commentId] ?? comment.reactions;
+  const hadOverride = Object.hasOwn(reactionOverrides, commentId);
+  const previousOverride = reactionOverrides[commentId];
+  const current = hadOverride ? previousOverride : comment.reactions;
   reactionOverrides = {
    ...reactionOverrides,
    [commentId]: toggleReactionLocally(current, reaction, data.user._id, active)
@@ -219,15 +221,24 @@
    const updated = await api(`reports/${id}/comments/${commentId}/reactions`, 'POST', { reaction, active });
    if (id !== selected._id) return;
    reactionOverrides = { ...reactionOverrides, [commentId]: updated.reactions };
-   await invalidate('app:detail');
+   try {
+    await invalidate('app:detail');
+   } catch {
+    // Keep the server-confirmed reaction if refreshing the thread fails.
+    return;
+   }
    if (id === selected._id) {
     const { [commentId]: _done, ...rest } = reactionOverrides;
     reactionOverrides = rest;
    }
   } catch (cause) {
    if (id !== selected._id) return;
-   const { [commentId]: _reverted, ...rest } = reactionOverrides;
-   reactionOverrides = rest;
+   if (hadOverride) {
+    reactionOverrides = { ...reactionOverrides, [commentId]: previousOverride };
+   } else {
+    const { [commentId]: _reverted, ...rest } = reactionOverrides;
+    reactionOverrides = rest;
+   }
    reactionErrors = {
     ...reactionErrors,
     [commentId]: cause instanceof Error ? cause.message : 'Could not update reaction.'
@@ -272,6 +283,9 @@
       </a>
      {/if}
     </div>
+   </header>
+
+   <div class="detail-main">
     {#if selected.description}
      <div class="description">
       <CommentMarkdown
@@ -283,16 +297,17 @@
     {:else}
      <p class="description">No description provided.</p>
     {/if}
-   </header>
 
-   <div class="detail-main">
     <section class="detail-summary" aria-label="Feedback summary">
      {#if fileFeedback}
       <div class="folder-file-context">
        <div class="folder-file-row">
         <code>{fileContext?.relativePath || fileFeedback.relativePath}</code>
-        {#if localFileFeedback}
-         <span class="badge environment">Pinned on v{fileFeedback.revisionNumber ?? 1}</span>
+        {#if parentProof?.fileRevision}
+         <span class="badge environment">Revision {parentProof.fileRevision} of {parentProof.revisionCount}</span>
+        {/if}
+        {#if localFileFeedback && (!parentProof?.fileRevision || fileContext?.currentRevision > 1)}
+         <span class="badge environment">Pinned on {parentProof?.fileRevision ? 'local v' : 'v'}{fileFeedback.revisionNumber ?? 1}</span>
         {/if}
         {#if fileFeedback.pin?.pageNumber}
          <span class="badge environment">Page {fileFeedback.pin.pageNumber}</span>
@@ -329,7 +344,7 @@
       issueUrl={data.detail.guest?null:captureIssueUrl}
       projectId={selected.projectId}
       {widgetEnabled}
-      localFile={Boolean(fileViewerHref && !data.detail.guest)}
+      fileViewerHref={!data.detail.guest && fileFeedback && ['pdf', 'image', 'video'].includes(fileFeedback.mediaKind) ? fileViewerHref : ''}
      />
 
      <div class="reporter-line">
@@ -412,6 +427,7 @@
           <div class="comment-actions">
            <CommentReactions
             inline
+            disabled={Boolean(reactionBusy[c._id])}
             reactions={reactionOverrides[c._id] ?? c.reactions}
             currentUserId={data.user._id}
             {person}
@@ -673,10 +689,11 @@
  }
 
  .detail-header {
+  grid-column: 1;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  margin-bottom: 24px;
+  margin-bottom: 12px;
  }
 
  .detail-header-row {
@@ -702,7 +719,7 @@
   line-height: 1.2;
  }
 
- .detail-header .description {
+ .detail-main .description {
   --fn-markdown-surface: var(--fn-canvas);
   margin: 0;
  }
@@ -741,6 +758,8 @@
  }
 
  .detail-sidebar {
+  grid-column: 2;
+  grid-row: 2;
   position: sticky;
   top: 84px;
   padding: 0 24px;
@@ -1021,15 +1040,25 @@
  .message-heading .person-chip:hover { text-decoration: underline; }
 
  .bubble {
+  --fn-comment-bg: var(--fn-canvas);
   margin-top: 6px;
   padding: 14px 16px;
   border-radius: 12px;
   background: var(--fn-canvas);
+  color: var(--fn-ink);
   line-height: 1.6;
   transition: background 0.35s ease, outline-color 0.35s ease, box-shadow 0.35s ease;
  }
 
- .mine .bubble { background: var(--fn-soft); }
+ .mine .bubble {
+  --fn-comment-bg: var(--fn-soft);
+  background: var(--fn-soft);
+ }
+
+ @supports (color: contrast-color(red)) {
+  .bubble { color: contrast-color(var(--fn-canvas)); }
+  .mine .bubble { color: contrast-color(var(--fn-soft)); }
+ }
 
  .deleted { padding-left: 44px; }
 
@@ -1110,9 +1139,12 @@
  @media (max-width: 900px) {
   .detail-grid {
    grid-template-columns: minmax(0, 1fr);
+   grid-template-rows: auto;
   }
 
   .detail-sidebar {
+   grid-column: 1;
+   grid-row: auto;
    margin-top: 18px;
    position: static;
   }

@@ -11,6 +11,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { MongoClient, ObjectId } from 'mongodb';
+import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { Store } from '../src/lib/server/store.js';
 import { bundledExtensionOrigin } from '../src/lib/server/bundled-extension.js';
@@ -350,7 +351,13 @@ test('HTTP API: portal session, extension device token, and SSR render thumbs-up
 
   // SSR of issue detail renders the thumbs-up reaction button and count.
   const issueHtml = await (await fetch(`${origin}/inbox/${report._id}`, { headers: { Cookie: 'feedback_session=' + adminAuth.token } })).text();
-  assert.match(issueHtml, /aria-label="Remove thumbs up \(2\)"/);
+  assert.match(issueHtml, /aria-pressed="true" aria-label="Thumbs up"/);
+  assert.match(issueHtml, /class="reaction-count[^"]*">2<\/span>/);
+
+  const denied = await fetch(proofReactUrl, {
+   method: 'POST', headers: deviceHeaders, body: JSON.stringify({ reaction: 'thumbs_up', active: true })
+  });
+  assert.equal(denied.status, 403);
 
   // Proof comment reactions work over HTTP and render in SSR.
   const proofReact = await fetch(proofReactUrl, {
@@ -364,7 +371,8 @@ test('HTTP API: portal session, extension device token, and SSR render thumbs-up
    reactions: { thumbs_up: [String(adminAuth.user._id)] }
   });
   const proofHtml = await (await fetch(`${origin}/proofs/${proof._id}`, { headers: { Cookie: 'feedback_session=' + adminAuth.token } })).text();
-  assert.match(proofHtml, /aria-label="Remove thumbs up \(1\)"/);
+  assert.match(proofHtml, /aria-pressed="true" aria-label="Thumbs up"/);
+  assert.match(proofHtml, /class="reaction-count[^"]*">1<\/span>/);
 
   // Portal session removes its reaction.
   const unreact = await fetch(reportReactUrl, {
@@ -378,7 +386,11 @@ test('HTTP API: portal session, extension device token, and SSR render thumbs-up
    reactions: { thumbs_up: [String(member._id)] }
   });
  } finally {
-  app.kill('SIGTERM');
+  if (app.exitCode === null && app.signalCode === null) {
+   const exited = once(app, 'exit');
+   app.kill('SIGTERM');
+   await exited;
+  }
   await client.close();
   await mongo.stop();
  }

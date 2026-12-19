@@ -10,6 +10,7 @@
  export let retain = false;
  export let ready: (number: number, canvas: HTMLCanvasElement | null) => void;
  export let visible: (number: number, ratio: number) => void;
+ export let sized: ((number: number, width: number, height: number) => void) | undefined = undefined;
  export let place: (position: PinPosition, number: number) => void;
  export let failed: (message: string) => void;
 
@@ -25,14 +26,26 @@
  let destroyed = false;
 
  $: needed = near || retain;
- $: if (needed) void render(zoom);
- else release();
+ let pageDoc = doc;
+ let pageNumber = number;
+ $: updatePage(doc, number, zoom, needed);
+
+ function updatePage(nextDoc: PDFDocumentProxy, nextNumber: number, scale: number, needed: boolean) {
+  if (pageDoc !== nextDoc || pageNumber !== nextNumber) {
+   release();
+   pageDoc = nextDoc;
+   pageNumber = nextNumber;
+   width = 600;
+   height = 800;
+  }
+  if (needed) void render(scale);
+  else release();
+ }
 
  function release() {
   version++;
   task?.cancel();
-  task = undefined;
-  if (rendered) ready(number, null);
+  if (rendered) ready(pageNumber, null);
   rendered = false;
   if (canvas) {
    canvas.width = 0;
@@ -57,6 +70,7 @@
    const natural = page.getViewport({ scale: 1 });
    width = natural.width;
    height = natural.height;
+   sized?.(number, width, height);
    const viewport = page.getViewport({ scale });
    const ratio = Math.min(window.devicePixelRatio || 1, 2, 3000 / Math.max(viewport.width, viewport.height));
    if (!canvas) return;
@@ -64,13 +78,18 @@
    canvas.height = Math.round(viewport.height * ratio);
    const ctx = canvas.getContext('2d');
    if (!ctx) return;
-   task = page.render({
+   const rendering = page.render({
     canvas,
     canvasContext: ctx,
     viewport,
     transform: [ratio, 0, 0, ratio, 0, 0]
    });
-   await task.promise;
+   task = rendering;
+   try {
+    await rendering.promise;
+   } finally {
+    if (task === rendering) task = undefined;
+   }
    if (current === version && !destroyed) {
     rendered = true;
     ready(number, canvas);
@@ -95,6 +114,7 @@
  function click(event: MouseEvent) {
   if (!placing || !rendered) return;
   const rect = sheet.getBoundingClientRect();
+  if (!(rect.width > 0 && rect.height > 0)) return;
   const clamp = (value: number) => Math.max(0, Math.min(1, value));
   place(
    {
@@ -127,9 +147,7 @@
 
  onDestroy(() => {
   destroyed = true;
-  version++;
-  task?.cancel();
-  ready(number, null);
+  release();
  });
 </script>
 
@@ -154,7 +172,6 @@
   position: relative;
   margin: 0 auto 24px;
   background: white;
-  box-shadow: 0 3px 18px #0003;
   flex-shrink: 0;
  }
  .placing {

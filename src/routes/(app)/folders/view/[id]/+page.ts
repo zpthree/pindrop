@@ -18,6 +18,7 @@ export const load: PageLoad = async ({ fetch, params, url, depends, parent }) =>
 
  return {
   file,
+  history: detail.history || [],
   connection: detail.connection ?? null,
   proof: detail.proof ?? null,
   project: detail.project ?? null,

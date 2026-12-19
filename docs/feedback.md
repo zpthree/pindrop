@@ -42,9 +42,25 @@ Each emailed link includes the recipient's email to prefill the form. When visit
 
 Revoke a link under **Organization settings → Review guides**. Removing a teammate does not revoke a shared link. Removing an upload from a draft or letting a guide expire leaves the stored file in MongoDB.
 
+## Add a file revision
+
+In **Pages & files** on an open proof, select **Add revision** beside an upload or connected file. You can also do this in the file viewer. If the file already has revisions, select its revision number.
+
+- **Choose existing file** groups another file on the proof with the original. Admins can also search uploads from the same project.
+- **Upload revision** lets an admin upload a new image or PDF up to 10 MiB. The filename can change.
+- **Connect local file** uses a file on your computer or shared drive without uploading it. This requires a browser with file picker access, such as Chrome or Edge.
+
+Confirm the new revision. The proof shows the latest file and counts issues across all its revisions. Select the revision number to open an earlier file. Connected files still need to be available on your drive for a preview. Changes at the same path continue to appear in the local file's version menu.
+
+The **Feedback** sidebar defaults to **All comments**. Each thread shows its revision number. Expand a thread to read or reply while keeping the current file on screen. Choose **See in revision** to open the original file with that thread selected. Only pins for the open file appear on the preview.
+
+Choose **Current revision** to see just the threads on the file you’re viewing, even when you open an earlier revision. **Show resolved** works with either filter.
+
+Active review guides show only the latest upload for this file. Choosing a local revision removes the previous upload from those guides. Connect a local file only when the team can review it in the workspace.
+
 ## Work through the inbox
 
-**All feedback** starts with unresolved reports. Filter by project, status, assignee, environment, or title. Open a report to comment, assign it, or change its status. Use **All statuses** to find a resolved report.
+**All feedback** starts with unresolved reports. Filter by project, status, assignee, or title. Open a report to comment, assign it, or change its status. Use **All statuses** to find a resolved report.
 
 Set your username in **Profile settings → Profile**. Type `@` in a comment and select a teammate to notify them. Existing mentions stay linked if someone changes their username.
 
@@ -66,7 +82,7 @@ Each website screenshot keeps the marker at its captured position. Compare hides
 
 ## Chrome extension
 
-The optional extension supports sign-in only on a development server with `PRIVATE_DEV_SETUP=true` and `APP_ENV=development` (the default when unset). The [local preview](../README.md#run-locally) supplies these settings. Staging, test, and production environments disable extension sign-in.
+The [local preview](../README.md#run-locally) enables the bundled extension with `PRIVATE_DEV_SETUP=true` and `APP_ENV=development` on a development server. For other deployments, set `CHROME_EXTENSION_IDS` to a comma-separated list of trusted Chrome extension IDs. Only listed extensions can sign in outside private development.
 
 1. Start the local preview. In another terminal, run `npm run build:extension` from the repository root.
 2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select `extension/dist/`.

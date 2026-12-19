@@ -85,16 +85,18 @@ endobj
  const reviewer=await browser.newContext();const reviewPage=await reviewer.newPage();await reviewPage.goto(guide);const links=reviewPage.locator('main ol a');
  assert.deepEqual(await links.allTextContents(),['Homepage concept','Brochure.pdf']);
  const imageLink=await links.nth(0).getAttribute('href'),pdfLink=await links.nth(1).getAttribute('href');
- await reviewPage.goto(origin+imageLink);await reviewPage.getByRole('heading',{name:'Homepage concept'}).waitFor();await reviewPage.locator('img').waitFor();assert.ok(await reviewPage.locator('img').evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth>0));
- assert.equal(await reviewPage.getByLabel('Email',{exact:true}).inputValue(),'reviewer@example.test');await reviewPage.getByLabel('Summary',{exact:true}).fill('Image browser review');await reviewPage.getByLabel('Details',{exact:true}).fill('Please update the heading');await reviewPage.waitForLoadState('networkidle');
+ await reviewPage.goto(origin+imageLink);await reviewPage.getByRole('heading',{name:'Homepage concept',level:1}).waitFor();await reviewPage.locator('.image-sheet img').waitFor();assert.ok(await reviewPage.locator('.image-sheet img').evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth>0));
+ assert.equal(await reviewPage.getByLabel('Email',{exact:true}).inputValue(),'reviewer@example.test');await reviewPage.getByLabel('Add as a separate issue').check();await reviewPage.getByLabel('Summary',{exact:true}).fill('Image browser review');await reviewPage.getByLabel('Details',{exact:true}).fill('Please update the heading');await reviewPage.waitForLoadState('networkidle');
  await reviewPage.locator('form').evaluate((form:HTMLFormElement)=>{form.requestSubmit();form.requestSubmit();});
- await reviewPage.getByRole('status').waitFor();
+ await reviewPage.getByText('Your feedback has been sent to the team.',{exact:true}).waitFor();
  assert.equal(await store.db.collection('reports').countDocuments({title:'Image browser review'}),1);
- await reviewPage.goto(origin+pdfLink);await reviewPage.getByText('Page 1 of 1',{exact:true}).waitFor();await reviewPage.getByRole('status').waitFor({state:'hidden'});const [red,green,blue]=await reviewPage.locator('canvas').evaluate((canvas:HTMLCanvasElement)=>Array.from(canvas.getContext('2d')!.getImageData(canvas.width/2,canvas.height/2,1,1).data));
+ await reviewPage.goto(origin+pdfLink);await reviewPage.getByLabel('Page number',{exact:true}).waitFor();
+ await reviewPage.getByText('Loading page 1…',{exact:true}).waitFor({state:'hidden'});
+ const [red,green,blue]=await reviewPage.locator('canvas').evaluate((canvas:HTMLCanvasElement)=>Array.from(canvas.getContext('2d')!.getImageData(canvas.width/2,canvas.height/2,1,1).data));
  assert.ok(red>240&&green<15&&blue<15,'JPEG 2000 image rendered in the uploaded PDF');
  const source=new URL(await reviewPage.getByRole('link',{name:'Open original file'}).getAttribute('href'),origin).pathname+new URL(reviewPage.url()).search;const response=await reviewer.request.get(origin+source);assert.equal(response.status(),200);assert.equal(response.headers()['content-type'],'application/pdf');assert.deepEqual(await response.body(),pdf);
 
- assert.equal(await reviewPage.getByLabel('Email',{exact:true}).inputValue(),'reviewer@example.test');await reviewPage.getByLabel('Summary',{exact:true}).fill('PDF browser review');await reviewPage.getByRole('button',{name:'Send feedback',exact:true}).click();await reviewPage.getByRole('status').waitFor();
+ assert.equal(await reviewPage.getByLabel('Email',{exact:true}).inputValue(),'reviewer@example.test');await reviewPage.getByLabel('Add as a separate issue').check();await reviewPage.getByLabel('Summary',{exact:true}).fill('PDF browser review');await reviewPage.getByRole('button',{name:'Send feedback',exact:true}).click();await reviewPage.getByText('Your feedback has been sent to the team.',{exact:true}).waitFor();
  await page.goto(origin+'/inbox');await page.getByText('Image browser review',{exact:true}).waitFor();await page.getByText('PDF browser review',{exact:true}).waitFor();
  await page.goto(origin+'/settings/reviews',{waitUntil:'networkidle'});
  const guideRow=page.locator('.settings-list-row').filter({hasText:'Brochure.pdf'});
@@ -107,7 +109,9 @@ endobj
  const privateFile=await context.newPage(),consent=await context.newPage();
  await privateFile.goto(origin+new URL(pdfLink,origin).pathname,{waitUntil:'networkidle'});
  await privateFile.locator('canvas').first().waitFor();
- await privateFile.getByLabel('Summary').fill('Private draft');
+ await privateFile.getByRole('button',{name:'Drop pin',exact:true}).click();
+ await privateFile.locator('canvas').first().click();
+ await privateFile.getByLabel('Title',{exact:true}).fill('Private draft');
  const callback='https://client.example.test/callback';
  const registration=await registerClient(store,{client_name:'Test consent',redirect_uris:[callback]});
  const params=new URLSearchParams({client_id:registration.client_id,response_type:'code',redirect_uri:callback,code_challenge:'a'.repeat(43),code_challenge_method:'S256'});
@@ -117,7 +121,7 @@ endobj
  await page.getByRole('menuitem',{name:'Log out'}).click();
  await consent.waitForURL(/\/login\?next=/);
  await privateFile.getByText('Sign in to an organization.',{exact:false}).first().waitFor({timeout:6000});
- assert.equal(await privateFile.locator('canvas,textarea,input[name=title]').count(),0);
+ assert.equal(await privateFile.locator('canvas,textarea,.draft-form input').count(),0);
  assert.equal(await reviewPage.locator('canvas').count(),1);
  console.log('PASS: logout clears private preview, form and OAuth consent');
  console.log('PASS: image and PDF uploads, review guide, anonymous image preview, PDF bytes, feedback forms and inbox delivery');

@@ -50,7 +50,7 @@ export type CachedManifestRecord = {
 };
 
 export const HANDLES_DB_NAME = 'pindrop-folder-handles';
-export const HANDLES_DB_VERSION = 2;
+export const HANDLES_DB_VERSION = 3;
 export const STORE_HANDLES = 'projectHandles';
 export const STORE_MANIFESTS = 'cachedManifests';
 export const STORE_PENDING_FEEDBACK = 'pendingFeedback';
@@ -84,13 +84,13 @@ export async function pickReadOnlyDirectory(): Promise<ReadableDirectoryHandle> 
  }).showDirectoryPicker({ id: 'pindrop-project-folder', mode: 'read' });
 }
 
-export async function pickReadOnlyFiles(): Promise<FileSystemFileHandle[]> {
+export async function pickReadOnlyFiles(multiple = true): Promise<FileSystemFileHandle[]> {
  if (!isFilePickerSupported()) {
   throw new Error('Your browser does not support the File System Access file picker.');
  }
  return (window as unknown as {
   showOpenFilePicker: (options?: { id?: string; multiple?: boolean; excludeAcceptAllOption?: boolean }) => Promise<FileSystemFileHandle[]>;
- }).showOpenFilePicker({ id: 'pindrop-proof-files', multiple: true });
+ }).showOpenFilePicker({ id: 'pindrop-proof-files', multiple });
 }
 
 export async function queryHandlePermission(handle: ReadableFileSystemHandle): Promise<FsPermissionState> {
@@ -148,7 +148,7 @@ export function openHandlesDb(): Promise<IDBDatabase> {
    return;
   }
   const request = indexedDB.open(HANDLES_DB_NAME, HANDLES_DB_VERSION);
-  request.onupgradeneeded = () => {
+  request.onupgradeneeded = (event) => {
    const db = request.result;
    if (!db.objectStoreNames.contains(STORE_HANDLES)) {
     db.createObjectStore(STORE_HANDLES, { keyPath: 'key' });
@@ -156,14 +156,54 @@ export function openHandlesDb(): Promise<IDBDatabase> {
    if (!db.objectStoreNames.contains(STORE_MANIFESTS)) {
     db.createObjectStore(STORE_MANIFESTS, { keyPath: 'key' });
    }
-   if (!db.objectStoreNames.contains(STORE_PENDING_FEEDBACK)) {
-    const store = db.createObjectStore(STORE_PENDING_FEEDBACK, { keyPath: 'id' });
-    store.createIndex('byProject', ['organizationId', 'projectId'], { unique: false });
+   const store = db.objectStoreNames.contains(STORE_PENDING_FEEDBACK)
+    ? request.transaction!.objectStore(STORE_PENDING_FEEDBACK)
+    : db.createObjectStore(STORE_PENDING_FEEDBACK, { keyPath: 'id' });
+   if (store.indexNames.contains('byProject')) store.deleteIndex('byProject');
+   if (event.oldVersion > 0 && event.oldVersion < 3) {
+    const cursorReq = store.openCursor();
+    cursorReq.onsuccess = () => {
+     const cursor = cursorReq.result;
+     if (!cursor) return;
+     const val = cursor.value as { userId?: unknown } | undefined;
+     if (typeof val?.userId !== 'string' || !val.userId) cursor.delete();
+     cursor.continue();
+    };
+   }
+   if (!store.indexNames.contains('byUserProject')) {
+    store.createIndex('byUserProject', ['organizationId', 'userId', 'projectId']);
    }
   };
-  request.onsuccess = () => resolve(request.result);
+  let blocked = false;
+  request.onblocked = () => {
+   blocked = true;
+   reject(new Error('Close other tabs to finish updating local file storage.'));
+  };
+  request.onsuccess = () => {
+   const db = request.result;
+   db.onversionchange = () => db.close();
+   if (blocked) db.close();
+   else resolve(db);
+  };
   request.onerror = () => reject(request.error ?? new Error('Could not open IndexedDB'));
  });
+}
+
+export async function runStoreRequest<T>(
+ name: string, mode: IDBTransactionMode, operation: (store: IDBObjectStore) => IDBRequest<T>
+): Promise<T> {
+ const db = await openHandlesDb();
+ try {
+  return await new Promise<T>((resolve, reject) => {
+   const tx = db.transaction(name, mode);
+   const request = operation(tx.objectStore(name));
+   const fail = () => reject(request.error ?? tx.error ?? new Error('Local storage transaction failed.'));
+   request.onerror = tx.onerror = tx.onabort = fail;
+   tx.oncomplete = () => resolve(request.result);
+  });
+ } finally {
+  db.close();
+ }
 }
 
 export async function saveDirectoryHandle(
@@ -184,14 +224,7 @@ export async function saveDirectoryHandle(
   ...(lastScannedAt ? { lastScannedAt } : {})
  };
  try {
-  const db = await openHandlesDb();
-  await new Promise<void>((resolve, reject) => {
-   const tx = db.transaction(STORE_HANDLES, 'readwrite');
-   tx.objectStore(STORE_HANDLES).put(record);
-   tx.oncomplete = () => resolve();
-   tx.onerror = () => reject(tx.error ?? new Error('Failed to store folder handle'));
-  });
-  db.close();
+  await runStoreRequest(STORE_HANDLES, 'readwrite', store => store.put(record));
  } catch {
   // Persisting to IndexedDB is best-effort (e.g. private browsing restrictions).
  }
@@ -203,14 +236,7 @@ export async function loadDirectoryHandle(
  projectId: string
 ): Promise<StoredFolderRecord | null> {
  try {
-  const db = await openHandlesDb();
-  const record = await new Promise<StoredFolderRecord | undefined>((resolve, reject) => {
-   const tx = db.transaction(STORE_HANDLES, 'readonly');
-   const req = tx.objectStore(STORE_HANDLES).get(folderKey(organizationId, projectId));
-   req.onsuccess = () => resolve(req.result as StoredFolderRecord | undefined);
-   req.onerror = () => reject(req.error);
-  });
-  db.close();
+  const record = await runStoreRequest(STORE_HANDLES, 'readonly', store => store.get(folderKey(organizationId, projectId)));
   return record ?? null;
  } catch {
   return null;
@@ -225,18 +251,11 @@ export async function touchDirectoryScanTime(
  const existing = await loadDirectoryHandle(organizationId, projectId);
  if (!existing) return;
  try {
-  const db = await openHandlesDb();
-  await new Promise<void>((resolve, reject) => {
-   const tx = db.transaction(STORE_HANDLES, 'readwrite');
-   tx.objectStore(STORE_HANDLES).put({
-    ...existing,
-    lastScannedAt: timestamp,
-    lastKnownOnlineAt: timestamp
-   });
-   tx.oncomplete = () => resolve();
-   tx.onerror = () => reject(tx.error ?? new Error('Failed to update folder handle'));
-  });
-  db.close();
+  await runStoreRequest(STORE_HANDLES, 'readwrite', store => store.put({
+   ...existing,
+   lastScannedAt: timestamp,
+   lastKnownOnlineAt: timestamp
+  }));
  } catch {
   // Ignore best-effort metadata update failures.
  }
@@ -244,14 +263,7 @@ export async function touchDirectoryScanTime(
 
 export async function removeDirectoryHandle(organizationId: string, projectId: string): Promise<void> {
  try {
-  const db = await openHandlesDb();
-  await new Promise<void>((resolve, reject) => {
-   const tx = db.transaction(STORE_HANDLES, 'readwrite');
-   tx.objectStore(STORE_HANDLES).delete(folderKey(organizationId, projectId));
-   tx.oncomplete = () => resolve();
-   tx.onerror = () => reject(tx.error);
-  });
-  db.close();
+  await runStoreRequest(STORE_HANDLES, 'readwrite', store => store.delete(folderKey(organizationId, projectId)));
  } catch {
   // Ignore cleanup errors when IndexedDB is unavailable.
  }
@@ -264,7 +276,6 @@ export async function saveCachedManifest(
  files: ProjectFileRecord[]
 ): Promise<void> {
  try {
-  const db = await openHandlesDb();
   const record: CachedManifestRecord = {
    key: folderKey(organizationId, projectId),
    organizationId,
@@ -273,13 +284,7 @@ export async function saveCachedManifest(
    files,
    cachedAt: Date.now()
   };
-  await new Promise<void>((resolve, reject) => {
-   const tx = db.transaction(STORE_MANIFESTS, 'readwrite');
-   tx.objectStore(STORE_MANIFESTS).put(record);
-   tx.oncomplete = () => resolve();
-   tx.onerror = () => reject(tx.error);
-  });
-  db.close();
+  await runStoreRequest(STORE_MANIFESTS, 'readwrite', store => store.put(record));
  } catch {
   // Best-effort offline cache.
  }
@@ -291,22 +296,21 @@ export async function probeConnectionAccess(record: StoredConnectionHandleRecord
  }
  const handles = record.fileHandles || [];
  if (!handles.length) return { ok: false, state: 'drive_disconnected', reason: 'No local file handles stored.' };
+ let failure: DirectoryAccessProbe = { ok: false, state: 'drive_disconnected', reason: 'Selected files are currently unreachable.' };
  for (const handle of handles) {
-  const perm = await queryHandlePermission(handle as ReadableFileSystemHandle);
-  if (perm === 'prompt') return { ok: false, state: 'needs_permission' };
-  if (perm === 'denied') return { ok: false, state: 'denied' };
+  const perm = await queryHandlePermission(handle);
+  if (perm !== 'granted') {
+   if (failure.state !== 'denied') failure = { ok: false, state: perm === 'prompt' ? 'needs_permission' : 'denied' };
+   continue;
+  }
+  try {
+   await handle.getFile();
+   return { ok: true, state: 'connected' };
+  } catch (cause) {
+   if (classifyDirectoryError(cause) === 'denied') failure = { ok: false, state: 'denied' };
+  }
  }
- try {
-  await handles[0].getFile();
-  return { ok: true, state: 'connected' };
- } catch (cause) {
-  const state = classifyDirectoryError(cause);
-  return {
-   ok: false,
-   state,
-   reason: (cause as { message?: string })?.message || 'Selected files are currently unreachable.'
-  };
- }
+ return failure;
 }
 
 export async function requestConnectionPermission(record: StoredConnectionHandleRecord): Promise<FsPermissionState> {
@@ -348,14 +352,7 @@ export async function saveConnectionHandle(
   ...(input.lastScannedAt ? { lastScannedAt: input.lastScannedAt } : {})
  };
  try {
-  const db = await openHandlesDb();
-  await new Promise<void>((resolve, reject) => {
-   const tx = db.transaction(STORE_HANDLES, 'readwrite');
-   tx.objectStore(STORE_HANDLES).put(record);
-   tx.oncomplete = () => resolve();
-   tx.onerror = () => reject(tx.error ?? new Error('Failed to store connection handle'));
-  });
-  db.close();
+  await runStoreRequest(STORE_HANDLES, 'readwrite', store => store.put(record));
  } catch {}
  return record;
 }
@@ -365,14 +362,7 @@ export async function loadConnectionHandle(
  connectionId: string
 ): Promise<StoredConnectionHandleRecord | null> {
  try {
-  const db = await openHandlesDb();
-  const record = await new Promise<StoredConnectionHandleRecord | undefined>((resolve, reject) => {
-   const tx = db.transaction(STORE_HANDLES, 'readonly');
-   const req = tx.objectStore(STORE_HANDLES).get(connectionKey(organizationId, connectionId));
-   req.onsuccess = () => resolve(req.result as StoredConnectionHandleRecord | undefined);
-   req.onerror = () => reject(req.error);
-  });
-  db.close();
+  const record = await runStoreRequest(STORE_HANDLES, 'readonly', store => store.get(connectionKey(organizationId, connectionId)));
   return record ?? null;
  } catch {
   return null;
@@ -381,14 +371,7 @@ export async function loadConnectionHandle(
 
 export async function removeConnectionHandle(organizationId: string, connectionId: string): Promise<void> {
  try {
-  const db = await openHandlesDb();
-  await new Promise<void>((resolve, reject) => {
-   const tx = db.transaction(STORE_HANDLES, 'readwrite');
-   tx.objectStore(STORE_HANDLES).delete(connectionKey(organizationId, connectionId));
-   tx.oncomplete = () => resolve();
-   tx.onerror = () => reject(tx.error);
-  });
-  db.close();
+  await runStoreRequest(STORE_HANDLES, 'readwrite', store => store.delete(connectionKey(organizationId, connectionId)));
  } catch {}
 }
 
@@ -397,14 +380,7 @@ export async function loadCachedManifest(
  projectId: string
 ): Promise<CachedManifestRecord | null> {
  try {
-  const db = await openHandlesDb();
-  const record = await new Promise<CachedManifestRecord | undefined>((resolve, reject) => {
-   const tx = db.transaction(STORE_MANIFESTS, 'readonly');
-   const req = tx.objectStore(STORE_MANIFESTS).get(folderKey(organizationId, projectId));
-   req.onsuccess = () => resolve(req.result as CachedManifestRecord | undefined);
-   req.onerror = () => reject(req.error);
-  });
-  db.close();
+  const record = await runStoreRequest(STORE_MANIFESTS, 'readonly', store => store.get(folderKey(organizationId, projectId)));
   return record ?? null;
  } catch {
   return null;

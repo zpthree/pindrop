@@ -159,6 +159,23 @@ test('navigation restores pin visibility, without activating unrelated sites or 
  let count=w.messages.length;w.navigate('https://other.test/');await w.complete();assert.equal(w.messages.length,count);
  w.setActive(2);await w.complete();assert.equal(w.messages.length,count);
 });
+test('react posts the requested comment toggle and refuses reports on another site',async()=>{
+ const w=await worker([
+  {_id:'a',page:'https://project.test/a',projectId:'p1'},
+  {_id:'c',page:'https://other.test/a',projectId:'p1'}
+ ]);
+ await w.activate();
+ const react=(id:string,active:boolean)=>w.send({type:'react',id,commentId:'c/1',reaction:'thumbs_up',active},1);
+ for(const active of [true,false]){
+  await react('a',active);
+  const request=w.requests.at(-1);
+  assert.equal(request.url,'https://portal.test/api/reports/a/comments/c%2F1/reactions');
+  assert.equal(request.options.method,'POST');
+  assert.deepEqual(JSON.parse(request.options.body),{reaction:'thumbs_up',active});
+ }
+ assert.match((await react('c',true)).error,/not on this website/);
+ assert.equal(w.requests.filter((request:any)=>request.url.endsWith('/reactions')).length,2);
+});
 test('mention searches stay on the active site and project and use the report endpoint',async()=>{
  const w=await worker([
   {_id:'a',page:'https://project.test/a',projectId:'p1'},
