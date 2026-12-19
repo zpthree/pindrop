@@ -81,19 +81,26 @@
        <div class="rc-text">
         <CommentMarkdown linkImages={!!item.apiSubmitted} docId={'rc-' + item._id} body={item.body} mentions={item.mentions || []} />
        </div>
-       <div class="rc-meta">
-        <span>Requested by <strong>{person(item.authorId)}</strong></span>
-        <span>·</span>
-        <time datetime={item.createdAt}>{formatDate(item.createdAt)}</time>
-        {#if isDone && item.changeResolvedBy}
+       <div class="rc-footer">
+        <div class="rc-meta">
+         <span>Requested by <strong>{person(item.authorId)}</strong></span>
          <span>·</span>
-         <span>Marked done by <strong>{person(item.changeResolvedBy)}</strong></span>
-        {/if}
+         <time datetime={item.createdAt}>{formatDate(item.createdAt)}</time>
+         {#if isDone && item.changeResolvedBy}
+          <span>·</span>
+          <span>Marked done by <strong>{person(item.changeResolvedBy)}</strong></span>
+         {/if}
+        </div>
+        <button
+         type="button"
+         class="secondary rc-jump"
+         title="Show comment in thread"
+         onclick={() => onJump(item._id)}
+        >
+         Show
+        </button>
        </div>
       </div>
-      <button type="button" class="secondary rc-jump" onclick={() => onJump(item._id)}>
-       Comment
-      </button>
      </li>
     {/each}
    </ul>
@@ -200,7 +207,7 @@
 
  .rc-row {
   display: grid;
-  grid-template-columns: 20px minmax(0, 1fr) auto;
+  grid-template-columns: 20px minmax(0, 1fr);
   gap: 10px;
   align-items: start;
   padding: 10px 12px;
@@ -255,17 +262,26 @@
   color: var(--fn-muted);
  }
 
+ .rc-footer {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+ }
+
  .rc-meta {
   display: flex;
   align-items: center;
   gap: 6px;
   flex-wrap: wrap;
-  margin-top: 4px;
+  min-width: 0;
   font-size: 11px;
   color: var(--fn-muted);
  }
 
  button.rc-jump {
+  flex: none;
   padding: 4px 8px;
   font-size: 12px;
   white-space: nowrap;
