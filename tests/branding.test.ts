@@ -15,7 +15,8 @@ import {
  brandingThemeCss,
  contrastRatio,
  deriveBrandPalette,
- normalizeHexColor
+ normalizeHexColor,
+ relativeLuminance
 } from '../src/lib/branding.js';
 import { validateBrandAsset } from '../src/lib/server/branding-assets.js';
 
@@ -49,6 +50,12 @@ test('branding color helpers normalize hex values, enforce contrast, and produce
   assert.equal(palette.dark['--fn-accent'], hex);
   assert.ok(contrastRatio(palette.light['--fn-accent-ink'], palette.light['--fn-surface']) >= 4.5, `light contrast for ${hex}`);
   assert.ok(contrastRatio(palette.dark['--fn-accent-ink'], palette.dark['--fn-surface']) >= 4.5, `dark contrast for ${hex}`);
+  assert.ok(relativeLuminance(palette.dark['--fn-surface']) < 0.01, `dark surface stays near-black for ${hex}`);
+  for (const token of ['--fn-canvas', '--fn-surface', '--fn-soft', '--fn-border'] as const) {
+   const n = parseInt(palette.dark[token].slice(1), 16);
+   const channels = [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+   assert.ok(Math.max(...channels) - Math.min(...channels) <= 4, `dark ${token} keeps subtle primary tint for ${hex}`);
+  }
  }
 
  assert.equal(brandingThemeCss(DEFAULT_BRANDING.accentColor), '');

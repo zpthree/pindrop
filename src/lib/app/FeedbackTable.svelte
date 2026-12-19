@@ -81,7 +81,6 @@
      <th scope="col" class="col-title">Title</th>
      <th scope="col" class="col-date">Date</th>
      <th scope="col" class="col-project">Project</th>
-     <th scope="col" class="col-environment">Environment</th>
      <th scope="col" class="col-status">Status</th>
      <th scope="col" class="col-reporter">Reported by</th>
      <th scope="col" class="col-assignee">Assignees</th>
@@ -113,9 +112,6 @@
       </th>
       <td class="report-date-cell"><time datetime={report.createdAt}>{formatDate(report.createdAt)}</time></td>
       <td class="report-project-cell"><span class="report-project">{projectName(projects, report.projectId)}</span></td>
-      <td class="report-environment-cell">
-       {#if report.environment}<span title={report.environment} class="badge environment">{report.environment}</span>{:else}—{/if}
-      </td>
       <td class="report-status-cell">
        <div class="report-status-stack">
         <StatusBadge status={report.status} />

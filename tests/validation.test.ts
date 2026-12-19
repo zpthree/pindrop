@@ -51,12 +51,13 @@ test('feedbackViewInput normalizes and validates saved feedback filters',()=>{
  assert.equal(feedbackViewInput(undefined),null);
  assert.equal(feedbackViewInput(null),null);
  assert.equal(feedbackViewInput({}),null);
- assert.equal(feedbackViewInput({projectId:'',status:'unresolved',assigneeId:'',q:'   ',environment:''}),null);
- assert.deepEqual(feedbackViewInput({projectId:' 123 ',status:'in_progress',assigneeId:' 456 ',q:' button ',environment:' staging '}),{
-  projectId:'123',status:'in_progress',assigneeId:'456',q:'button',environment:'staging'
+ assert.equal(feedbackViewInput({environment:'staging'}),null);
+ assert.equal(feedbackViewInput({projectId:'',status:'unresolved',assigneeId:'',q:'   '}),null);
+ assert.deepEqual(feedbackViewInput({projectId:' 123 ',status:'in_progress',assigneeId:' 456 ',q:' button '}),{
+  projectId:'123',status:'in_progress',assigneeId:'456',q:'button'
  });
- assert.deepEqual(feedbackViewInput({status:'all'}),{projectId:'',status:'all',assigneeId:'',q:'',environment:''});
- for(const bad of [[],'bad',{status:'invalid'},{projectId:123},{q:'x'.repeat(201)},{environment:'x'.repeat(101)}]){
+ assert.deepEqual(feedbackViewInput({status:'all'}),{projectId:'',status:'all',assigneeId:'',q:''});
+ for(const bad of [[],'bad',{status:'invalid'},{projectId:123},{q:'x'.repeat(201)}]){
   assert.throws(()=>feedbackViewInput(bad));
  }
 });

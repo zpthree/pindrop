@@ -1,5 +1,5 @@
 <script lang="ts">
- import { tick } from 'svelte';
+ import { onMount, tick } from 'svelte';
  import UserAvatar from '#lib/UserAvatar.svelte';
 
  type Person = Record<string, any>;
@@ -11,6 +11,8 @@
  export let canAddRequiredApprover = true;
  export let disabled = false;
  export let max = 20;
+ export let inlineMenu = false;
+ export let onClose: (() => void) | undefined = undefined;
  export let onChange: (nextIds: string[]) => void | Promise<void>;
  export let onToggleRequired: ((userId: string, required: boolean) => void | Promise<void>) | undefined = undefined;
 
@@ -96,7 +98,8 @@
  }
 
  function handleKeydown(event: KeyboardEvent) {
-  if (!open) {
+  const menuOpen = inlineMenu || open;
+  if (!menuOpen) {
    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault();
     void openMenu();
@@ -104,11 +107,12 @@
    return;
   }
   if (event.key === 'Tab') {
-   closeMenu();
+   if (!inlineMenu) closeMenu();
   } else if (event.key === 'Escape') {
    event.preventDefault();
    event.stopPropagation();
-   closeMenu(true);
+   if (inlineMenu) onClose?.();
+   else closeMenu(true);
   } else if (event.key === 'ArrowDown') {
    event.preventDefault();
    void moveActive(1);
@@ -121,11 +125,17 @@
    if (target) toggleId(target._id);
   }
  }
+
+ onMount(() => {
+  if (inlineMenu && !disabled) {
+   searchEl?.focus({ preventScroll: true });
+  }
+ });
 </script>
 
 <svelte:window onpointerdown={handleWindowPointerDown} />
 
-<div class="assignee-picker" bind:this={containerEl}>
+<div class="assignee-picker" class:inline-menu={inlineMenu} bind:this={containerEl}>
  <div class="assignee-picker-header">
   <span class="assignee-picker-label" id="assignees-picker-label">
    Assignees{#if selectedUsers.length} <span class="assignee-count">{selectedUsers.length}</span>{/if}
@@ -203,29 +213,31 @@
  {/if}
 
  <div class="assignee-dropdown">
-  <button
-   bind:this={triggerEl}
-   type="button"
-   class="assignee-trigger"
-   aria-labelledby="assignees-picker-label"
-   aria-haspopup="dialog"
-   aria-expanded={open}
-   disabled={disabled}
-   onclick={toggleMenu}
-   onkeydown={handleKeydown}
-  >
-   <span class="assignee-trigger-text" class:placeholder={!selectedUsers.length}>
-    {selectedUsers.length ? 'Add or remove assignees…' : 'Unassigned — add assignees…'}
-   </span>
-   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-    <path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" />
-   </svg>
-  </button>
+  {#if !inlineMenu}
+   <button
+    bind:this={triggerEl}
+    type="button"
+    class="assignee-trigger"
+    aria-labelledby="assignees-picker-label"
+    aria-haspopup="dialog"
+    aria-expanded={open}
+    disabled={disabled}
+    onclick={toggleMenu}
+    onkeydown={handleKeydown}
+   >
+    <span class="assignee-trigger-text" class:placeholder={!selectedUsers.length}>
+     {selectedUsers.length ? 'Add or remove assignees…' : 'Unassigned — add assignees…'}
+    </span>
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+     <path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6" />
+    </svg>
+   </button>
+  {/if}
 
-  {#if open}
-   <div class="assignee-menu" role="dialog" aria-label="Select assignees"
+  {#if inlineMenu || open}
+   <div class="assignee-menu" class:inline={inlineMenu} role={inlineMenu ? undefined : 'dialog'} aria-label={inlineMenu ? undefined : 'Select assignees'}
     onfocusout={event => {
-     if (!containerEl?.contains(event.relatedTarget as Node | null)) closeMenu();
+     if (!inlineMenu && !containerEl?.contains(event.relatedTarget as Node | null)) closeMenu();
     }}>
     <input
      bind:this={searchEl}
@@ -236,7 +248,7 @@
      aria-label="Search assignees"
      role="combobox"
      aria-autocomplete="list"
-     aria-expanded={open}
+     aria-expanded={inlineMenu || open}
      aria-controls="assignee-options"
      aria-activedescendant={filtered.length ? 'assignee-option-'+activeIndex : undefined}
      oninput={() => activeIndex = 0}
@@ -302,6 +314,10 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   margin-top: 15px;
+ }
+
+ .assignee-picker.inline-menu {
+  margin-top: 0;
  }
 
  .assignee-picker-header {
@@ -520,6 +536,16 @@
   background: var(--fn-surface);
   color: var(--fn-ink);
   box-shadow: 0 12px 36px #2b12142b;
+ }
+
+ .assignee-menu.inline {
+  position: static;
+  z-index: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
  }
 
  input.assignee-search {

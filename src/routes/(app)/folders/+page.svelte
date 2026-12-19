@@ -22,7 +22,6 @@
   pickReadOnlyFiles,
   probeConnectionAccess,
   probeDirectoryAccess,
-  queryHandlePermission,
   removeConnectionHandle,
   removeDirectoryHandle,
   requestConnectionPermission,
@@ -83,7 +82,8 @@
   watcher: DirectoryWatcher | null;
   watchMode: 'observer' | 'manual';
   scanning: boolean;
-  progress: string;
+  rescanPending: boolean;
+  watchSequence: number;
   reason: string;
   controller: AbortController | null;
   reconnectTimer?: ReturnType<typeof setTimeout>;
@@ -93,6 +93,12 @@
  const PAGE_SIZE = 12;
 
  let mounted = false;
+ let destroyed = false;
+ let removing = new Set<string>();
+
+ function active(key: string, rt: ConnectionRuntime) {
+  return !destroyed && runtimes.get(key) === rt;
+ }
  let runtimes = new Map<string, ConnectionRuntime>();
  let runtimeTick = 0;
  let notice = '';
@@ -124,9 +130,17 @@
  $: connections = (data.connections || []) as FolderConnectionRecord[];
  $: allFiles = (data.files || []) as ProjectFileRecord[];
 
- $: if (!connectProjectId && projects.length) {
-  connectProjectId = projects[0]._id;
+ $: routeSelection = JSON.stringify([data.initialProjectId, data.initialProofId, data.initialConnectionId]);
+ $: syncRouteSelection(routeSelection);
+ function syncRouteSelection(_route: string) {
+  selectedSourceKey = data.initialConnectionId || '';
+  navView = selectedSourceKey ? 'source' : 'all';
+  pageIndex = 0;
+  connectProjectId = data.initialProjectId || data.projects?.[0]?._id || '';
+  connectProofId = data.initialProofId || '';
  }
+ $: if (!projects.some(project => project._id === connectProjectId)) connectProjectId = projects[0]?._id || '';
+ $: canConnect = mounted && !data.user.guest && (isFileSystemAccessSupported() || isFilePickerSupported());
  $: proofsForConnectProject = proofsList.filter(
   (p) => p.projectId === connectProjectId && p.status !== 'resolved'
  );
@@ -161,7 +175,7 @@
 
   const legacyByProject = new Map<string, ProjectFileRecord[]>();
   for (const f of filesList) {
-   if (!f.connectionId) {
+   if (!f.connectionId && !f.proofId && !f.connectionDeleted) {
     const arr = legacyByProject.get(f.projectId) ?? [];
     arr.push(f);
     legacyByProject.set(f.projectId, arr);
@@ -201,7 +215,9 @@
  }
 
  function sourceKeyForFile(file: ProjectFileRecord): string {
-  return file.connectionId || `legacy:${file.projectId}`;
+  if (file.connectionId) return file.connectionId;
+  if (file.proofId || file.connectionDeleted) return '';
+  return `legacy:${file.projectId}`;
  }
 
  $: activeCount = allFiles.filter((f) => f.status !== 'deleted').length;
@@ -282,7 +298,8 @@
     watcher: null,
     watchMode: 'manual',
     scanning: false,
-    progress: '',
+    rescanPending: false,
+    watchSequence: 0,
     reason: '',
     controller: null,
     reconnectAttempt: 0
@@ -293,6 +310,7 @@
  }
 
  function stopRuntime(rt: ConnectionRuntime) {
+  rt.watchSequence++;
   rt.watcher?.stop();
   rt.watcher = null;
   rt.watchMode = 'manual';
@@ -321,7 +339,7 @@
 
  async function hydrateSource(src: SourceSummary) {
   const rt = ensureRuntime(src.key);
-  if (!isFileSystemAccessSupported()) {
+  if (src.kind === 'files' ? !isFilePickerSupported() : !isFileSystemAccessSupported()) {
    rt.state = 'unsupported';
    bump();
    return;
@@ -329,68 +347,24 @@
 
   if (src.isLegacy) {
    const stored = await loadDirectoryHandle(organizationId, src.projectId);
-   if (!stored) {
-    rt.state = 'disconnected';
-    bump();
-    return;
-   }
-   rt.legacyHandle = stored.handle;
-   const perm = await queryHandlePermission(stored.handle);
-   if (perm === 'granted') {
-    const probe = await probeDirectoryAccess(stored.handle);
-    if (!probe.ok) {
-     enterDriveDisconnected(src, probe.reason);
-     return;
-    }
-    rt.state = 'connected';
-    rt.reason = '';
-    bump();
-    await scanAndSyncSource(src, { silent: true, autoWatch: true });
-   } else if (perm === 'denied') {
-    rt.state = 'denied';
-    bump();
-   } else {
-    rt.state = 'needs_permission';
-    bump();
-   }
-   return;
+   if (!active(src.key, rt)) return;
+   rt.legacyHandle = stored?.handle ?? null;
+  } else {
+   const stored = await loadConnectionHandle(organizationId, src.key);
+   if (!active(src.key, rt)) return;
+   rt.stored = stored;
   }
-
-  const stored = await loadConnectionHandle(organizationId, src.key);
-  rt.stored = stored;
-  if (!stored) {
+  if (!rt.legacyHandle && !rt.stored) {
    rt.state = 'disconnected';
    bump();
    return;
   }
-
-  const perm = stored.kind === 'folder' && stored.directoryHandle
-   ? await queryHandlePermission(stored.directoryHandle)
-   : stored.fileHandles?.length
-     ? await queryHandlePermission(stored.fileHandles[0])
-     : 'prompt';
-
-  if (perm === 'granted') {
-   const probe = await probeConnectionAccess(stored);
-   if (!probe.ok) {
-    enterDriveDisconnected(src, probe.reason);
-    return;
-   }
-   rt.state = 'connected';
-   rt.reason = '';
-   bump();
-   await scanAndSyncSource(src, { silent: true, autoWatch: true });
-  } else if (perm === 'denied') {
-   rt.state = 'denied';
-   bump();
-  } else {
-   rt.state = 'needs_permission';
-   bump();
-  }
+  await retryReconnect(src, { silent: true });
  }
 
  function enterDriveDisconnected(src: SourceSummary, reason?: string) {
   const rt = ensureRuntime(src.key);
+  rt.watchSequence++;
   rt.watcher?.stop();
   rt.watcher = null;
   rt.watchMode = 'manual';
@@ -406,7 +380,7 @@
   const delays = [5000, 10000, 15000, 30000];
   const delay = delays[Math.min(rt.reconnectAttempt, delays.length - 1)];
   rt.reconnectTimer = setTimeout(() => {
-   if (rt.state !== 'drive_disconnected') return;
+   if (!active(src.key, rt) || rt.state !== 'drive_disconnected') return;
    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
     scheduleReconnect(src);
     return;
@@ -422,19 +396,18 @@
    ? (rt.legacyHandle ? await probeDirectoryAccess(rt.legacyHandle) : { ok: false as const, state: 'drive_disconnected' as const, reason: 'No local folder saved.' })
    : (rt.stored ? await probeConnectionAccess(rt.stored) : { ok: false as const, state: 'drive_disconnected' as const, reason: 'No local handle saved.' });
 
+  if (!active(src.key, rt)) return;
   if (!probe.ok) {
    const reason = probe.reason || 'The connected drive is currently unreachable.';
    if (probe.state === 'needs_permission' || probe.state === 'denied') {
     clearTimeout(rt.reconnectTimer);
     rt.state = probe.state;
-    rt.reason = reason;
+    rt.reason = probe.reason || 'Read permission is required.';
     bump();
     return;
    }
-   rt.reason = reason;
    if (!options.silent) error = reason;
-   bump();
-   scheduleReconnect(src);
+   enterDriveDisconnected(src, reason);
    return;
   }
 
@@ -449,6 +422,7 @@
 
  async function startWatcher(src: SourceSummary) {
   const rt = ensureRuntime(src.key);
+  rt.watchSequence++;
   rt.watcher?.stop();
   rt.watcher = null;
   const dirHandle = src.isLegacy ? rt.legacyHandle : (rt.stored?.kind === 'folder' ? rt.stored.directoryHandle : null);
@@ -456,18 +430,26 @@
    rt.watchMode = 'manual';
    return;
   }
+  const watchSequence = rt.watchSequence;
   const obs = await observeDirectory(
    dirHandle,
    () => {
-    if (!rt.scanning && rt.state === 'connected') {
+    if (!active(src.key, rt) || watchSequence !== rt.watchSequence) return;
+    if (rt.scanning) rt.rescanPending = true;
+    else if (rt.state === 'connected') {
      void scanAndSyncSource(src, { silent: true, autoWatch: false });
     }
    },
    1200,
    () => {
+    if (!active(src.key, rt) || watchSequence !== rt.watchSequence) return;
     enterDriveDisconnected(src, 'Filesystem observation was interrupted — drive may be disconnected.');
    }
   );
+  if (!active(src.key, rt) || watchSequence !== rt.watchSequence) {
+   obs.stop();
+   return;
+  }
   rt.watcher = obs;
   rt.watchMode = obs.mode;
   bump();
@@ -487,12 +469,11 @@
   src: SourceSummary,
   options: { silent?: boolean; autoWatch?: boolean; confirmEmpty?: boolean } = {}
  ) {
-  const rt = ensureRuntime(src.key);
-  if (rt.scanning) return;
+  const rt = runtimes.get(src.key);
+  if (!rt || destroyed || rt.scanning) return;
 
   const existingFiles = allFiles.filter((f) => sourceKeyForFile(f) === src.key);
   rt.scanning = true;
-  rt.progress = 'Scanning…';
   rt.controller?.abort();
   const controller = new AbortController();
   rt.controller = controller;
@@ -508,34 +489,23 @@
     if (!rt.legacyHandle) return;
     scanResult = await scanDirectory(rt.legacyHandle, {
      cache: rt.cache,
-     signal: controller.signal,
-     onProgress: ({ scannedCount, currentPath }) => {
-      rt.progress = `Scanning (${scannedCount})… ${currentPath}`;
-      bump();
-     }
+     signal: controller.signal
     });
    } else if (rt.stored?.kind === 'folder' && rt.stored.directoryHandle) {
     scanResult = await scanDirectory(rt.stored.directoryHandle, {
      cache: rt.cache,
-     signal: controller.signal,
-     onProgress: ({ scannedCount, currentPath }) => {
-      rt.progress = `Scanning (${scannedCount})… ${currentPath}`;
-      bump();
-     }
+     signal: controller.signal
     });
    } else if (rt.stored?.kind === 'files' && rt.stored.fileHandles?.length) {
     scanResult = await scanFileHandles(rt.stored.fileHandles, src.label, {
      cache: rt.cache,
-     signal: controller.signal,
-     onProgress: ({ scannedCount, currentPath }) => {
-      rt.progress = `Checking (${scannedCount})… ${currentPath}`;
-      bump();
-     }
+     signal: controller.signal
     });
    } else {
     return;
    }
 
+   if (!active(src.key, rt)) return;
    if (controller.signal.aborted) {
     if (rt.state === 'connecting') rt.state = 'connected';
     return;
@@ -583,7 +553,9 @@
      ? await api(`projects/${encodeURIComponent(src.projectId)}/files/sync`, 'POST', payload)
      : await api(`folder-connections/${encodeURIComponent(src.key)}/sync`, 'POST', payload);
 
+    if (!active(src.key, rt)) return;
     await invalidate('app:folders');
+    if (!active(src.key, rt)) return;
 
     if (res.requiresEmptyConfirmation && existingFiles.length > 0 && !options.silent) {
      notice = `"${src.label}" scanned empty. Existing files and feedback were preserved.`;
@@ -591,6 +563,7 @@
      notice = `"${src.label}" — ${formatSummary(res.summary)}`;
     }
    } catch (syncErr) {
+    if (!active(src.key, rt)) return;
     if (isTransientConnectivityError(syncErr)) {
      if (!options.silent) {
       notice = `Local files ready for "${src.label}", but server is offline.`;
@@ -602,6 +575,7 @@
 
    if (options.autoWatch) await startWatcher(src);
   } catch (cause) {
+   if (!active(src.key, rt)) return;
    const errObj = cause as { name?: string; message?: string };
    if (errObj?.name === 'NotAllowedError') {
     rt.state = 'needs_permission';
@@ -610,21 +584,29 @@
     error = errObj?.message || 'Could not scan files.';
    }
   } finally {
+   if (rt.state === 'connecting') rt.state = rt.stored || rt.legacyHandle ? 'connected' : 'disconnected';
    rt.scanning = false;
-   rt.progress = '';
    rt.controller = null;
-   bump();
+   if (active(src.key, rt)) {
+    bump();
+    if (rt.rescanPending && rt.state === 'connected' && !controller.signal.aborted) {
+     void scanAndSyncSource(src, { silent: true });
+    }
+    rt.rescanPending = false;
+   }
   }
  }
 
  async function connectNewSource(kind: 'folder' | 'files') {
-  if (!connectProjectId || addingConnection) return;
+  if (data.user.guest || !connectProjectId || addingConnection) return;
+  const target = organizationId;
+  const stale = () => destroyed || target !== organizationId;
   error = '';
   notice = '';
   try {
    if (kind === 'folder') {
     const dirHandle = await pickReadOnlyDirectory();
-    if (!dirHandle) return;
+    if (stale() || !dirHandle) return;
     dialog = '';
     addingConnection = true;
     const label = (dirHandle.name || 'Connected folder').replace(/[\\/]/g, '_').slice(0, 120);
@@ -634,16 +616,19 @@
      label,
      kind: 'folder'
     })) as FolderConnectionRecord;
+    if (stale()) return;
+    const rt = ensureRuntime(created._id);
     const stored = await saveConnectionHandle(organizationId, created._id, {
      kind: 'folder',
      label: created.label,
      directoryHandle: dirHandle
     });
-    const rt = ensureRuntime(created._id);
+    if (!active(created._id, rt)) return;
     rt.stored = stored;
-    rt.state = 'connecting';
+    rt.state = 'connected';
     bump();
     await invalidate('app:folders');
+    if (!active(created._id, rt)) return;
     const createdSrc: SourceSummary = {
      key: created._id,
      isLegacy: false,
@@ -663,7 +648,7 @@
     await scanAndSyncSource(createdSrc, { silent: false, autoWatch: true });
    } else {
     const fileHandles = await pickReadOnlyFiles();
-    if (!fileHandles || !fileHandles.length) return;
+    if (stale() || !fileHandles || !fileHandles.length) return;
     dialog = '';
     addingConnection = true;
     const first = (fileHandles[0].name || 'Local file').replace(/[\\/]/g, '_');
@@ -674,16 +659,19 @@
      label,
      kind: 'files'
     })) as FolderConnectionRecord;
+    if (stale()) return;
+    const rt = ensureRuntime(created._id);
     const stored = await saveConnectionHandle(organizationId, created._id, {
      kind: 'files',
      label: created.label,
      fileHandles
     });
-    const rt = ensureRuntime(created._id);
+    if (!active(created._id, rt)) return;
     rt.stored = stored;
-    rt.state = 'connecting';
+    rt.state = 'connected';
     bump();
     await invalidate('app:folders');
+    if (!active(created._id, rt)) return;
     const createdSrc: SourceSummary = {
      key: created._id,
      isLegacy: false,
@@ -703,6 +691,7 @@
     await scanAndSyncSource(createdSrc, { silent: false, autoWatch: false });
    }
   } catch (cause) {
+   if (stale()) return;
    if ((cause as { name?: string })?.name === 'AbortError') return;
    error = (cause as Error).message || 'Could not connect files.';
   } finally {
@@ -713,57 +702,27 @@
  async function grantAccess(src: SourceSummary) {
   const rt = ensureRuntime(src.key);
   error = '';
-  if (src.isLegacy) {
-   if (!rt.legacyHandle) {
-    await bindLocalCopy(src);
-    return;
-   }
-   const perm = await requestHandlePermission(rt.legacyHandle);
-   if (perm === 'granted') {
-    const probe = await probeDirectoryAccess(rt.legacyHandle);
-    if (!probe.ok) {
-     enterDriveDisconnected(src, probe.reason);
-     return;
-    }
-    rt.state = 'connecting';
-    bump();
-    await scanAndSyncSource(src, { silent: false, autoWatch: true });
-   } else {
-    rt.state = 'denied';
-    bump();
-   }
-   return;
-  }
-
-  if (!rt.stored) {
-   await bindLocalCopy(src);
-   return;
-  }
-  const perm = await requestConnectionPermission(rt.stored);
-  if (perm === 'granted') {
-   const probe = await probeConnectionAccess(rt.stored);
-   if (!probe.ok) {
-    enterDriveDisconnected(src, probe.reason);
-    return;
-   }
-   rt.state = 'connecting';
-   bump();
-   await scanAndSyncSource(src, { silent: false, autoWatch: true });
-  } else {
-   rt.state = 'denied';
+  if (!rt.legacyHandle && !rt.stored) return bindLocalCopy(src);
+  const perm = rt.legacyHandle ? await requestHandlePermission(rt.legacyHandle) : await requestConnectionPermission(rt.stored!);
+  if (!active(src.key, rt)) return;
+  if (perm === 'granted') await retryReconnect(src);
+  else {
+   rt.state = perm === 'prompt' ? 'needs_permission' : 'denied';
    bump();
   }
  }
 
  async function bindLocalCopy(src: SourceSummary) {
+  const rt = ensureRuntime(src.key);
   error = '';
   notice = '';
   try {
    if (src.isLegacy) {
     const dirHandle = await pickReadOnlyDirectory();
+    if (!active(src.key, rt)) return;
     if (!dirHandle) return;
     await saveDirectoryHandle(organizationId, src.projectId, dirHandle);
-    const rt = ensureRuntime(src.key);
+    if (!active(src.key, rt)) return;
     rt.legacyHandle = dirHandle;
     rt.state = 'connecting';
     bump();
@@ -773,82 +732,91 @@
 
    if (src.kind === 'folder') {
     const dirHandle = await pickReadOnlyDirectory();
+    if (!active(src.key, rt)) return;
     if (!dirHandle) return;
     const stored = await saveConnectionHandle(organizationId, src.key, {
      kind: 'folder',
      label: src.label,
      directoryHandle: dirHandle
     });
-    const rt = ensureRuntime(src.key);
+    if (!active(src.key, rt)) return;
     rt.stored = stored;
     rt.state = 'connecting';
     bump();
     await scanAndSyncSource(src, { silent: false, autoWatch: true });
    } else {
     const fileHandles = await pickReadOnlyFiles();
+    if (!active(src.key, rt)) return;
     if (!fileHandles || !fileHandles.length) return;
     const stored = await saveConnectionHandle(organizationId, src.key, {
      kind: 'files',
      label: src.label,
      fileHandles
     });
-    const rt = ensureRuntime(src.key);
+    if (!active(src.key, rt)) return;
     rt.stored = stored;
     rt.state = 'connecting';
     bump();
     await scanAndSyncSource(src, { silent: false, autoWatch: false });
    }
   } catch (cause) {
+   if (!active(src.key, rt)) return;
    if ((cause as { name?: string })?.name === 'AbortError') return;
    error = (cause as Error).message || 'Could not connect local copy.';
   }
  }
 
  async function removeConnection(src: SourceSummary) {
-  if (src.isLegacy) {
-   const ok = await ask({
-    title: `Disconnect "${src.label}" on this browser?`,
-    message: 'Original files are never modified. Saved metadata and feedback remain in Pindrop.',
-    label: 'Disconnect'
-   });
-   if (!ok) return;
-   const rt = runtimes.get(src.key);
-   if (rt) stopRuntime(rt);
-   await removeDirectoryHandle(organizationId, src.projectId);
-   if (rt) {
-    rt.legacyHandle = null;
-    rt.handlesByPath = new Map();
-    rt.handlesByFingerprint = new Map();
-    rt.state = 'disconnected';
-   }
-   bump();
-   notice = `Disconnected "${src.label}" from this browser.`;
-   return;
-  }
-
-  const ok = await ask({
-   title: `Remove "${src.label}"?`,
-   message: 'Original files on your computer or shared drive are never modified. Files with feedback pins remain archived.',
-   label: 'Remove connection'
-  });
-  if (!ok) return;
-  error = '';
+  const key = src.key;
+  const rt = runtimes.get(key);
+  if (!rt || destroyed || removing.has(key) || data.user.guest) return;
+  removing = new Set(removing).add(key);
   try {
-   const rt = runtimes.get(src.key);
-   if (rt) stopRuntime(rt);
-   await removeConnectionHandle(organizationId, src.key);
-   await api(`folder-connections/${encodeURIComponent(src.key)}`, 'DELETE', {});
-   runtimes.delete(src.key);
+   if (src.isLegacy) {
+    const ok = await ask({
+     title: `Disconnect "${src.label}" on this browser?`,
+     message: 'Original files are never modified. Saved metadata and feedback remain in Pindrop.',
+     label: 'Disconnect'
+    });
+    if (!ok || !active(src.key, rt)) return;
+    stopRuntime(rt);
+    runtimes.delete(src.key);
+    const replacement = ensureRuntime(src.key);
+    await removeDirectoryHandle(organizationId, src.projectId);
+    if (!active(src.key, replacement)) return;
+    bump();
+    notice = `Disconnected "${src.label}" from this browser.`;
+    return;
+   }
+
+   const ok = await ask({
+    title: `Remove "${src.label}"?`,
+    message: 'Original files on your computer or shared drive are never modified. Files with feedback pins remain archived.',
+    label: 'Remove connection'
+   });
+   if (!ok || !active(src.key, rt)) return;
+   error = '';
+   const owner = organizationId;
+   await api(`folder-connections/${encodeURIComponent(key)}`, 'DELETE', {});
+   if (active(key, rt)) {
+    stopRuntime(rt);
+    runtimes.delete(key);
+   }
+   await removeConnectionHandle(owner, key);
+   if (destroyed || owner !== organizationId) return;
    if (selectedSourceKey === src.key) {
     navView = 'all';
     selectedSourceKey = '';
    }
-   await invalidate('app:folders');
-   await invalidate('app:workspace');
+   await Promise.all([invalidate('app:folders'), invalidate('app:workspace')]);
+   if (destroyed) return;
    notice = `Removed "${src.label}".`;
    bump();
   } catch (cause) {
-   error = (cause as Error).message || 'Could not remove connection.';
+   if (!destroyed) error = (cause as Error).message || 'Could not remove connection.';
+  } finally {
+   removing.delete(key);
+   removing = new Set(removing);
   }
  }
 
@@ -904,6 +872,7 @@
  });
 
  onDestroy(() => {
+  destroyed = true;
   if (typeof window !== 'undefined') {
    window.removeEventListener('online', handleWindowOnline);
   }
@@ -1016,15 +985,17 @@
      <span class="count">{visibleFiles.length}</span>
     </div>
 
+    {#if !data.user.guest}
     <button
      type="button"
      class="cta-btn"
-     disabled={addingConnection || (!isFileSystemAccessSupported() && !isFilePickerSupported())}
+     disabled={addingConnection || !canConnect}
      onclick={() => (dialog = 'connect')}
     >
      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
      <span>Connect</span>
     </button>
+    {/if}
    </header>
 
    <div class="tools">
@@ -1040,7 +1011,7 @@
     </label>
    </div>
 
-   {#if !isFileSystemAccessSupported()}
+   {#if mounted && !isFileSystemAccessSupported()}
     <p class="browser-note">
      Local folder access requires Chrome or Edge. You can still browse connected metadata and open existing feedback here.
     </p>
@@ -1055,7 +1026,7 @@
       {#if allFiles.length === 0}
        <b>No connected files yet</b>
        <p class="mut">Connect a local or shared folder here or directly from any Proof.</p>
-       {#if isFileSystemAccessSupported() || isFilePickerSupported()}
+       {#if canConnect}
         <button type="button" class="action-btn" onclick={() => (dialog = 'connect')}>+ Connect folder or files</button>
        {/if}
       {:else}
@@ -1286,12 +1257,14 @@
            <button type="button" class="action-btn" onclick={() => void retryReconnect(src, { silent: false })}>Retry</button>
           {:else if state === 'needs_permission' || state === 'denied'}
            <button type="button" class="action-btn" onclick={() => void grantAccess(src)}>Grant</button>
-          {:else if state === 'disconnected'}
+          {:else if state === 'disconnected' && !data.user.guest}
            <button type="button" class="action-btn" onclick={() => void bindLocalCopy(src)}>Connect</button>
           {/if}
-          <button type="button" class="action-btn danger" onclick={() => void removeConnection(src)}>
+          {#if !data.user.guest}
+          <button type="button" class="action-btn danger" disabled={removing.has(src.key)} onclick={() => void removeConnection(src)}>
            {src.isLegacy ? 'Disconnect' : 'Remove'}
           </button>
+          {/if}
          </div>
         </div>
        {/each}

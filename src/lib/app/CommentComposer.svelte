@@ -209,7 +209,7 @@
 
 <svelte:window onpointerdown={closeOutside} onfocusin={closeOutside} />
 
-<form class:dragging onsubmit={(event) => { event.preventDefault(); post(); }}
+<form class="comment-composer" class:dragging onsubmit={(event) => { event.preventDefault(); post(); }}
  ondragenter={handleDragEnter} ondragover={handleDragOver} ondragleave={handleDragLeave} ondrop={handleDrop}>
  <div class="editor-bar">
   <button type="button" aria-pressed={!preview} onclick={() => preview = false}>Write</button>
@@ -281,19 +281,27 @@
 </form>
 
 <style>
- form {
+ form.comment-composer {
   margin-top: 16px;
   padding: 14px;
   background: var(--fn-canvas);
   border: 1px solid var(--fn-border);
   border-radius: 14px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
  }
 
- form:focus-within { border-color: var(--fn-focus); }
- form.dragging {
+ form.comment-composer:focus-within {
+  border-color: var(--fn-ink);
+  box-shadow: 0 0 0 1px var(--fn-ink);
+ }
+ form.comment-composer.dragging {
   border-color: var(--fn-accent);
   border-style: dashed;
   background: color-mix(in srgb, var(--fn-soft) 55%, var(--fn-canvas));
+  box-shadow: none;
+ }
+ @media (prefers-reduced-motion: reduce) {
+  form.comment-composer { transition: none; }
  }
  .editor-bar {
   display: flex;
@@ -324,12 +332,18 @@
  .preview { min-height: 80px; padding: 4px; margin-bottom: 10px; }
  form label[hidden] { display: none; }
  form label { margin: 0 0 10px; }
- form textarea {
+ form.comment-composer textarea {
   padding: 4px;
   min-height: 68px;
   border: 0;
   background: transparent;
   font-weight: 400;
+ }
+ form.comment-composer textarea:focus {
+  outline: 2px solid transparent;
+ }
+ @media (forced-colors: active) {
+  form.comment-composer textarea:focus { outline-color: Highlight; }
  }
 
  .actions button { padding: 7px 12px; font-size: 13px; }

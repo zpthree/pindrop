@@ -1,11 +1,21 @@
 import type { FilePin } from '../file-feedback.js';
-import { openHandlesDb, STORE_PENDING_FEEDBACK } from './handles-db.js';
+import { runStoreRequest, STORE_PENDING_FEEDBACK } from './handles-db.js';
 
-export type PendingCreateReport = {
+type PendingItem = {
  id: string;
  organizationId: string;
  projectId: string;
  fileId: string;
+ userId: string;
+ createdAt: string;
+ status: 'pending' | 'failed';
+ retryCount: number;
+ lastError?: string;
+ serverFailures?: number;
+ retryAfter?: number;
+};
+
+export type PendingCreateReport = PendingItem & {
  kind: 'create_report';
  payload: {
   projectId: string;
@@ -29,17 +39,9 @@ export type PendingCreateReport = {
    pin: FilePin | null;
   };
  };
- createdAt: string;
- status: 'pending' | 'failed';
- retryCount: number;
- lastError?: string;
 };
 
-export type PendingAddComment = {
- id: string;
- organizationId: string;
- projectId: string;
- fileId: string;
+export type PendingAddComment = PendingItem & {
  reportId: string;
  kind: 'add_comment';
  payload: {
@@ -47,30 +49,18 @@ export type PendingAddComment = {
   replyToId?: string;
   action?: 'approve';
  };
- createdAt: string;
- status: 'pending' | 'failed';
- retryCount: number;
- lastError?: string;
 };
 
-export type PendingUpdateReport = {
- id: string;
- organizationId: string;
- projectId: string;
- fileId: string;
+export type PendingUpdateReport = PendingItem & {
  reportId: string;
  kind: 'update_report';
  payload: Record<string, unknown>;
- createdAt: string;
- status: 'pending' | 'failed';
- retryCount: number;
- lastError?: string;
 };
 
 export type PendingFeedbackItem = PendingCreateReport | PendingAddComment | PendingUpdateReport;
 
 export interface PendingFeedbackStorage {
- list(organizationId: string, projectId: string): Promise<PendingFeedbackItem[]>;
+ list(organizationId: string, projectId: string, userId: string): Promise<PendingFeedbackItem[]>;
  put(item: PendingFeedbackItem): Promise<void>;
  remove(id: string): Promise<void>;
 }
@@ -78,9 +68,9 @@ export interface PendingFeedbackStorage {
 export class MemoryPendingFeedbackStorage implements PendingFeedbackStorage {
  private items = new Map<string, PendingFeedbackItem>();
 
- async list(organizationId: string, projectId: string): Promise<PendingFeedbackItem[]> {
+ async list(organizationId: string, projectId: string, userId: string): Promise<PendingFeedbackItem[]> {
   return [...this.items.values()]
-   .filter(item => item.organizationId === organizationId && item.projectId === projectId)
+   .filter(item => item.organizationId === organizationId && item.projectId === projectId && item.userId === userId)
    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
  }
 
@@ -94,55 +84,28 @@ export class MemoryPendingFeedbackStorage implements PendingFeedbackStorage {
 }
 
 export const indexedDbFeedbackStorage: PendingFeedbackStorage = {
- async list(organizationId: string, projectId: string): Promise<PendingFeedbackItem[]> {
-  try {
-   const db = await openHandlesDb();
-   const rows = await new Promise<PendingFeedbackItem[]>((resolve, reject) => {
-    const tx = db.transaction(STORE_PENDING_FEEDBACK, 'readonly');
-    const store = tx.objectStore(STORE_PENDING_FEEDBACK);
-    const req = store.index('byProject').getAll([organizationId, projectId]);
-    req.onsuccess = () => resolve((req.result as PendingFeedbackItem[]) || []);
-    req.onerror = () => reject(req.error);
-   });
-   db.close();
-   return rows.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  } catch {
-   return [];
-  }
+ async list(organizationId: string, projectId: string, userId: string): Promise<PendingFeedbackItem[]> {
+  const rows: PendingFeedbackItem[] = await runStoreRequest(STORE_PENDING_FEEDBACK, 'readonly',
+   store => store.index('byUserProject').getAll([organizationId, userId, projectId]));
+  return rows.sort((a, b) => a.createdAt.localeCompare(b.createdAt));
  },
 
- async put(item: PendingFeedbackItem): Promise<void> {
-  const db = await openHandlesDb();
-  await new Promise<void>((resolve, reject) => {
-   const tx = db.transaction(STORE_PENDING_FEEDBACK, 'readwrite');
-   tx.objectStore(STORE_PENDING_FEEDBACK).put(item);
-   tx.oncomplete = () => resolve();
-   tx.onerror = () => reject(tx.error ?? new Error('Could not save offline feedback locally'));
-  });
-  db.close();
+ async put(item) {
+  await runStoreRequest(STORE_PENDING_FEEDBACK, 'readwrite', store => store.put(item));
  },
 
- async remove(id: string): Promise<void> {
-  try {
-   const db = await openHandlesDb();
-   await new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE_PENDING_FEEDBACK, 'readwrite');
-    tx.objectStore(STORE_PENDING_FEEDBACK).delete(id);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-   });
-   db.close();
-  } catch {
-   // Ignore cleanup errors.
-  }
+ async remove(id) {
+  await runStoreRequest(STORE_PENDING_FEEDBACK, 'readwrite', store => store.delete(id));
  }
 };
 
 export function createOfflineId(prefix = 'offline'): string {
- if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-  return `${prefix}:${crypto.randomUUID()}`;
- }
- return `${prefix}:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+ const id = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+ return prefix === 'offline' ? `offline:${id}` : `offline:${prefix}:${id}`;
+}
+
+export function isOfflineId(id: string): boolean {
+ return id.startsWith('offline:');
 }
 
 export function isTransientConnectivityError(error: unknown, status?: number): boolean {
@@ -170,19 +133,26 @@ export type SyncExecutor = (path: string, method: 'POST' | 'PATCH', body: unknow
 export async function defaultSyncExecutor(
  path: string,
  method: 'POST' | 'PATCH',
- body: unknown
+ body: unknown,
+ account?: string
 ): Promise<SyncApiResult> {
  try {
   const response = await fetch('/api/' + path, {
    method,
-   headers: { 'Content-Type': 'application/json' },
+   headers: { 'Content-Type': 'application/json', ...(account ? { 'X-Feedback-Account': account } : {}) },
    body: JSON.stringify(body)
   });
-  let data: any = {};
+  let data: any;
   try {
    data = await response.json();
   } catch {}
-  if (response.ok) return { ok: true, data };
+  if (response.ok) {
+   if (!data || typeof data !== 'object' || Array.isArray(data) ||
+    (path === 'reports' && method === 'POST' && (typeof data._id !== 'string' || !data._id))) {
+    return { ok: false, status: 502, error: 'Unexpected server response. Please try again.' };
+   }
+   return { ok: true, data };
+  }
   return {
    ok: false,
    status: response.status,
@@ -205,95 +175,124 @@ export type FlushOutcome = {
  createdReportMap: Record<string, string>;
 };
 
-export async function flushPendingFeedback(
- organizationId: string,
- projectId: string,
- options: {
-  storage?: PendingFeedbackStorage;
-  executor?: SyncExecutor;
-  includeFailed?: boolean;
- } = {}
+type FlushOptions = {
+ storage?: PendingFeedbackStorage;
+ executor?: SyncExecutor;
+ includeFailed?: boolean;
+};
+
+const localLocks = new Map<string, Promise<unknown>>();
+const syncedOfflineReportIds = new Map<string, string>();
+const MAX_SYNCED_ID_CACHE = 200;
+
+export function resolveSyncedReportId(reportId: string): string {
+ return syncedOfflineReportIds.get(reportId) ?? reportId;
+}
+
+function rememberSyncedReportId(offlineId: string, serverId: string) {
+ syncedOfflineReportIds.set(offlineId, serverId);
+ if (syncedOfflineReportIds.size > MAX_SYNCED_ID_CACHE) {
+  const oldest = syncedOfflineReportIds.keys().next().value;
+  if (oldest !== undefined) syncedOfflineReportIds.delete(oldest);
+ }
+}
+
+export async function withQueueLock<T>(
+ organizationId: string, projectId: string, userId: string, run: () => Promise<T>
+): Promise<T> {
+ const key = `feedback:${organizationId}:${projectId}:${userId}`;
+ if (globalThis.navigator?.locks) return navigator.locks.request(key, run);
+ const pending = (localLocks.get(key) ?? Promise.resolve()).then(run, run);
+ localLocks.set(key, pending);
+ try {
+  return await pending;
+ } finally {
+  if (localLocks.get(key) === pending) localLocks.delete(key);
+ }
+}
+
+export function flushPendingFeedback(
+ organizationId: string, projectId: string, userId: string, options: FlushOptions = {}
+): Promise<FlushOutcome> {
+ return withQueueLock(organizationId, projectId, userId, () => flushQueue(organizationId, projectId, userId, options));
+}
+
+async function flushQueue(
+ organizationId: string, projectId: string, userId: string, options: FlushOptions
 ): Promise<FlushOutcome> {
  const storage = options.storage ?? indexedDbFeedbackStorage;
- const executor = options.executor ?? defaultSyncExecutor;
- const items = await storage.list(organizationId, projectId);
+ const executor: SyncExecutor = options.executor ?? ((path, method, body) =>
+  defaultSyncExecutor(path, method, body, userId + ':' + organizationId));
+ const list = async () => (await storage.list(organizationId, projectId, userId))
+  .filter(item => item.userId === userId && item.organizationId === organizationId && item.projectId === projectId);
+ const items = await list();
  const createdReportMap: Record<string, string> = {};
  let synced = 0;
- let failed = 0;
  let offline = false;
 
  for (const item of items) {
-  if (item.status === 'failed' && !options.includeFailed) {
-   failed++;
-   continue;
-  }
-
+  if (item.status === 'failed' && !options.includeFailed) continue;
+  if (!options.includeFailed && item.retryAfter && item.retryAfter > Date.now()) break;
   let result: SyncApiResult;
   if (item.kind === 'create_report') {
    result = await executor('reports', 'POST', item.payload);
-   if (result.ok && result.data?._id) {
-    createdReportMap[item.id] = String(result.data._id);
-   }
-  } else if (item.kind === 'add_comment') {
-   const resolvedReportId = createdReportMap[item.reportId] ?? item.reportId;
-   if (resolvedReportId.startsWith('offline:')) {
-    // Parent report hasn't synced yet; keep waiting in order.
-    continue;
-   }
-   result = await executor(`reports/${encodeURIComponent(resolvedReportId)}/comments`, 'POST', item.payload);
-  } else {
-   const resolvedReportId = createdReportMap[item.reportId] ?? item.reportId;
-   if (resolvedReportId.startsWith('offline:')) {
-    continue;
-   }
-   result = await executor(`reports/${encodeURIComponent(resolvedReportId)}`, 'PATCH', item.payload);
-  }
-
-  if (result.ok) {
-   await storage.remove(item.id);
-   synced++;
-   // If a newly created report resolved an offline ID, rewrite any later queued items referencing it.
-   if (item.kind === 'create_report' && createdReportMap[item.id]) {
-    const serverId = createdReportMap[item.id];
-    const rest = await storage.list(organizationId, projectId);
-    for (const queued of rest) {
-     if ((queued.kind === 'add_comment' || queued.kind === 'update_report') && queued.reportId === item.id) {
-      await storage.put({ ...queued, reportId: serverId });
+   if (result.ok) {
+    const serverId = result.data?._id;
+    if (typeof serverId !== 'string' || !serverId) {
+     result = { ok: false, status: 502, error: 'Missing report ID in server response.' };
+    } else {
+     createdReportMap[item.id] = serverId;
+     rememberSyncedReportId(item.id, serverId);
+     // Persist dependencies before removing their idempotent parent, including replies added during POST.
+     for (const queued of await list()) {
+      if (queued.kind !== 'create_report' && queued.reportId === item.id) {
+       await storage.put({ ...queued, reportId: serverId });
+      }
+     }
+     for (const queued of items) {
+      if (queued.kind !== 'create_report' && queued.reportId === item.id) queued.reportId = serverId;
      }
     }
    }
+  } else {
+   if (isOfflineId(item.reportId)) {
+    const parentQueued = items.some(candidate => candidate.kind === 'create_report' && candidate.id === item.reportId);
+    if (parentQueued) continue;
+    await storage.put({
+     ...item,
+     status: 'failed',
+     retryCount: item.retryCount + 1,
+     lastError: 'Parent feedback item is no longer queued.',
+     retryAfter: undefined
+    });
+    continue;
+   }
+   const path = 'reports/' + encodeURIComponent(item.reportId);
+   result = item.kind === 'add_comment'
+    ? await executor(path + '/comments', 'POST', item.payload)
+    : await executor(path, 'PATCH', item.payload);
+  }
+  if (result.ok) {
+   await storage.remove(item.id);
+   synced++;
    continue;
   }
 
-  if (isTransientConnectivityError(new Error(result.error), result.status)) {
-   await storage.put({
-    ...item,
-    status: 'pending',
-    retryCount: item.retryCount + 1,
-    lastError: result.error
-   });
-   offline = true;
-   break; // Preserve FIFO ordering until connectivity returns.
-  }
-
-  // Deterministic 4xx failure: mark failed so user can review/retry/discard without blocking later items.
+  const serverFailures = result.status >= 500 ? (item.serverFailures ?? 0) + 1 : 0;
+  const retry = serverFailures < 5 && isTransientConnectivityError(new Error(result.error), result.status);
   await storage.put({
-   ...item,
-   status: 'failed',
-   retryCount: item.retryCount + 1,
-   lastError: result.error
+   ...item, status: retry ? 'pending' : 'failed', retryCount: item.retryCount + 1,
+   serverFailures, lastError: result.error,
+   retryAfter: retry && serverFailures ? Date.now() + 15000 * 2 ** (serverFailures - 1) : undefined
   });
-  failed++;
+  if (retry) {
+   offline = true;
+   break;
+  }
  }
 
- const remainingItems = await storage.list(organizationId, projectId);
- return {
-  synced,
-  remaining: remainingItems.length,
-  failed: remainingItems.filter(i => i.status === 'failed').length,
-  offline,
-  createdReportMap
- };
+ const remaining = await list();
+ return { synced, remaining: remaining.length, failed: remaining.filter(i => i.status === 'failed').length, offline, createdReportMap };
 }
 
 export function pendingCreateToOptimisticReport(

@@ -23,6 +23,12 @@ export type ViewerMediaSource =
  | { status: 'error'; message: string }
  | { status: 'unavailable' };
 
+// Page-only notes on older uploads have no fileFeedback. The viewer supplies
+// their revisionFileId when the file is part of a revision history.
+export function feedbackFileId(report: Record<string, any>, currentFileId: string): string {
+ return report.revisionFileId ?? report.fileFeedback?.fileId ?? currentFileId;
+}
+
 export function reportRecordFor(
  report: Record<string, any>,
  cache: Record<string, Record<string, any>>

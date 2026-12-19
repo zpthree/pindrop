@@ -8,10 +8,10 @@ import { Store } from '../src/lib/server/store.js';
 import { filePinInput } from '../src/lib/server/policy.js';
 import { normalizeRelativePath, projectFilePageUrl, folderViewerUrl, fileViewerUrl } from '../src/lib/file-feedback.js';
 import { classifyFile, inferMimeType } from '../src/lib/files/registry.js';
-import { probeDirectoryAccess, type ReadableDirectoryHandle } from '../src/lib/files/handles-db.js';
-import { scanDirectory } from '../src/lib/files/scanner.js';
+import { probeConnectionAccess, probeDirectoryAccess, type ReadableDirectoryHandle } from '../src/lib/files/handles-db.js';
+import { scanDirectory, scanFileHandles } from '../src/lib/files/scanner.js';
 import {
- flushPendingFeedback,
+ createOfflineId, defaultSyncExecutor, isOfflineId, flushPendingFeedback,
  MemoryPendingFeedbackStorage,
  type PendingAddComment,
  type PendingCreateReport
@@ -34,6 +34,12 @@ test('file path normalization, media classification, and normalized pin validati
  assert.equal(fileViewerUrl('b'.repeat(24), { source: 'upload', pinId: 'c'.repeat(24), proofId: 'd'.repeat(24) }), `/files/${'b'.repeat(24)}?pin=${'c'.repeat(24)}&proofId=${'d'.repeat(24)}`);
  assert.equal(loginDestination('/folders?projectId=' + 'a'.repeat(24)), '/folders?projectId=' + 'a'.repeat(24));
 
+ for (const name of ['notes.constructor', 'file.__proto__']) {
+  assert.equal(inferMimeType(name, 'malformed'), 'application/octet-stream');
+  assert.equal(classifyFile(name).kind, 'other');
+ }
+ assert.equal(classifyFile('photo.png', 'application/pdf ; charset=utf-8').kind, 'pdf');
+ assert.equal(classifyFile('paper.pdf', 'video/mp4').kind, 'video');
  assert.equal(classifyFile('hero.PNG').kind, 'image');
  assert.equal(classifyFile('spec.pdf').kind, 'pdf');
  assert.equal(classifyFile('demo.mp4').kind, 'video');
@@ -113,6 +119,10 @@ test('project files sync, collaboration, revisions, renames, disconnect protecti
     pin: { x: 0.42, y: 0.31 }
    }
   });
+  const storedPin = await store.db.collection('reports').findOne({ _id: heroPin._id });
+  assert.equal(storedPin?.clientMutationId, 'offline:pin-hero-1');
+  assert.equal(storedPin?.externalId, undefined);
+  assert.equal(heroPin.clientMutationId, undefined);
   assert.equal(heroPin.feedbackNumber, 1);
   assert.equal(heroPin.environment, 'files');
   assert.equal(heroPin.hasScreenshot, true);
@@ -137,6 +147,7 @@ test('project files sync, collaboration, revisions, renames, disconnect protecti
    }
   });
   assert.equal(String(retriedHeroPin._id), String(heroPin._id));
+  assert.equal(retriedHeroPin.clientMutationId, undefined);
 
   const pdfPin = await store.createReport(designer, {
    projectId,
@@ -255,6 +266,37 @@ test('project files sync, collaboration, revisions, renames, disconnect protecti
   });
   assert.equal(chainSync.summary.renamed, 2);
   assert.equal(chainSync.summary.deleted, 0);
+
+  const covers = await Promise.all(['Print', 'Digital'].map(async label => {
+   const connection = await store.createFolderConnection(admin, { projectId, label, kind: 'files' });
+   const result = await store.syncFolderConnection(admin, String(connection._id), {
+    entries: [{ relativePath: 'cover.png', mimeType: 'image/png', size: 100, lastModified: 1000, fingerprint: sha(label) }]
+   });
+   return result.files[0];
+  }));
+  const reports = await Promise.all(Array.from({ length: 12 }, (_, i) => store.createReport(admin, {
+   projectId, title: 'Concurrent ' + i, fileFeedback: { fileId: String(covers[i % 2]._id), pin: null }
+  })));
+  assert.deepEqual(reports.map(r => r.feedbackNumber).sort((a, b) => a - b), Array.from({ length: 12 }, (_, i) => i + 1));
+  const filtered = await store.listFolderConnections(new URLSearchParams({ projectId, q: 'no-match' }));
+  assert.equal(filtered.files.length, 0);
+  for (const connection of filtered.connections) {
+   assert.equal(connection.activeFileCount, 1);
+   assert.equal(connection.openFeedbackCount, 6);
+  }
+  // Deleting a connection preserves annotated files as connectionDeleted without colliding with legacy project sync.
+  const delConn = await store.deleteFolderConnection(admin, String(covers[0].connectionId));
+  assert.equal(delConn.preservedAnnotatedFiles, 1);
+  const preservedDoc = await store.db.collection('projectFiles').findOne({ _id: covers[0]._id });
+  assert.equal(preservedDoc?.connectionId, null);
+  assert.equal(preservedDoc?.connectionDeleted, true);
+  assert.equal(preservedDoc?.status, 'deleted');
+  await store.syncProjectFiles(admin, projectId, {
+   entries: [{ relativePath: 'cover.png', mimeType: 'image/png', size: 100, lastModified: 1000, fingerprint: sha('Print') }]
+  });
+  const afterLegacySync = await store.db.collection('projectFiles').findOne({ _id: covers[0]._id });
+  assert.equal(afterLegacySync?.status, 'deleted');
+  assert.equal(afterLegacySync?.connectionDeleted, true);
  } finally {
   await client.close();
   await mongo.stop();
@@ -346,6 +388,19 @@ test('scanner and probeDirectoryAccess handle disconnected network drives, parti
   ['hero.png', makeFileHandle('hero.png', 'png-data')],
   ['brochures', nestedDir]
  ]);
+ const cycle: Array<[string, ReadableDirectoryHandle]> = [];
+ const loop = makeDirHandle('loop', cycle);
+ cycle.push(['loop', loop]);
+ assert.equal((await scanDirectory(loop)).complete, false);
+ const copies = ['file.png', '1_file.png', 'file.png'].map((name, index) => makeFileHandle(name, String(index)));
+ const picked = await scanFileHandles(copies, 'Picked');
+ assert.equal(picked.handleMap.get('2_file.png'), copies[2]);
+ assert.equal(picked.handleMap.size, 3);
+ const probe = await probeConnectionAccess({
+  key: 'k', connectionId: 'c', label: 'Picked', organizationId: 'o', connectedAt: 0, kind: 'files',
+  fileHandles: [{ getFile: async () => { throw offlineErr; } } as unknown as FileSystemFileHandle, copies[1]]
+ });
+ assert.equal(probe.ok, true);
  const healthyScan = await scanDirectory(healthyRoot);
  assert.equal(healthyScan.complete, true);
  assert.equal(healthyScan.rootInaccessible, false);
@@ -358,9 +413,13 @@ test('offline feedback queue saves locally while disconnected and reconciles in 
  const projectId = '2'.repeat(24);
  const fileId = '3'.repeat(24);
 
+ const userId = 'owner';
+ const offlineId = createOfflineId('report');
+ assert.match(offlineId, /^offline:report:/);
+ assert.ok(isOfflineId(offlineId));
  const createItem: PendingCreateReport = {
-  id: 'offline:report-1',
-  organizationId: orgId,
+  id: offlineId,
+  organizationId: orgId, userId,
   projectId,
   fileId,
   kind: 'create_report',
@@ -369,7 +428,7 @@ test('offline feedback queue saves locally while disconnected and reconciles in 
    title: 'Offline pin note',
    description: 'Saved during network drop',
    environment: 'files',
-   clientMutationId: 'offline:report-1',
+   clientMutationId: offlineId,
    fileFeedback: {
     fileId,
     relativePath: 'assets/hero.png',
@@ -384,10 +443,10 @@ test('offline feedback queue saves locally while disconnected and reconciles in 
  };
  const commentItem: PendingAddComment = {
   id: 'offline:comment-1',
-  organizationId: orgId,
+  organizationId: orgId, userId,
   projectId,
   fileId,
-  reportId: 'offline:report-1',
+  reportId: offlineId,
   kind: 'add_comment',
   payload: { body: 'Follow-up detail while still offline' },
   createdAt: '2026-12-19T10:01:00.000Z',
@@ -396,9 +455,16 @@ test('offline feedback queue saves locally while disconnected and reconciles in 
  };
  await storage.put(createItem);
  await storage.put(commentItem);
+ await storage.put({ ...commentItem, userId: 'other', id: 'private' });
+ const invalid = await flushPendingFeedback(orgId, projectId, userId, {
+  storage, executor: async () => ({ ok: true, data: {} })
+ });
+ assert.equal(invalid.synced, 0);
+ assert.equal(invalid.remaining, 2);
+ await storage.put(createItem);
 
  // Attempt 1: Server still offline -> preserves both items in queue.
- const whileOffline = await flushPendingFeedback(orgId, projectId, {
+ const whileOffline = await flushPendingFeedback(orgId, projectId, userId, {
   storage,
   executor: async () => ({ ok: false, status: 0, error: 'Failed to fetch' })
  });
@@ -409,7 +475,7 @@ test('offline feedback queue saves locally while disconnected and reconciles in 
  // Attempt 2: Connectivity returns -> report syncs first, comment rewrites to new server ID and syncs!
  const calls: Array<{ path: string; method: string; body: any }> = [];
  const serverReportId = 'a'.repeat(24);
- const reconnected = await flushPendingFeedback(orgId, projectId, {
+ const reconnected = await flushPendingFeedback(orgId, projectId, userId, {
   storage,
   executor: async (path, method, body) => {
    calls.push({ path, method, body });
@@ -420,14 +486,67 @@ test('offline feedback queue saves locally while disconnected and reconciles in 
  assert.equal(reconnected.offline, false);
  assert.equal(reconnected.synced, 2);
  assert.equal(reconnected.remaining, 0);
- assert.equal(reconnected.createdReportMap['offline:report-1'], serverReportId);
+ assert.equal(reconnected.createdReportMap[offlineId], serverReportId);
  assert.equal(calls.length, 2);
  assert.equal(calls[0].path, 'reports');
  assert.equal(calls[1].path, `reports/${serverReportId}/comments`);
+ assert.equal((await storage.list(orgId, projectId, 'other')).length, 1);
+
+ await storage.put(createItem);
+ await storage.put(commentItem);
+ const retry = () => flushPendingFeedback(orgId, projectId, userId, {
+  storage, executor: async path => path === 'reports' ? { ok: true, data: { _id: serverReportId } }
+   : { ok: false, status: 503, error: 'Unavailable' }
+ });
+ await Promise.all([retry(), retry()]);
+ const [pending] = await storage.list(orgId, projectId, userId);
+ assert.ok(pending.kind === 'add_comment');
+ assert.equal(pending.reportId, serverReportId);
+ assert.equal(pending.retryCount, 1);
+ for (let i = 0; i < 4; i++) {
+  await flushPendingFeedback(orgId, projectId, userId, {
+   storage, includeFailed: true, executor: async () => ({ ok: false, status: 500, error: 'Unavailable' })
+  });
+ }
+ assert.equal((await storage.list(orgId, projectId, userId))[0].status, 'failed');
+
+ // An orphaned offline reply whose parent create_report is gone transitions to failed instead of stalling forever.
+ await storage.remove(pending.id);
+ const orphanId = createOfflineId('comment');
+ await storage.put({
+  id: orphanId,
+  organizationId: orgId,
+  userId,
+  projectId,
+  fileId: 'file-1',
+  reportId: createOfflineId('report'),
+  kind: 'add_comment',
+  payload: { body: 'Orphaned reply' },
+  createdAt: new Date().toISOString(),
+  status: 'pending',
+  retryCount: 0
+ });
+ const orphanFlush = await flushPendingFeedback(orgId, projectId, userId, {
+  storage,
+  executor: async () => {
+   throw new Error('should not call server for orphaned offline reply');
+  }
+ });
+ assert.equal(orphanFlush.failed, 1);
+ const [orphaned] = await storage.list(orgId, projectId, userId);
+ assert.equal(orphaned.id, orphanId);
+ assert.equal(orphaned.status, 'failed');
+});
+
+test('sync rejects a successful HTML response from a proxy', async t => {
+ t.mock.method(globalThis, 'fetch', async () => new Response('<html>Login</html>'));
+ const result = await defaultSyncExecutor('reports/abc/comments', 'POST', {});
+ assert.ok(!result.ok);
+ assert.equal(result.status, 502);
 });
 
 test('HTTP and SSR routes serve /folders, project file APIs, and inbox file viewer links', async () => {
- const origin = 'http://localhost:5187';
+ const origin = 'http://localhost:5297';
  const pepper = 'synthetic-folder-http-test-secret-32-bytes';
  const mongo = await MongoMemoryServer.create({ binary: { downloadDir: '.data/mongodb-binaries' } });
  const client = await new MongoClient(mongo.getUri()).connect();
@@ -441,7 +560,7 @@ test('HTTP and SSR routes serve /folders, project file APIs, and inbox file view
 
  const app = spawn(
   process.execPath,
-  ['node_modules/vite/bin/vite.js', 'dev', '--mode', 'test', '--host', '127.0.0.1', '--port', '5187', '--strictPort'],
+  ['node_modules/vite/bin/vite.js', 'dev', '--mode', 'test', '--host', '127.0.0.1', '--port', '5297', '--strictPort'],
   {
    env: {
     ...process.env,
@@ -568,6 +687,7 @@ test('HTTP and SSR routes serve /folders, project file APIs, and inbox file view
   const proof = await proofRes.json();
   assert.equal(proof.title, 'Autumn Print Campaign');
   assert.deepEqual(proof.pages, []);
+  await store.updateProof(auth.user, proof._id, { pages: [] });
 
   // 2. Attach TWO separate connections (a folder + picked files) to the same proof,
   //    both containing a file named "cover.png" (verifies per-connection path isolation).
@@ -616,6 +736,12 @@ test('HTTP and SSR routes serve /folders, project file APIs, and inbox file view
   assert.equal(syncPickedRes.status, 200);
   const syncedPicked = await syncPickedRes.json();
   assert.equal(syncedPicked.summary.added, 2);
+
+  const staleSync = await fetch(origin + '/api/reports', {
+   method: 'POST', headers: { ...headers, 'X-Feedback-Account': 'another-user:another-organization' },
+   body: JSON.stringify({ projectId, title: 'Stale tab', page: 'https://example.test/', environment: 'files' })
+  });
+  assert.equal(staleSync.status, 409);
 
   // 3. Proof detail returns both connections and all 4 connected files
   const proofDetailRes = await fetch(origin + `/api/proofs/${proof._id}`, { headers });
@@ -696,6 +822,9 @@ test('HTTP and SSR routes serve /folders, project file APIs, and inbox file view
   assert.equal(delConnRes.status, 200);
   const delConn = await delConnRes.json();
   assert.equal(delConn.removedFiles, 1); // cover.png had no pins
+  const archived = await store.projectFileDetail(projectId, brochure._id);
+  assert.equal(archived.file.connectionId, null);
+  assert.equal(archived.file.revisions.at(-1)?.event, 'deleted');
   assert.equal(delConn.preservedAnnotatedFiles, 1); // brochure.pdf had 1 pin -> preserved!
 
   // Resolve the pin and verify the proof can now be resolved
@@ -793,7 +922,15 @@ test('HTTP and SSR routes serve /folders, project file APIs, and inbox file view
   assert.ok(uploadViewerHtml.includes('Check estimate date'));
   assert.ok(uploadViewerHtml.includes(`/proofs/${uploadProof._id}`));
   assert.ok(uploadViewerHtml.includes(`/files/${uploadedPdf.id}/content`));
+  assert.ok(uploadViewerHtml.includes('Feedback tools'));
   assert.ok(uploadViewerHtml.includes('Drop pin'));
+  assert.ok(uploadViewerHtml.includes('Hide comments'));
+  assert.ok(uploadViewerHtml.includes('Light mode'));
+  assert.ok(uploadViewerHtml.includes('Dark mode'));
+  assert.ok(uploadViewerHtml.includes('aria-label="Breadcrumb"'));
+  assert.ok(uploadViewerHtml.includes(uploadProof.title));
+  assert.ok(uploadViewerHtml.indexOf('class="extension-brand') < uploadViewerHtml.indexOf('class="viewer-breadcrumb'));
+  assert.ok(!uploadViewerHtml.includes('aria-label="PDF controls"'));
 
   // Inbox detail for uploaded file issue deep-links directly into /files/:id?pin=...
   const uploadInboxHtml = await (await fetch(origin + `/inbox/${uploadPin._id}`, { headers: { Cookie: headers.Cookie } })).text();
@@ -842,6 +979,139 @@ test('HTTP and SSR routes serve /folders, project file APIs, and inbox file view
   assert.equal(clientReport.fileFeedback.fileId, uploadedPdf.id);
   assert.deepEqual(clientReport.fileFeedback.pin, { x: 0.3, y: 0.65, pageNumber: 2 });
   assert.equal(clientReport.hasScreenshot, true);
+
+  // A differently named upload replaces one page, retaining its label, prior pins and bytes.
+  assert.match(uploadProofHtml, /Add revision for Sump Estimate PDF/);
+  assert.match(uploadViewerHtml, /Add revision for Sump Estimate PDF/);
+  assert.doesNotMatch(reviewerHtml, /Add revision/);
+  const revisionUrl = origin + '/api/proofs/' + uploadProof._id + '/file-revisions';
+  const revise = (currentFileId: string, fileId: string, source = 'upload') => fetch(revisionUrl, {
+   method: 'POST', headers, body: JSON.stringify({ currentFileId, fileId, source })
+  });
+  const upload = async (name: string) => {
+   const response = await fetch(origin + '/api/uploads?' + new URLSearchParams({ projectId, name }), {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/octet-stream' }, body: pngBytes
+   });
+   assert.equal(response.status, 201);
+   return response.json();
+  };
+  const replacement = await upload('Estimate [v2].png');
+  const choices = await (await fetch(revisionUrl + '?q=%5Bv2%5D', { headers })).json();
+  assert.deepEqual(choices.map((file: any) => file.fileId), [replacement.id]);
+  assert.ok(!('bytes' in choices[0]));
+  assert.equal((await revise(uploadedPdf.id, uploadedPdf.id)).status, 409);
+  assert.equal((await revise(uploadedPdf.id, brochure._id, 'local')).status, 404);
+  const added = await revise(uploadedPdf.id, replacement.id);
+  assert.equal(added.status, 201);
+  assert.equal((await added.json()).number, 2);
+  const proofAfterRevision = await store.proof(uploadProof._id);
+  assert.deepEqual(proofAfterRevision.pages, [replacement.page]);
+  assert.deepEqual(proofAfterRevision.fileLabels, { [replacement.id]: 'Sump Estimate PDF' });
+  assert.deepEqual(proofAfterRevision.fileRevisions.map((rev: any) => rev.fileId), [uploadedPdf.id, replacement.id]);
+  const oldContent = await fetch(uploadedPdf.page + '/content', { headers });
+  assert.deepEqual(Buffer.from(await oldContent.arrayBuffer()), minimalPdf);
+  assert.equal((await fetch(uploadedPdf.page + '/content?review=' + reviewToken)).status, 410);
+  const shared = await fetch(replacement.page + '/content?review=' + reviewToken);
+  assert.deepEqual(Buffer.from(await shared.arrayBuffer()), pngBytes);
+  const external = await (await fetch(replacement.page + '?review=' + reviewToken)).text();
+  assert.match(external, /Revision 2/);
+  assert.ok(!external.includes(uploadedPdf.id) && !external.includes('Add revision'));
+  assert.doesNotMatch(external, /All comments|Check estimate date|Client pin on page 2/);
+  await store.addComment(auth.user, uploadPin._id, 'The date is correct.');
+  const viewer = async (url: string) => (await fetch(url + '?proofId=' + uploadProof._id, { headers })).text();
+  const thread = (html: string, id: string) => {
+   const card = html.split('data-report-id="' + id + '"')[1]?.split('</article>')[0];
+   assert.ok(card, 'Missing feedback card for ' + id);
+   return card;
+  };
+  const oldView = await viewer(uploadedPdf.page);
+  assert.match(oldView, /Revision 1 of 2/);
+  assert.match(oldView, /Check estimate date/);
+  const newView = await viewer(replacement.page);
+  assert.match(newView, /Revision 2 for Sump Estimate PDF/);
+  assert.match(newView, /All comments/);
+  assert.match(newView, /Current revision/);
+  assert.match(thread(newView, uploadPin._id), /Check estimate date[\s\S]*Revision 1/);
+  assert.match(thread(newView, String(clientReport._id)), /Revision 1/);
+  assert.doesNotMatch(newView, /Banner logo contrast/);
+  const pinV2 = await (await fetch(origin + '/api/reports', {
+   method: 'POST', headers, body: JSON.stringify({
+    projectId, proofId: uploadProof._id, title: 'New artwork pin',
+    fileFeedback: { source: 'upload', fileId: replacement.id, revisionNumber: 99, pin: { x: 0.1, y: 0.2 } }
+   })
+  })).json();
+  assert.equal(pinV2.fileFeedback.revisionNumber, 2);
+  assert.equal(pinV2.fileFeedback.relativePath, 'Estimate [v2].png');
+  assert.match(thread(await viewer(uploadedPdf.page), pinV2._id), /New artwork pin[\s\S]*Revision 2/);
+  const originalIssue = await (await fetch(origin + '/inbox/' + uploadPin._id, { headers })).text();
+  assert.match(originalIssue, /Revision 1 of 2/);
+  const revisedProofHtml = await (await fetch(origin + '/proofs/' + uploadProof._id, { headers })).text();
+  assert.match(revisedProofHtml, /3 open issues/);
+  assert.match(revisedProofHtml, /Estimate \[v2\]\.png · Revision 2/);
+
+  // Fold an existing file on the proof into the history, even if it has a separate filename.
+  const existing = await upload('Estimate-final.png');
+  const attach = await fetch(origin + '/api/proofs/' + uploadProof._id, {
+   method: 'PATCH', headers, body: JSON.stringify({ pages: [existing.page, replacement.page] })
+  });
+  assert.equal(attach.status, 200);
+  assert.equal((await revise(uploadedPdf.id, existing.id)).status, 409);
+  assert.equal((await revise(replacement.id, existing.id)).status, 201);
+  assert.deepEqual((await store.proof(uploadProof._id)).pages, [existing.page]);
+  assert.equal((await revise(existing.id, uploadedPdf.id)).status, 409);
+
+  // A connected revision remains local, including when it follows an upload.
+  const localConnection = await (await fetch(origin + '/api/folder-connections', {
+   method: 'POST', headers, body: JSON.stringify({
+    projectId, proofId: uploadProof._id, label: 'New estimates', kind: 'files'
+   })
+  })).json();
+  const localVersions = ['local-4.png', 'local-5.png'].map(relativePath => ({
+   relativePath, size: 320, lastModified: 123, fingerprint: sha(relativePath)
+  }));
+  const sync = () => fetch(origin + '/api/folder-connections/' + localConnection._id + '/sync', {
+   method: 'POST', headers, body: JSON.stringify({ entries: localVersions })
+  });
+  const [four, five] = (await (await sync()).json()).files;
+  assert.equal((await revise(existing.id, four._id, 'local')).status, 201);
+  const localPin = await store.createReport(auth.user, {
+   title: 'Local drawing note', projectId, proofId: uploadProof._id,
+   fileFeedback: { fileId: four._id, pin: { x: 0.2, y: 0.7 } }
+  });
+  assert.equal(localPin.fileFeedback?.revisionNumber, 1);
+  const legacyNote = await store.createReport(auth.user, {
+   title: 'Page-only note', environment: 'files', page: uploadedPdf.page, projectId, proofId: uploadProof._id
+  });
+  assert.deepEqual((await store.proof(uploadProof._id)).pages, []);
+  assert.equal((await fetch(existing.page + '/content?review=' + reviewToken)).status, 410);
+  assert.equal((await revise(four._id, five._id, 'local')).status, 201);
+  assert.equal((await (await sync()).json()).summary.unchanged, 2);
+  const localView = await (await fetch(origin + '/folders/view/' + five._id, { headers })).text();
+  assert.match(localView, /Revision 5 for local-5.png/);
+  assert.match(thread(localView, String(localPin._id)), /Revision 4/);
+  assert.match(thread(localView, String(legacyNote._id)), /Revision 1/);
+  assert.match(thread(localView, pinV2._id), /Revision 2/);
+  const detail = await store.projectFileById(five._id);
+  const firstPin = detail.reports.find(r => String(r._id) === uploadPin._id);
+  assert.equal(firstPin?.revisionFileId, uploadedPdf.id);
+  assert.equal(firstPin?.commentCount, 1);
+  const localProof = await (await fetch(origin + '/proofs/' + uploadProof._id, { headers })).text();
+  assert.match(localProof, /Pages &amp; files \(1\)/);
+  assert.ok(!localProof.includes('href="/folders/view/' + four._id + '"'));
+  assert.ok(localProof.includes('href="/folders/view/' + five._id + '"'));
+  const proofList = await (await fetch(origin + '/api/proofs', { headers })).json();
+  const listEntry = proofList.find((item: any) => item._id === uploadProof._id);
+  assert.equal(listEntry?.connectedFileCount, 1);
+  const last = await upload('Final for client.png');
+  assert.equal((await revise(five._id, last.id)).status, 201);
+  const revisedProofList = await (await fetch(origin + '/api/proofs', { headers })).json();
+  const afterUpload = revisedProofList.find((item: any) => item._id === uploadProof._id);
+  assert.equal(afterUpload?.connectionCount, 0);
+  assert.equal((await store.proofDetail(auth.user, uploadProof._id)).proof.connectionCount, 0);
+  assert.equal((await fetch(last.page + '/content?review=' + reviewToken)).status, 200);
+  assert.equal((await store.projectFileById(four._id)).history.length, 6);
+  assert.match(thread(await viewer(last.page), String(localPin._id)), /Local drawing note[\s\S]*Revision 4/);
+
  } finally {
   if (app.exitCode === null) {
    const done = new Promise(resolve => app.once('exit', resolve));
