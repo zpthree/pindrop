@@ -220,6 +220,35 @@ const handler:RequestHandler=async(event)=>{
   }
   const projectSettings=/^projects\/([a-f0-9]{24})$/.exec(path);
   if(projectSettings&&method==='PATCH'){return reply(await store.updateProject(user,projectSettings[1],body));}
+  const projectFilesRoute=/^projects\/([a-f0-9]{24})\/files(?:\/(sync|[a-f0-9]{24}))?$/.exec(path);
+  if(projectFilesRoute){
+   const [,projectId,sub]=projectFilesRoute;
+   if(!sub&&method==='GET')return reply(await store.projectFiles(projectId,url.searchParams));
+   if(sub==='sync'&&method==='POST'){
+    await store.rate(`file-sync:${user._id}`,120,60*60e3);
+    return reply(await store.syncProjectFiles(user,projectId,body));
+   }
+   if(sub&&sub!=='sync'&&method==='GET')return reply(await store.projectFileDetail(projectId,sub));
+   if(sub&&sub!=='sync'&&method==='PATCH')return reply(await store.updateProjectFileMeta(user,projectId,sub,body));
+  }
+  const singleProjectFile=/^project-files\/([a-f0-9]{24})$/.exec(path);
+  if(singleProjectFile&&method==='GET')return reply(await store.projectFileById(singleProjectFile[1]));
+  if(path==='folder-connections'){
+   if(method==='GET')return reply(await store.listFolderConnections(url.searchParams));
+   if(method==='POST'){
+    await store.rate(`folder-connection:${user._id}`,60,60*60e3);
+    return reply(await store.createFolderConnection(user,body),201);
+   }
+  }
+  const folderConnRoute=/^folder-connections\/([a-f0-9]{24})(?:\/(sync))?$/.exec(path);
+  if(folderConnRoute){
+   const [,connId,sub]=folderConnRoute;
+   if(sub==='sync'&&method==='POST'){
+    await store.rate(`file-sync:${user._id}`,120,60*60e3);
+    return reply(await store.syncFolderConnection(user,connId,body));
+   }
+   if(!sub&&method==='DELETE')return reply(await store.deleteFolderConnection(user,connId));
+  }
   if(path==='review-requests'&&method==='POST'){
    requireAdmin(user);await store.rate(`review-request:${user._id}`,10,60*60e3);
    const [review,branding]=await Promise.all([store.createReviewRequest(user,body),store.getBranding()]);
@@ -348,13 +377,14 @@ const handler:RequestHandler=async(event)=>{
     // even when a teammate uploads while this request is in flight.
     const thread=activity?await store.reportActivity(id,offset,300,url.searchParams.get('comment')):await store.reportComments(id,offset);
     const report=await store.report(id);
-    const [mentionable,screenshots,requestedChanges]=await Promise.all([
+    const [mentionable,screenshots,requestedChanges,fileContext]=await Promise.all([
      user.guest?[]:store.mentionableUsers(report.projectId),
      activity?store.screenshotHistory(report):undefined,
-     store.reportRequestedChanges(id)
+     store.reportRequestedChanges(id),
+     report.fileFeedback?.fileId?store.projectFileContext(report.projectId,String(report.fileFeedback.fileId)):Promise.resolve(null)
     ]);
-    const extensionId=report.page.startsWith('file:')?primaryExtensionId(bundledExtensionOrigin):undefined;
-    return reply({report,...thread,screenshots,requestedChanges,extensionId,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
+    const extensionId=report.page.startsWith('file:')&&!report.fileFeedback?primaryExtensionId(bundledExtensionOrigin):undefined;
+    return reply({report,...thread,screenshots,requestedChanges,fileContext,extensionId,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
    }
    if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot change feedback status or assignment');return reply(await store.updateReport(user,id,body));}
    if(method==='POST'&&sub==='comments'){

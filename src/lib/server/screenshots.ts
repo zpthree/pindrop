@@ -48,7 +48,7 @@ export function currentScreenshot(report: Record<string, any>) {
 }
 
 export function checkRecapture(report: Record<string, any>, capture: ReturnType<typeof screenshotInput>) {
- if (report.pdfPin) return;
+ if (report.pdfPin || report.fileFeedback) return;
  const {viewport, screenshotPin, screenshot} = capture;
  if (!report.pin || !viewport || !screenshotPin || !screenshot) {
   throw new Problem(400, 'Capture the pinned page with the extension or widget.');
