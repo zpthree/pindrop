@@ -360,7 +360,7 @@ import {pinPopoverPosition} from './pin-popover';
    if(!data.comments.length)destination.append(el('p','No comments yet.'));
    const input=el('textarea');input.placeholder='Add a comment';input.setAttribute('aria-label','Add a comment');input.maxLength=5000;
    const suggestions=el('div');suggestions.className='mention-menu';suggestions.setAttribute('aria-label','Mention suggestions');
-   const post=button('Post comment',()=>{if(!input.value.trim())return;post.disabled=true;void send({type:'comment',id,body:input.value}).then(()=>{if(current())return detail(id,nearPin);}).catch(e=>{if(current()){error(e.message,destination);post.disabled=false;}});});destination.append(input,suggestions,el('small','Type @ to tag a project participant.'),post);
+   const post=button('Comment',()=>{if(!input.value.trim())return;post.disabled=true;void send({type:'comment',id,body:input.value}).then(()=>{if(current())return detail(id,nearPin);}).catch(e=>{if(current()){error(e.message,destination);post.disabled=false;}});});destination.append(input,suggestions,el('small','Type @ to tag a project participant.'),post);
    picker=mentionMenu(suggestions,{input,people:data.mentionable||[],search:(query,after)=>send({type:'mentions',id,query,after})});
    if(nearPin)positionPopover();
   }catch(e){if(current()){error((e as Error).message,destination);if(nearPin)positionPopover();}}

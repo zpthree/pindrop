@@ -590,7 +590,7 @@
         <input id="comment-email" bind:this={commentEmailInput} type="email" bind:value={email} required={data.requireEmail} maxlength="254" autocomplete="email" placeholder="you@example.com" disabled={commentBusy} oninvalid={()=>{emailCollapsed=false;}} oninput={(event)=>{clearEmailValidity();rememberContact(event.currentTarget.value);}}/>
        </div>
        {#if commentError}<p class="error" role="alert">{commentError}</p>{/if}
-       <button type="submit" disabled={commentBusy||!commentBody.trim()}>{commentBusy?'Posting…':replyingTo?'Post reply':'Post comment'}</button>
+       <button type="submit" disabled={commentBusy||!commentBody.trim()}>{commentBusy?'Posting…':replyingTo?'Post reply':'Comment'}</button>
       </form>
      {/if}
     </div>

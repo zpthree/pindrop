@@ -221,7 +221,6 @@
    {uploading > 0 ? (uploading > 1 ? `Uploading ${uploading} images…` : 'Uploading image…') : 'Add image'}
   </button>
   <input bind:this={fileInput} type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden onchange={handleFileInput} />
-  <small>Markdown &amp; images supported</small>
  </div>
  <label hidden={preview}>
   {#if initialBody !== undefined}Edit comment{:else if replyingTo}Replying to {replyingTo}{:else}<span class="sr-only">Add a comment</span>{/if}
@@ -248,13 +247,12 @@
   </div>
  {/if}
  <div class="actions">
-  <small>Type @ to tag a project participant.</small>
   {#if cancel}
    <button type="button" class="secondary" onclick={cancel} disabled={busy}>Cancel</button>
   {/if}
   {#if initialBody === undefined && !replyingTo && (allowChanges || allowApproval)}
    <div class="split" bind:this={split}>
-    <button class="primary" {disabled}>Post comment</button>
+    <button class="primary" {disabled}>Comment</button>
     <button class="toggle" type="button" bind:this={toggle} {disabled}
      aria-label="More comment actions" aria-haspopup="menu" aria-expanded={menuOpen}
      onkeydown={menuKey}
@@ -265,18 +263,18 @@
     </button>
     {#if menuOpen}
      <div role="menu" aria-label="Comment actions" tabindex="-1" onkeydown={menuKey}>
-      <button type="button" role="menuitem" tabindex="-1" {disabled} onclick={() => post()}>Post comment</button>
+      <button type="button" role="menuitem" tabindex="-1" {disabled} onclick={() => post()}>Comment</button>
       {#if allowChanges}
-       <button type="button" role="menuitem" tabindex="-1" {disabled} onclick={() => post('require_changes')}>Post comment and require changes</button>
+       <button type="button" role="menuitem" tabindex="-1" {disabled} onclick={() => post('require_changes')}>Comment and require changes</button>
       {/if}
       {#if allowApproval}
-       <button type="button" role="menuitem" tabindex="-1" {disabled} onclick={() => post('approve')}>Post comment and approve</button>
+       <button type="button" role="menuitem" tabindex="-1" {disabled} onclick={() => post('approve')}>Comment and approve</button>
       {/if}
      </div>
     {/if}
    </div>
   {:else}
-   <button {disabled}>{initialBody !== undefined ? 'Save changes' : replyingTo ? 'Post reply' : 'Post comment'}</button>
+   <button {disabled}>{initialBody !== undefined ? 'Save changes' : replyingTo ? 'Post reply' : 'Comment'}</button>
   {/if}
  </div>
  <FormMessages error={$action.error || uploadError} />
@@ -304,7 +302,6 @@
   flex-wrap: wrap;
   margin-bottom: 10px;
  }
- .editor-bar small { margin-left: auto; }
  .editor-bar button {
   background: transparent;
   color: var(--fn-muted);
@@ -342,7 +339,8 @@
   align-items: center;
   flex-wrap: wrap;
  }
- .split { position: relative; display: inline-flex; margin-left: auto; }
+ .actions { justify-content: flex-end; }
+ .split { position: relative; display: inline-flex; }
  .split .primary { border-radius: var(--fn-radius) 0 0 var(--fn-radius); }
  .split .toggle {
   display: grid;
@@ -373,7 +371,6 @@
   border-radius: 6px;
  }
  .split [role="menuitem"]:is(:hover, :focus) { background: var(--fn-canvas); }
- .actions small { margin-right: auto; }
  .suggestions { flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: 4px; }
  .suggestions span { overflow-wrap: anywhere; text-align: left; }
  .suggestions button {
