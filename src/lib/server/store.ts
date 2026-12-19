@@ -3,6 +3,7 @@ import {emailDueAt,schedules} from './notification-email.js';
 import {mentionIndex,mentionParts,mentionTokens,type Participant} from '../mentions.js';
 import {reviewTarget} from '../review-target.js';
 import {commentMentionText} from '../comment-markdown.js';
+import {isCommentReaction,normalizeCommentReactions} from '../reactions.js';
 import {defaultReviewHours,reviewGuideDays,reviewExpiry} from '../review-duration.js';
 import {DEFAULT_SESSION_DAYS,sessionExpiry} from '../session-duration.js';
 import {DEFAULT_BRANDING,normalizeHexColor,type PublicBranding} from '../branding.js';
@@ -138,7 +139,6 @@ export class Store {
    ...['reporterId','assigneeId','assigneeIds','requiredApproverIds'].map(field=>this.db.collection('reports').createIndex({organizationId:1,[field]:1})),
    this.db.collection('comments').createIndex({reportId:1,createdAt:-1,_id:-1}),
    this.db.collection('comments').createIndex({organizationId:1,reportId:1,parentId:1,createdAt:-1,_id:-1}),
-   this.db.collection('comments').createIndex({organizationId:1,reportId:1,changeRequired:1,changeResolvedAt:1},{partialFilterExpression:{changeRequired:true,deletedAt:null}}),
    this.db.collection('notifications').createIndex({'delivery.dueAt':1,_id:1},{partialFilterExpression:{'delivery.dueAt':{$exists:true}}}),
    this.db.collection('notifications').createIndex({organizationId:1,recipientId:1,'delivery.dueAt':1},{partialFilterExpression:{'delivery.dueAt':{$exists:true}}}),
    this.db.collection('notifications').createIndex({'delivery.claim':1},{partialFilterExpression:{'delivery.claim':{$exists:true}}}),
@@ -1334,33 +1334,50 @@ export class Store {
   if(input.fileFeedback!==undefined&&input.fileFeedback!==null){
    if(typeof input.fileFeedback!=='object'||Array.isArray(input.fileFeedback))throw new Problem(400,'Invalid file feedback metadata');
    const fileId=textInput(input.fileFeedback.fileId,'file ID',24);
-   const file=await this.db.collection('projectFiles').findOne({...this.scope,projectId,_id:oid(fileId)});
-   if(!file)throw new Problem(404,'Project file not found');
    const pin=filePinInput(input.fileFeedback.pin);
-   let revisionNumber=typeof file.currentRevision==='number'?file.currentRevision:1;
-   if(input.fileFeedback.revisionNumber!==undefined&&input.fileFeedback.revisionNumber!==null){
-    if(!Number.isSafeInteger(input.fileFeedback.revisionNumber)||input.fileFeedback.revisionNumber<1||input.fileFeedback.revisionNumber>revisionNumber){
-     throw new Problem(400,'Invalid file revision number');
+   if(input.fileFeedback.source==='upload'){
+    const upload=await this.db.collection('uploads').findOne({...this.scope,projectId,_id:oid(fileId)},{projection:{bytes:0}});
+    if(!upload)throw new Problem(404,'Uploaded file not found');
+    const descriptor=classifyFile(String(upload.name||''),String(upload.type||''));
+    fileFeedback={
+     source:'upload',
+     fileId:String(upload._id),
+     relativePath:String(upload.name||'Uploaded file'),
+     fingerprint:'',
+     revisionNumber:1,
+     mediaKind:descriptor.kind,
+     mimeType:String(upload.type||'application/octet-stream'),
+     ...(pin?{pin}:{})
+    };
+    page=new URL('/files/'+upload._id,process.env.APP_ORIGIN||'http://localhost:5173').href;
+   }else{
+    const file=await this.db.collection('projectFiles').findOne({...this.scope,projectId,_id:oid(fileId)});
+    if(!file)throw new Problem(404,'Project file not found');
+    let revisionNumber=typeof file.currentRevision==='number'?file.currentRevision:1;
+    if(input.fileFeedback.revisionNumber!==undefined&&input.fileFeedback.revisionNumber!==null){
+     if(!Number.isSafeInteger(input.fileFeedback.revisionNumber)||input.fileFeedback.revisionNumber<1||input.fileFeedback.revisionNumber>revisionNumber){
+      throw new Problem(400,'Invalid file revision number');
+     }
+     revisionNumber=input.fileFeedback.revisionNumber;
     }
-    revisionNumber=input.fileFeedback.revisionNumber;
+    let fingerprint=String(file.currentFingerprint||'');
+    if(input.fileFeedback.fingerprint!==undefined&&input.fileFeedback.fingerprint!==null&&input.fileFeedback.fingerprint!==''){
+     if(typeof input.fileFeedback.fingerprint!=='string'||!SHA256_RE.test(input.fileFeedback.fingerprint))throw new Problem(400,'Invalid file fingerprint');
+     fingerprint=input.fileFeedback.fingerprint;
+    }
+    fileFeedback={
+     fileId:String(file._id),
+     ...(file.connectionId?{connectionId:String(file.connectionId)}:{}),
+     ...(file.proofId?{proofId:String(file.proofId)}:{}),
+     relativePath:file.relativePath,
+     fingerprint,
+     revisionNumber,
+     mediaKind:file.mediaKind,
+     mimeType:file.mimeType,
+     ...(pin?{pin}:{})
+    };
+    page=projectFilePageUrl(file.relativePath);
    }
-   let fingerprint=String(file.currentFingerprint||'');
-   if(input.fileFeedback.fingerprint!==undefined&&input.fileFeedback.fingerprint!==null&&input.fileFeedback.fingerprint!==''){
-    if(typeof input.fileFeedback.fingerprint!=='string'||!SHA256_RE.test(input.fileFeedback.fingerprint))throw new Problem(400,'Invalid file fingerprint');
-    fingerprint=input.fileFeedback.fingerprint;
-   }
-   fileFeedback={
-    fileId:String(file._id),
-    ...(file.connectionId?{connectionId:String(file.connectionId)}:{}),
-    ...(file.proofId?{proofId:String(file.proofId)}:{}),
-    relativePath:file.relativePath,
-    fingerprint,
-    revisionNumber,
-    mediaKind:file.mediaKind,
-    mimeType:file.mimeType,
-    ...(pin?{pin}:{})
-   };
-   page=projectFilePageUrl(file.relativePath);
   }else{
    page=canonicalPage(input.page);
   }
@@ -1400,7 +1417,7 @@ export class Store {
   if(report.visitorSubmitted&&typeof input.publicAuthorName==='string'&&input.publicAuthorName)report.publicAuthorName=input.publicAuthorName;
   if(typeof user==='function')user=await user();
   report.reporterId=String(user._id);
-  report.feedbackNumber=fileFeedback
+  report.feedbackNumber=fileFeedback&&fileFeedback.source!=='upload'
    ?await this.nextFileFeedbackNumber(projectId,String(fileFeedback.fileId),page)
    :await this.nextFeedbackNumber(projectId,page);
   // Binary is embedded in the same bounded document: report and screenshot are atomic.
@@ -1496,7 +1513,14 @@ export class Store {
  private async populateMentions(comments:Record<string,any>[]) {
   const ids=comments.flatMap(comment=>(comment.mentions||[]).filter((person:any)=>!person.guest&&!person.username&&/^[a-f0-9]{24}$/.test(person._id)).map((person:any)=>oid(person._id)));
   const people=new Map((ids.length?await this.directory(ids,false):[]).map(user=>[String(user._id),user.username]));
-  for(const comment of comments)comment.mentions=(comment.mentions||[]).map((person:any)=>person.guest?person:({...person,username:person.username||people.get(person._id)}));
+  for(const comment of comments){
+   comment.mentions=(comment.mentions||[]).map((person:any)=>person.guest?person:({...person,username:person.username||people.get(person._id)}));
+   if(comment.reactions!==undefined){
+    const normalized=normalizeCommentReactions(comment.reactions);
+    if(Object.keys(normalized).length)comment.reactions=normalized;
+    else delete comment.reactions;
+   }
+  }
  }
  // Account profiles are shared only with teams the account has joined or
  // explicitly paired with. A domain rule or typed project email isn't proof.
@@ -1640,10 +1664,10 @@ export class Store {
   const text=commentText(body),report=options.report??await this.report(id);
   const {replyToId,action,skipMentions,report:_report,...source}=options;
   if(action!==undefined){
-   if(action!=='require_changes'&&action!=='approve')throw new Problem(400,'Invalid comment action');
+   if(action!=='approve')throw new Problem(400,'Invalid comment action');
    if(typeof user==='function'||user.guest)throw new Problem(403,'Account required');
    if(replyToId!==undefined)throw new Problem(400,'Comment actions cannot be used on replies');
-   if(action==='approve'&&!report.requiredApproverIds.includes(String(user._id))){
+   if(!report.requiredApproverIds.includes(String(user._id))){
     throw new Problem(403,'Only required approvers can approve this issue');
    }
   }
@@ -1658,13 +1682,11 @@ export class Store {
   const author=typeof user==='function'?await user():user;
   const mentions=skipMentions?[]:await this.commentMentions(report.projectId,text);
   const now=new Date();
-  const changeFields=action==='require_changes'?{changeRequired:true,changeResolvedAt:null,changeResolvedBy:null}:{};
-  const comment={...this.scope,_id:new ObjectId(),reportId:id,authorId:String(author._id),body:text,mentions,createdAt:now,...changeFields,...source,...thread};
+  const comment={...this.scope,_id:new ObjectId(),reportId:id,authorId:String(author._id),body:text,mentions,createdAt:now,...source,...thread};
   await this.db.collection('comments').insertOne({...comment,projectId:report.projectId});
-  if(action){
+  if(action==='approve'){
    try{
-    if(action==='approve')await this.setApproval(author,id,true);
-    else await this.applyReportUpdate(author,id,{status:'changes_required'},{revokeOwnApproval:true});
+    await this.setApproval(author,id,true);
    }catch(error){
     // Approval requirements or the report itself may have changed since validation.
     if(error instanceof Problem)await this.db.collection('comments').deleteOne({...this.scope,_id:comment._id});
@@ -1706,40 +1728,16 @@ export class Store {
   if(kind==='report')await this.syncCommentNotifications(item,comment);
   return comment;
  }
- async openChangeRequestCount(id:string){
-  return this.db.collection('comments').countDocuments({
-   ...this.scope,reportId:id,deletedAt:null,changeRequired:true,changeResolvedAt:null
-  });
- }
- async reportRequestedChanges(id:string){
-  const items=await this.db.collection('comments').find(
-   {...this.scope,reportId:id,deletedAt:null,changeRequired:true},
-   {projection:{projectId:0}}
-  ).sort({createdAt:1,_id:1}).toArray();
-  await this.populateMentions(items);
-  return items;
- }
- async setCommentChangeState(user:User,id:string,commentId:string,done:unknown){
-  const comment=await this.changeRequestState('report',user,id,commentId,done);
-  return {comment,report:await this.report(id)};
- }
  async setProofCommentChangeState(user:User,id:string,commentId:string,done:unknown){
-  return this.changeRequestState('proof',user,id,commentId,done);
- }
- private async changeRequestState(kind:Workflow,user:User,id:string,commentId:string,done:unknown){
-  const {key,collection}=workflows[kind];
   if(user.guest)throw new Problem(403,'Account required');
   if(typeof done!=='boolean')throw new Problem(400,'done must be a boolean');
-  const item=await this[kind](id);
-  if(!done&&kind==='report'&&item.status==='resolved'&&item.proofId&&await this.isProofResolved(item.proofId)){
-   throw resolvedProofLinkError();
-  }
+  await this.proof(id);
   const now=new Date();
   const update=done
    ?{changeResolvedAt:now,changeResolvedBy:String(user._id)}
    :{changeResolvedAt:null,changeResolvedBy:null};
-  const comments=this.db.collection(workflows[kind].comments);
-  const filter={...this.scope,[key]:id,_id:oid(commentId),deletedAt:null,changeRequired:true};
+  const comments=this.db.collection('proofComments');
+  const filter={...this.scope,proofId:id,_id:oid(commentId),deletedAt:null,changeRequired:true};
   const projection={projectId:0};
   for(;;){
    const previous=await comments.findOneAndUpdate(
@@ -1755,8 +1753,8 @@ export class Store {
     return existing;
    }
    try{
-    if(done)await this.applyWorkflowUpdate(kind,user,id,{},{restore:true});
-    else await this.applyWorkflowUpdate(kind,user,id,{status:'changes_required'},{revokeOwnApproval:true});
+    if(done)await this.applyWorkflowUpdate('proof',user,id,{},{restore:true});
+    else await this.applyWorkflowUpdate('proof',user,id,{status:'changes_required'},{revokeOwnApproval:true});
    }catch(error){
     if(error instanceof Problem){
      await comments.updateOne(
@@ -1766,11 +1764,45 @@ export class Store {
     }
     throw error;
    }
-   await this.db.collection(collection).updateOne({...this.scope,_id:oid(id)},{$max:{updatedAt:now}});
+   await this.db.collection('proofs').updateOne({...this.scope,_id:oid(id)},{$max:{updatedAt:now}});
    const comment:typeof previous={...previous,...update};
    await this.populateMentions([comment]);
    return comment;
   }
+ }
+ async toggleCommentReaction(user:User,id:string,commentId:string,reaction:unknown,active?:unknown){
+  return this.updateThreadCommentReaction('report',user,id,commentId,reaction,active);
+ }
+ async toggleProofCommentReaction(user:User,id:string,commentId:string,reaction:unknown,active?:unknown){
+  return this.updateThreadCommentReaction('proof',user,id,commentId,reaction,active);
+ }
+ private async updateThreadCommentReaction(kind:Workflow,user:User,id:string,commentId:string,reaction:unknown,active?:unknown){
+  if(!isCommentReaction(reaction))throw new Problem(400,'Invalid reaction');
+  if(active!==undefined&&typeof active!=='boolean')throw new Problem(400,'active must be a boolean');
+  const {key,comments:collectionName}=workflows[kind];
+  await this[kind](id);
+  const userId=String(user._id);
+  const filter={...this.scope,[key]:id,_id:oid(commentId),deletedAt:null};
+  const field=`reactions.${reaction}`;
+  const update=active===true
+   ?{$addToSet:{[field]:userId}}
+   :active===false
+    ?{$pull:{[field]:userId}}
+    :[{$set:{reactions:{$mergeObjects:[
+     {$cond:[{$eq:[{$type:'$reactions'},'object']},'$reactions',{}]},
+     {[reaction]:{$cond:[
+      {$in:[userId,{$cond:[{$isArray:`$${field}`},`$${field}`,[]]}]},
+      {$setDifference:[{$cond:[{$isArray:`$${field}`},`$${field}`,[]]},[userId]]},
+      {$setUnion:[{$cond:[{$isArray:`$${field}`},`$${field}`,[]]},[userId]]}
+     ]}}
+    ]}}}];
+  const updated=await this.db.collection(collectionName).findOneAndUpdate(
+   filter,
+   update as any,
+   {returnDocument:'after',projection:{_id:1,reactions:1}}
+  );
+  if(!updated)throw new Problem(404,'Comment not found');
+  return {commentId:String(updated._id),reactions:normalizeCommentReactions(updated.reactions)};
  }
  async deleteComment(user:User,id:string,commentId:string) {
   return this.deleteThreadComment('report',user,id,commentId);
@@ -1787,15 +1819,15 @@ export class Store {
   // Strip the content first. Retain a content-free root even if a reply is still in flight.
   const previous=await comments.findOneAndUpdate(
    {...filter,_id:oid(commentId),authorId:String(user._id),deletedAt:null},
-   {$set:{deletedAt},$unset:{body:'',mentions:'',authorId:'',editedAt:'',changeRequired:'',changeResolvedAt:'',changeResolvedBy:''}},
+   {$set:{deletedAt},$unset:{body:'',mentions:'',authorId:'',editedAt:'',changeRequired:'',changeResolvedAt:'',changeResolvedBy:'',reactions:''}},
    {returnDocument:'before',projection:{parentId:1,changeRequired:1,changeResolvedAt:1}}
   );
   if(!previous)throw new Problem(404,'Comment not found');
   if(previous.parentId)await comments.deleteOne({...filter,_id:previous._id});
   if(kind==='report')await this.db.collection('notifications').deleteMany({...filter,commentId,kind:'mention'});
   await this.db.collection(collection).updateOne({...this.scope,_id:oid(id)},{$max:{updatedAt:deletedAt}});
-  if(previous.changeRequired&&!previous.changeResolvedAt){
-   await this.applyWorkflowUpdate(kind,user,id,{},{restore:true});
+  if(kind==='proof'&&previous.changeRequired&&!previous.changeResolvedAt){
+   await this.applyWorkflowUpdate('proof',user,id,{},{restore:true});
   }
  }
  async previewMentions(user:User,id:string,body:unknown,commentId?:unknown){
@@ -1895,7 +1927,7 @@ export class Store {
   }
   const itemId=oid(id);
   const items=this.db.collection(collection);
-  const openChanges=()=>isProof?this.openProofChangeRequestCount(id):this.openChangeRequestCount(id);
+  const openChanges=()=>isProof?this.openProofChangeRequestCount(id):Promise.resolve(0);
   const changesRequired=(open:number)=>new Problem(409,`All requested changes must be finished before this ${label} can be marked done (${open} open)`,'CHANGES_REQUIRED');
   const openIssuesRequired=(open:number)=>new Problem(409,`All linked issues must be resolved or unlinked before this proof can be marked done (${open} open)`,'OPEN_ISSUES_REQUIRED');
   let activeMemberIds:Set<string>|undefined;
@@ -1981,10 +2013,12 @@ export class Store {
    if(preparedPages)Object.assign(update,preparedPages);
    if(restore||input.status!==undefined){
     update.status=nextStatus;
-    if(nextStatus==='changes_required'&&previous.status!=='changes_required'){
-     update.statusBeforeChangesRequired=previous.status;
-    }else if(nextStatus!=='changes_required'&&previous.statusBeforeChangesRequired!==undefined){
-     unset.statusBeforeChangesRequired='';
+    if(isProof){
+     if(nextStatus==='changes_required'&&previous.status!=='changes_required'){
+      update.statusBeforeChangesRequired=previous.status;
+     }else if(nextStatus!=='changes_required'&&previous.statusBeforeChangesRequired!==undefined){
+      unset.statusBeforeChangesRequired='';
+     }
     }
    }
    const linkId=hasProofId?nextProofId:!isProof&&reopened?previous.proofId:null;
@@ -2005,7 +2039,7 @@ export class Store {
    }
    const ops:Record<string,unknown>={$set:update};
    if(Object.keys(unset).length)ops.$unset=unset;
-   const result=await items.updateOne(this.workflowCasFilter(itemId,previous,['statusBeforeChangesRequired']),ops);
+   const result=await items.updateOne(this.workflowCasFilter(itemId,previous,isProof?['statusBeforeChangesRequired']:[]),ops);
    if(!result.matchedCount)continue;
    // Standalone MongoDB cannot atomically check comments and linked issues with the write.
    // Reconcile before emitting activity, invitations or notifications.
@@ -2356,7 +2390,7 @@ export class Store {
   return this.getBranding();
  }
  hasVisualFeedback(input:any){
-  return Boolean(input?.pin||input?.pdfPin||input?.screenshot);
+  return Boolean(input?.pin||input?.pdfPin||input?.screenshot||input?.fileFeedback?.pin);
  }
  formatProofFeedbackComment(title:unknown,description:unknown,page:string,proof:Record<string,any>){
   const summary=textInput(title,'summary',200).replace(/[\r\n]+/g,' ');
@@ -2450,6 +2484,14 @@ export class Store {
   const doc=await this.db.collection('proofs').findOne({...this.scope,_id:oid(id)});
   if(!doc)throw new Problem(404,'Proof not found');
   return presentProof(doc);
+ }
+ async proofSummary(id:string){
+  if(!/^[a-f0-9]{24}$/.test(id))return null;
+  const doc=await this.db.collection('proofs').findOne(
+   {...this.scope,_id:oid(id)},
+   {projection:{title:1,proofNumber:1,status:1}}
+  );
+  return doc?{_id:String(doc._id),title:doc.title,proofNumber:doc.proofNumber,status:doc.status}:null;
  }
  async openProofIssueCount(id:string){
   return this.db.collection('reports').countDocuments({...this.scope,proofId:id,status:{$ne:'resolved'}});
@@ -3040,14 +3082,7 @@ export class Store {
 
   return {connections,files};
  }
- async projectFileDetail(projectId:string,fileId:string){
-  await this.project(projectId);
-  const file=await this.db.collection('projectFiles').findOne({...this.scope,projectId,_id:oid(fileId)});
-  if(!file)throw new Problem(404,'Project file not found');
-  const rawReports=await this.db.collection<Record<string,any>>('reports').find(
-   {...this.scope,projectId,'fileFeedback.fileId':String(file._id)},
-   {projection:{screenshot:0}}
-  ).sort({createdAt:-1,_id:-1}).limit(500).toArray();
+ private async attachCommentCounts(rawReports:Record<string,any>[]):Promise<Record<string,any>[]>{
   const reportIds=rawReports.map(r=>String(r._id));
   const commentCounts=new Map<string,number>();
   if(reportIds.length){
@@ -3057,11 +3092,88 @@ export class Store {
    ]).toArray();
    for(const row of counts)commentCounts.set(String(row._id),row.count);
   }
-  const reports:Record<string,any>[]=rawReports.map(report=>({
+  return rawReports.map(report=>({
    ...presentReport(report),
    commentCount:commentCounts.get(String(report._id))??0
   }));
-  return {file,reports};
+ }
+ async projectFileDetail(projectId:string,fileId:string){
+  await this.project(projectId);
+  const file=await this.db.collection('projectFiles').findOne({...this.scope,projectId,_id:oid(fileId)});
+  if(!file)throw new Problem(404,'Project file not found');
+  const rawReports=await this.db.collection<Record<string,any>>('reports').find(
+   {...this.scope,projectId,'fileFeedback.fileId':String(file._id)},
+   {projection:{screenshot:0}}
+  ).sort({createdAt:-1,_id:-1}).limit(500).toArray();
+  return {file,reports:await this.attachCommentCounts(rawReports)};
+ }
+ async uploadDetail(uploadId:string,options?:{proofId?:string}){
+  const upload=await this.db.collection<Record<string,any>>('uploads').findOne(
+   {...this.scope,_id:oid(uploadId)},
+   {projection:{bytes:0}}
+  );
+  if(!upload)throw new Problem(404,'File not found');
+  const id=String(upload._id);
+  const projectId=String(upload.projectId);
+  const page=new URL('/files/'+id,process.env.APP_ORIGIN||'http://localhost:5173').href;
+  const project=await this.project(projectId);
+  const proofQuery=options?.proofId&&/^[a-f0-9]{24}$/.test(options.proofId)
+   ?this.db.collection<Record<string,any>>('proofs').findOne(
+    {...this.scope,_id:oid(options.proofId),projectId},
+    {projection:{title:1,proofNumber:1,status:1,fileLabels:1}}
+   )
+   :Promise.resolve(null);
+  const [explicitProof,activeProof,rawReports,mentionable,baseUsers]=await Promise.all([
+   proofQuery,
+   this.findActiveProofForPage(projectId,page),
+   this.db.collection<Record<string,any>>('reports').find(
+    {...this.scope,projectId,$or:[{page},{'fileFeedback.fileId':id}]},
+    {projection:{screenshot:0}}
+   ).sort({createdAt:-1,_id:-1}).limit(500).toArray(),
+   this.mentionableUsers(projectId),
+   this.users()
+  ]);
+  let proof=explicitProof??activeProof;
+  if(!proof){
+   proof=await this.db.collection<Record<string,any>>('proofs').findOne(
+    {...this.scope,projectId,pages:page},
+    {sort:{createdAt:-1,_id:-1},projection:{title:1,proofNumber:1,status:1,fileLabels:1}}
+   );
+  }
+  const reports=await this.attachCommentCounts(rawReports);
+  const knownIds=new Set(baseUsers.map(u=>String(u._id)));
+  const extraIds=[...new Set(
+   reports.flatMap(r=>[r.reporterId,...(r.assigneeIds||[])])
+  )].filter((uid):uid is string=>typeof uid==='string'&&/^[a-f0-9]{24}$/.test(uid)&&!knownIds.has(uid));
+  const users=extraIds.length?[...baseUsers,...(await this.users(extraIds.map(oid)))]:baseUsers;
+  const descriptor=classifyFile(String(upload.name||''),String(upload.type||''));
+  const displayName=String(proof?.fileLabels?.[id]||upload.name||'Uploaded file');
+  const file={
+   _id:id,
+   source:'upload' as const,
+   projectId,
+   proofId:proof&&proof.status!=='resolved'?String(proof._id):null,
+   projectName:String(project.name),
+   proofTitle:proof?.title??null,
+   proofNumber:proof?.proofNumber??null,
+   relativePath:String(upload.name||displayName),
+   name:displayName,
+   mimeType:String(upload.type||'application/octet-stream'),
+   mediaKind:descriptor.kind,
+   size:typeof upload.size==='number'?upload.size:0,
+   currentRevision:1,
+   currentFingerprint:'',
+   status:'active' as const
+  };
+  return {
+   file,
+   proof:proof?{_id:String(proof._id),title:String(proof.title||''),proofNumber:proof.proofNumber as number,status:String(proof.status)}:null,
+   activeProof:activeProof?{_id:String(activeProof._id),title:String(activeProof.title||''),proofNumber:activeProof.proofNumber as number,status:String(activeProof.status)}:null,
+   project:{_id:String(project._id),name:String(project.name)},
+   reports,
+   mentionable,
+   users
+  };
  }
  async projectFileById(fileId:string){
   const file=await this.db.collection<Record<string,any>>('projectFiles').findOne({...this.scope,_id:oid(fileId)});

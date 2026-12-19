@@ -1,17 +1,17 @@
 <script lang="ts">
- import { onDestroy } from 'svelte';
  import { useConfirmation } from '#lib/app/ConfirmationDialog.svelte';
  import { type CommentAction, assigneeIds, formatDate, guestRenameLabel, pendingApproverIds, projectName, reportApprovals, requiredApproverIds, resolveBlockReason as resolveBlocker, statusLabels } from '#lib/app/feedback.ts';
  import { createFormAction } from '#lib/app/action.ts';
  import CommentComposer from '#lib/app/CommentComposer.svelte';
  import GuestNameForm from '#lib/app/GuestNameForm.svelte';
- import RequestedChanges from '#lib/app/RequestedChanges.svelte';
  import FormMessages from '#lib/app/FormMessages.svelte';
  import { issueLocationUrl } from '#lib/issue-location.ts';
  import { reviewPageHref } from '#lib/review-email.ts';
  import IssueFileActions from '#lib/app/IssueFileActions.svelte';
  import PageLink from '#lib/PageLink.svelte';
  import CommentMarkdown from '#lib/CommentMarkdown.svelte';
+ import CommentReactions from '#lib/CommentReactions.svelte';
+ import { toggleReactionLocally, type CommentReactionKey, type CommentReactions as CommentReactionsMap } from '#lib/reactions.ts';
  import UserAvatar from '#lib/UserAvatar.svelte';
  import AssigneePicker from '#lib/AssigneePicker.svelte';
  import { page } from '$app/state';
@@ -21,7 +21,7 @@
  import ScreenshotPreview from '#lib/ScreenshotPreview.svelte';
  import { proofUploadId } from '#lib/app/proof-pages.ts';
  import { api, inboxUrl, threadSearch } from '#lib/app/api.ts';
- import { bestFileViewerUrl, formatTimestamp } from '#lib/file-feedback.ts';
+ import { fileViewerUrl, formatTimestamp } from '#lib/file-feedback.ts';
 
  const ask = useConfirmation();
 
@@ -38,16 +38,26 @@
  let editingRevision = 0;
  const deletion = createFormAction();
  let deletingId = '';
- let changeAction = createFormAction();
- let changeCommentId = '';
  let renamingGuest = false;
+ let reactionOverrides: Record<string, CommentReactionsMap> = {};
+ let reactionBusy: Record<string, boolean> = {};
+ let reactionErrors: Record<string, string> = {};
 
  const action = createFormAction();
 
  $: selected = data.detail.report;
- $: folderFileFeedback = selected.fileFeedback || null;
+ $: parentProof = data.detail.parentProof || null;
+ $: fileFeedback = selected.fileFeedback || null;
+ $: uploadId = fileFeedback?.source === 'upload' ? fileFeedback.fileId : proofUploadId(selected.page, $pageUrl.origin);
+ $: localFileFeedback = fileFeedback && fileFeedback.source !== 'upload' ? fileFeedback : null;
  $: fileContext = data.detail.fileContext || null;
- $: isFile = !folderFileFeedback && (selected.page.startsWith('file:') || Boolean(proofUploadId(selected.page, $pageUrl.origin)));
+ $: fileViewerHref = localFileFeedback
+  ? fileViewerUrl(localFileFeedback.fileId, { pinId: selected._id })
+  : uploadId
+    ? fileViewerUrl(uploadId, { source: 'upload', pinId: selected._id, proofId: selected.proofId || undefined })
+    : '';
+ $: isLegacyFile = !fileViewerHref && selected.page.startsWith('file:');
+ $: isFile = Boolean(fileViewerHref || isLegacyFile);
  $: widgetEnabled = projects.find((item: Item) => item._id === selected.projectId)?.visitorFeedback === true;
  $: userEmail = !data.detail.guest && data.user?.email ? data.user.email : undefined;
  $: captureIssueUrl = selected.pin && !isFile
@@ -59,8 +69,6 @@
  $: offset = data.detail.commentOffset;
  $: limit = data.detail.commentLimit;
  $: activity = data.detail.activity;
- $: requestedChanges = data.detail.requestedChanges || [];
- $: openChangesCount = requestedChanges.filter((item: Item) => !item.changeResolvedAt).length;
  $: mentionable = data.detail.mentionable || [];
  $: if (selected._id !== reportId) {
   reportId = selected._id;
@@ -68,12 +76,12 @@
   editingId = '';
   deletingId = '';
   deletion.clear();
-  clearHighlight();
-  changeAction = createFormAction();
-  changeCommentId = '';
   replyingTo = null;
   action.clear();
   renamingGuest = false;
+  reactionOverrides = {};
+  reactionBusy = {};
+  reactionErrors = {};
  }
  $: users = data.users;
  $: reporter = users.find((u: Item) => u._id === selected.reporterId) || null;
@@ -85,7 +93,7 @@
  $: selectedRequiredIds = requiredApproverIds(selected);
  $: selectedApprovals = reportApprovals(selected);
  $: pendingIds = pendingApproverIds(selected);
- $: resolveBlockReason = resolveBlocker(openChangesCount, pendingIds.length);
+ $: resolveBlockReason = resolveBlocker(pendingIds.length);
  $: resolveBlocked = selected.status !== 'resolved' && Boolean(resolveBlockReason);
  $: myApprovalRequired = selectedRequiredIds.includes(data.user._id);
  $: myApproval = selectedApprovals.find((entry) => entry.userId === data.user._id) || null;
@@ -103,39 +111,15 @@
   await invalidate('app:detail');
  }
 
- let highlightedCommentId = '';
- let highlightTimer: ReturnType<typeof setTimeout> | undefined;
-
- function clearHighlight() {
-  clearTimeout(highlightTimer);
-  highlightedCommentId = '';
- }
- onDestroy(clearHighlight);
-
- function toggleRequestedChange(commentId: string, done: boolean, fromComment = false) {
-  const targetId = selected._id;
-  return changeAction.run(async () => {
-   changeCommentId = fromComment ? commentId : '';
-   await api('reports/' + targetId + '/comments/' + commentId + '/change', 'POST', { done });
-   if (selected._id === targetId) await invalidate('app:detail');
+ function removeParentProof() {
+  return action.run(async () => {
+   await api('reports/' + selected._id, 'PATCH', { proofId: null });
+   await Promise.all([
+    invalidate('app:detail'),
+    invalidate('app:proofs'),
+    invalidate('app:workspace')
+   ]);
   });
- }
-
- function jumpToComment(commentId: string) {
-  const el = document.getElementById('comment-' + commentId);
-  if (el) {
-   el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-   highlightedCommentId = commentId;
-   clearTimeout(highlightTimer);
-   highlightTimer = setTimeout(() => {
-    if (highlightedCommentId === commentId) highlightedCommentId = '';
-   }, 1400);
-   return;
-  }
-  const params = new URLSearchParams($pageUrl.search);
-  params.delete('commentOffset');
-  params.set('comment', commentId);
-  void goto(inboxUrl(selected._id, params.toString()) + '#comment-' + commentId);
  }
 
  function toggleRequiredApprover(userId: string, required: boolean) {
@@ -215,6 +199,46 @@
   if (replyToId && replyingTo?._id === replyToId) replyingTo = null;
   document.getElementById('comment-' + posted._id)?.scrollIntoView({ block: 'nearest' });
  }
+
+ async function toggleReaction(comment: Item, reaction: CommentReactionKey, active: boolean) {
+  const id = selected._id;
+  const commentId = comment._id;
+  const key = commentId + ':' + reaction;
+  if (reactionBusy[key]) return;
+  const current = reactionOverrides[commentId] ?? comment.reactions;
+  reactionOverrides = {
+   ...reactionOverrides,
+   [commentId]: toggleReactionLocally(current, reaction, data.user._id, active)
+  };
+  reactionBusy = { ...reactionBusy, [key]: true };
+  if (reactionErrors[commentId]) {
+   const { [commentId]: _cleared, ...rest } = reactionErrors;
+   reactionErrors = rest;
+  }
+  try {
+   const updated = await api(`reports/${id}/comments/${commentId}/reactions`, 'POST', { reaction, active });
+   if (id !== selected._id) return;
+   reactionOverrides = { ...reactionOverrides, [commentId]: updated.reactions };
+   await invalidate('app:detail');
+   if (id === selected._id) {
+    const { [commentId]: _done, ...rest } = reactionOverrides;
+    reactionOverrides = rest;
+   }
+  } catch (cause) {
+   if (id !== selected._id) return;
+   const { [commentId]: _reverted, ...rest } = reactionOverrides;
+   reactionOverrides = rest;
+   reactionErrors = {
+    ...reactionErrors,
+    [commentId]: cause instanceof Error ? cause.message : 'Could not update reaction.'
+   };
+  } finally {
+   if (id === selected._id) {
+    const { [key]: _done, ...rest } = reactionBusy;
+    reactionBusy = rest;
+   }
+  }
+ }
 </script>
 
 <svelte:head>
@@ -227,16 +251,8 @@
    <header class="detail-header">
     <div class="detail-header-row">
      <h1>{selected.title}</h1>
-     {#if folderFileFeedback}
-      <a
-       class="secondary open-issue"
-       href={bestFileViewerUrl({
-        projectId: selected.projectId,
-        proofId: fileContext?.proofId || folderFileFeedback.proofId || selected.proofId || null,
-        fileId: folderFileFeedback.fileId,
-        pinId: selected._id
-       })}
-      >
+     {#if fileViewerHref}
+      <a class="secondary open-issue" href={fileViewerHref}>
        Open in file viewer
        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
         stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -244,8 +260,8 @@
         <path d="M14 2v6h6" />
        </svg>
       </a>
-     {:else if isFile}
-      <IssueFileActions url={selected.page} reportId={selected._id} extensionId={data.detail.extensionId} />
+     {:else if isLegacyFile}
+      <IssueFileActions url={selected.page} />
      {:else if issueUrl}
       <a class="secondary open-issue" href={issueUrl} target="_blank" rel="noreferrer">
        Open issue on page
@@ -271,28 +287,30 @@
 
    <div class="detail-main">
     <section class="detail-summary" aria-label="Feedback summary">
-     {#if folderFileFeedback}
+     {#if fileFeedback}
       <div class="folder-file-context">
        <div class="folder-file-row">
-        <code>{fileContext?.relativePath || folderFileFeedback.relativePath}</code>
-        <span class="badge environment">Pinned on v{folderFileFeedback.revisionNumber ?? 1}</span>
-        {#if folderFileFeedback.pin?.pageNumber}
-         <span class="badge environment">Page {folderFileFeedback.pin.pageNumber}</span>
+        <code>{fileContext?.relativePath || fileFeedback.relativePath}</code>
+        {#if localFileFeedback}
+         <span class="badge environment">Pinned on v{fileFeedback.revisionNumber ?? 1}</span>
         {/if}
-        {#if typeof folderFileFeedback.pin?.timestamp === 'number'}
-         <span class="badge environment">{formatTimestamp(folderFileFeedback.pin.timestamp)}</span>
+        {#if fileFeedback.pin?.pageNumber}
+         <span class="badge environment">Page {fileFeedback.pin.pageNumber}</span>
         {/if}
-        {#if folderFileFeedback.pin}
+        {#if typeof fileFeedback.pin?.timestamp === 'number'}
+         <span class="badge environment">{formatTimestamp(fileFeedback.pin.timestamp)}</span>
+        {/if}
+        {#if fileFeedback.pin}
          <span class="badge environment">
-          Pin ({Math.round(folderFileFeedback.pin.x * 100)}%, {Math.round(folderFileFeedback.pin.y * 100)}%)
+          Pin ({Math.round(fileFeedback.pin.x * 100)}%, {Math.round(fileFeedback.pin.y * 100)}%)
          </span>
         {/if}
        </div>
        {#if fileContext?.status === 'deleted'}
         <small class="folder-file-drift">This file was deleted from the connected folder. Original feedback and revision metadata are preserved.</small>
-       {:else if fileContext && fileContext.relativePath !== folderFileFeedback.relativePath}
-        <small class="folder-file-drift">Renamed from <code>{folderFileFeedback.relativePath}</code> to <code>{fileContext.relativePath}</code>.</small>
-       {:else if fileContext && fileContext.currentRevision > (folderFileFeedback.revisionNumber ?? 1)}
+       {:else if fileContext && fileContext.relativePath !== fileFeedback.relativePath}
+        <small class="folder-file-drift">Renamed from <code>{fileFeedback.relativePath}</code> to <code>{fileContext.relativePath}</code>.</small>
+       {:else if fileContext && fileContext.currentRevision > (fileFeedback.revisionNumber ?? 1)}
         <small class="folder-file-drift">File has been updated to v{fileContext.currentRevision} since this pin was created.</small>
        {/if}
       </div>
@@ -311,8 +329,7 @@
       issueUrl={data.detail.guest?null:captureIssueUrl}
       projectId={selected.projectId}
       {widgetEnabled}
-      pdf={!!selected.pdfPin&&!data.detail.guest}
-      localFile={!!folderFileFeedback&&!data.detail.guest}
+      localFile={Boolean(fileViewerHref && !data.detail.guest)}
      />
 
      <div class="reporter-line">
@@ -349,16 +366,6 @@
      <hr class="summary-divider" />
     </section>
 
-    <RequestedChanges
-     items={requestedChanges}
-     {person}
-     disabled={$changeAction.busy}
-     error={changeCommentId ? '' : $changeAction.error}
-     readOnly={data.detail.guest}
-     onToggle={toggleRequestedChange}
-     onJump={jumpToComment}
-    />
-
     <section id="conversation" aria-labelledby="activity-heading">
      <h2 class="section-heading" id="activity-heading">Issue activity</h2>
      {#if data.detail.hasOlderActivity}
@@ -367,7 +374,7 @@
       <p>Older activity is outside the display limit for this issue.</p>
      {/if}
      {#snippet message(c: Item)}
-      <article class="message" class:mine={c.authorId === data.user._id} class:flash={highlightedCommentId === c._id} id={'comment-' + c._id}>
+      <article class="message" class:mine={c.authorId === data.user._id} id={'comment-' + c._id}>
        {#if c.kind}
         <span class="activity-icon" aria-hidden="true">
          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -401,23 +408,22 @@
           <a class="muted" href={'#comment-' + c.replyToId}>to {person(authors.get(c.replyToId)!)}</a>
          {/if}
          <small>{#if c.apiSubmitted}Via API · {/if}{#if c.unverifiedAuthor}{userById(c.authorId)?.hasContactEmail === false ? 'No email provided' : 'Email unverified'} · {/if}<time datetime={c.createdAt}>{formatDate(c.createdAt)}</time>{#if c.editedAt} · edited{/if}</small>
-         {#if !c.kind && c.changeRequired}
-          <span class="change-pill" class:done={Boolean(c.changeResolvedAt)}>
-           {c.changeResolvedAt ? 'Addressed' : 'Changes required'}
-          </span>
-          {#if !data.detail.guest}
-           <button
-            type="button"
-            class="secondary change-toggle"
-            disabled={$changeAction.busy}
-            onclick={() => toggleRequestedChange(c._id, !c.changeResolvedAt, true)}
-           >
-            {c.changeResolvedAt ? 'Reopen' : 'Mark done'}
-           </button>
-          {/if}
-         {/if}
          {#if !c.kind}
           <div class="comment-actions">
+           <CommentReactions
+            inline
+            reactions={reactionOverrides[c._id] ?? c.reactions}
+            currentUserId={data.user._id}
+            {person}
+            onToggle={(reaction, active) => toggleReaction(c, reaction, active)}
+           />
+           <button type="button" class="reply" title="Reply" aria-label={'Reply to ' + person(c.authorId)} aria-expanded={replyingTo?._id === c._id}
+            onclick={() => replyingTo = replyingTo?._id === c._id ? null : c}>
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+             <path d="m9 5-7 7 7 7M2 12h11a8 8 0 0 1 8 8" />
+            </svg>
+           </button>
            {#if c.authorId === data.user._id && editingId !== c._id}
             <button type="button" class="edit" aria-label="Edit comment" title="Edit comment"
              disabled={$deletion.busy} onclick={() => { editingId = c._id; editingRevision = c.revision ?? 0; }}>
@@ -432,13 +438,6 @@
              </svg>
             </button>
            {/if}
-           <button type="button" class="reply" title="Reply" aria-label={'Reply to ' + person(c.authorId)} aria-expanded={replyingTo?._id === c._id}
-            onclick={() => replyingTo = replyingTo?._id === c._id ? null : c}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-             <path d="m9 5-7 7 7 7M2 12h11a8 8 0 0 1 8 8" />
-            </svg>
-           </button>
           </div>
          {/if}
         </div>
@@ -469,7 +468,7 @@
         {:else}
          <div class="bubble"><CommentMarkdown linkImages={!!c.apiSubmitted} docId={c._id} body={c.body} mentions={c.mentions || []} /></div>
         {/if}
-        {#if changeCommentId === c._id}<FormMessages error={$changeAction.error} />{/if}
+        {#if reactionErrors[c._id]}<FormMessages error={reactionErrors[c._id]} />{/if}
         {#if deletingId === c._id}<FormMessages error={$deletion.error} />{/if}
        </div>
       </article>
@@ -503,7 +502,7 @@
      {#if offset>0}
       <a href={inboxUrl(selected._id,threadSearch($pageUrl.search,offset-limit))+'#conversation'}>Newer activity</a>
      {/if}
-     <CommentComposer {reportId} {mentionable} allowChanges={!data.detail.guest}
+     <CommentComposer {reportId} {mentionable}
       allowApproval={myApprovalRequired && !myApproval && selected.status !== 'resolved'}
       submit={(body, action) => postComment(body, undefined, action)} />
     </section>
@@ -548,10 +547,6 @@
        {:else if selected.status === 'resolved'}
         <p class="approval-note">
          Approved by {selectedApprovals.map((entry) => person(entry.userId)).join(', ')}.
-        </p>
-       {:else if openChangesCount > 0}
-        <p class="approval-note">
-         All required approvers have signed off. Finish open requested changes to mark this issue done.
         </p>
        {:else}
         <p class="approval-note">
@@ -598,16 +593,39 @@
       onToggleRequired={data.detail.guest ? undefined : toggleRequiredApprover}
      />
 
+     {#if selected.proofId}
+      <div class="parent-proof-field">
+       <span class="parent-proof-label">Parent proof</span>
+       <div class="parent-proof-card">
+        <a class="parent-proof-link" href={'/proofs/' + selected.proofId}>
+         {#if parentProof?.proofNumber != null}
+          <span class="parent-proof-num">#{parentProof.proofNumber}</span>
+         {/if}
+         <span class="parent-proof-title">{parentProof?.title || 'View parent proof'}</span>
+        </a>
+        {#if !data.detail.guest}
+         <button
+          type="button"
+          class="parent-proof-remove"
+          disabled={$action.busy}
+          aria-label="Remove parent proof"
+          title="Remove from this proof and keep as a standalone issue"
+          onclick={removeParentProof}
+         >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+           <path d="M18 6 6 18M6 6l12 12" />
+          </svg>
+         </button>
+        {/if}
+       </div>
+      </div>
+     {/if}
+
      <FormMessages error={$action.error} />
     </div>
 
-    {#if selected.proofId || selected.externalUrl || selected.pdfPin || selected.pin || (selected.metadata && Object.keys(selected.metadata).length)}
+    {#if selected.externalUrl || selected.pdfPin || selected.pin || (selected.metadata && Object.keys(selected.metadata).length)}
      <div class="sidebar-extra">
-      {#if selected.proofId}
-       <p class="muted">
-        <a href={'/proofs/' + selected.proofId}>View parent proof</a>
-       </p>
-      {/if}
       {#if selected.externalUrl}
        <p class="muted">
         <a href={selected.externalUrl} target="_blank" rel="noreferrer">Open external source link</a>
@@ -799,6 +817,79 @@
   font-weight: 600;
  }
 
+ .parent-proof-field {
+  display: grid;
+  gap: 8px;
+  margin-top: 15px;
+ }
+
+ .parent-proof-label {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fn-ink);
+ }
+
+ .parent-proof-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--fn-border);
+  border-radius: var(--fn-radius);
+  background: var(--fn-surface);
+ }
+
+ .parent-proof-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fn-ink);
+  text-decoration: none;
+ }
+
+ .parent-proof-link:hover {
+  color: var(--fn-accent-ink);
+ }
+
+ .parent-proof-link:hover .parent-proof-title {
+  text-decoration: underline;
+ }
+
+ .parent-proof-num {
+  flex: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--fn-muted);
+ }
+
+ .parent-proof-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+ }
+
+ button.parent-proof-remove {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fn-muted);
+ }
+
+ button.parent-proof-remove:hover:not(:disabled) {
+  background: var(--fn-soft);
+  color: var(--fn-ink);
+  filter: none;
+ }
+
  .sidebar-extra {
   margin-top: 20px;
   padding-top: 16px;
@@ -939,88 +1030,47 @@
  }
 
  .mine .bubble { background: var(--fn-soft); }
- .message.flash .bubble {
-  background: color-mix(in srgb, var(--fn-focus) 18%, var(--fn-canvas));
-  outline: 2px solid var(--fn-focus);
-  outline-offset: 2px;
-  box-shadow: 0 0 0 4px color-mix(in srgb, var(--fn-focus) 18%, transparent);
- }
-
- .change-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--fn-border);
-  background: var(--fn-soft);
-  color: var(--fn-ink);
-  font-size: 11px;
-  font-weight: 600;
- }
-
- .change-pill.done {
-  background: transparent;
-  color: var(--fn-muted);
- }
-
- .change-pill::before {
-  content: '';
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--fn-error-ink);
- }
-
- .change-pill.done::before {
-  background: var(--fn-success-ink);
- }
-
- button.change-toggle {
-  padding: 2px 8px;
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.4;
- }
-
- button.change-toggle:hover:not(:disabled) {
-  background: var(--fn-soft);
-  color: var(--fn-ink);
-  filter: none;
- }
 
  .deleted { padding-left: 44px; }
 
  .comment-actions {
-  display: flex;
+  display: inline-flex;
+  align-items: center;
   gap: 5px;
+  line-height: 1;
  }
 
  @media (hover: hover) and (pointer: fine) {
-  .comment-actions {
+  .comment-actions > button,
+  .comment-actions :global(.reaction-btn:not(.has-count)) {
    opacity: 0;
    transition: opacity 120ms ease;
   }
 
-  .message:hover .comment-actions,
-  .message:focus-within .comment-actions {
+  .comment-actions :global(.reaction-btn.has-count),
+  .message:hover .comment-actions > button,
+  .message:focus-within .comment-actions > button,
+  .message:hover .comment-actions :global(.reaction-btn),
+  .message:focus-within .comment-actions :global(.reaction-btn) {
    opacity: 1;
   }
  }
 
- .comment-actions button {
+ .comment-actions > button {
   flex: none;
-  display: grid;
-  place-items: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 24px;
   height: 24px;
+  margin: 0;
   padding: 0;
   border: 0;
   background: transparent;
   color: var(--fn-body);
  }
 
- .comment-actions button:hover, .comment-actions button[aria-expanded="true"] {
+ .comment-actions > button:hover, .comment-actions > button[aria-expanded="true"] {
   color: var(--fn-accent-ink);
   background: var(--fn-soft);
  }

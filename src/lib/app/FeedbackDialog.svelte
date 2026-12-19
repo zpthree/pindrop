@@ -27,7 +27,7 @@
 
 <style>
  .modal::backdrop {
-  background: #1f141566;
+  background: var(--fn-backdrop);
   backdrop-filter: blur(3px);
  }
  .modal {
@@ -48,7 +48,7 @@
   max-width: 680px;
   padding-block: 28px;
   max-height: 92dvh;
-  box-shadow: 0 20px 80px #2b121433;
+  box-shadow: 0 20px 80px rgb(0 0 0 / 0.22);
  }
  .modal .close {position:absolute;top:18px;right:18px;padding:5px 10px}
  h2 {margin:0 0 14px;padding-right:70px}

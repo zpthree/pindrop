@@ -1,5 +1,6 @@
 import { assigneeIds } from '#lib/app/feedback.ts';
 import { loadApi, withPeople } from '#lib/app/api.ts';
+import { allReactionUserIds } from '#lib/reactions.ts';
 import type { PageLoad } from './$types';
 
 export const load: PageLoad = async ({ fetch, params, url, depends, parent }) => {
@@ -27,7 +28,7 @@ export const load: PageLoad = async ({ fetch, params, url, depends, parent }) =>
    ...(file.revisions || []).map((rev: Record<string, any>) => rev.detectedBy)
   ]),
   ...[...activity, ...requestedChanges].flatMap(item => [
-   item.authorId, item.changeResolvedBy, ...(item.added || []), ...(item.removed || [])
+   item.authorId, item.changeResolvedBy, ...(item.added || []), ...(item.removed || []), ...allReactionUserIds(item.reactions)
   ])
  ]) };
 };

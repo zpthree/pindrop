@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {allowedExtensionOrigins,configuredExtensionIds,extensionEnabled,primaryExtensionId} from '../src/lib/server/extension-api.js';
+import {allowedExtensionOrigins,configuredExtensionIds,extensionEnabled} from '../src/lib/server/extension-api.js';
 
 const bundled='chrome-extension://'+'a'.repeat(32);
 const storeId='abcdefghijklmnopabcdefghijklmnop';
@@ -26,7 +26,6 @@ test('extension auth stays disabled in production unless valid CHROME_EXTENSION_
  withEnv({NODE_ENV:'production',APP_ENV:'production',PRIVATE_DEV_SETUP:'false',CHROME_EXTENSION_IDS:undefined},()=>{
   assert.equal(extensionEnabled(),false);
   assert.deepEqual(allowedExtensionOrigins(bundled),[]);
-  assert.equal(primaryExtensionId(bundled),undefined);
  });
 
  withEnv({NODE_ENV:'production',APP_ENV:'production',PRIVATE_DEV_SETUP:'false',CHROME_EXTENSION_IDS:'*, https://evil.test, short, '+'q'.repeat(32)},()=>{
@@ -41,7 +40,6 @@ test('valid CHROME_EXTENSION_IDS enable production extension auth and allow only
   assert.deepEqual(configuredExtensionIds(),[storeId,secondId]);
   assert.equal(extensionEnabled(),true);
   assert.deepEqual(allowedExtensionOrigins(bundled),['chrome-extension://'+storeId,'chrome-extension://'+secondId]);
-  assert.equal(primaryExtensionId(bundled),storeId);
  });
 });
 
@@ -49,6 +47,5 @@ test('private development setup still allows the bundled extension origin withou
  withEnv({NODE_ENV:'development',APP_ENV:'development',PRIVATE_DEV_SETUP:'true',CHROME_EXTENSION_IDS:''},()=>{
   assert.equal(extensionEnabled(),true);
   assert.deepEqual(allowedExtensionOrigins(bundled),[bundled]);
-  assert.equal(primaryExtensionId(bundled),'a'.repeat(32));
  });
 });

@@ -18,6 +18,7 @@
  --fn-accent-ink: light-dark(#c82329, #ff8589);
  --fn-accent-contrast: #ffffff;
  --fn-focus: light-dark(var(--fn-accent), #ff7075);
+ --fn-backdrop: color-mix(in srgb, color-mix(in srgb, var(--fn-sidebar) 8%, black) 48%, transparent);
  --fn-warning-bg: light-dark(#f3eee3, #3c3220);
  --fn-warning-ink: light-dark(#967227, #eac679);
  --fn-info-bg: light-dark(#e9effd, #25354e);

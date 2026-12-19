@@ -6,7 +6,7 @@ import { MongoClient } from 'mongodb';
 import { spawn } from 'node:child_process';
 import { Store } from '../src/lib/server/store.js';
 import { filePinInput } from '../src/lib/server/policy.js';
-import { normalizeRelativePath, projectFilePageUrl, folderViewerUrl } from '../src/lib/file-feedback.js';
+import { normalizeRelativePath, projectFilePageUrl, folderViewerUrl, fileViewerUrl } from '../src/lib/file-feedback.js';
 import { classifyFile, inferMimeType } from '../src/lib/files/registry.js';
 import { probeDirectoryAccess, type ReadableDirectoryHandle } from '../src/lib/files/handles-db.js';
 import { scanDirectory } from '../src/lib/files/scanner.js';
@@ -30,6 +30,8 @@ test('file path normalization, media classification, and normalized pin validati
  }
  assert.equal(projectFilePageUrl('design/spring brochure.pdf'), 'file:///design/spring%20brochure.pdf');
  assert.equal(folderViewerUrl('a'.repeat(24), 'b'.repeat(24), 'c'.repeat(24)), `/folders?projectId=${'a'.repeat(24)}&file=${'b'.repeat(24)}&pin=${'c'.repeat(24)}`);
+ assert.equal(fileViewerUrl('b'.repeat(24), { pinId: 'c'.repeat(24) }), `/folders/view/${'b'.repeat(24)}?pin=${'c'.repeat(24)}`);
+ assert.equal(fileViewerUrl('b'.repeat(24), { source: 'upload', pinId: 'c'.repeat(24), proofId: 'd'.repeat(24) }), `/files/${'b'.repeat(24)}?pin=${'c'.repeat(24)}&proofId=${'d'.repeat(24)}`);
  assert.equal(loginDestination('/folders?projectId=' + 'a'.repeat(24)), '/folders?projectId=' + 'a'.repeat(24));
 
  assert.equal(classifyFile('hero.PNG').kind, 'image');
@@ -709,6 +711,137 @@ test('HTTP and SSR routes serve /folders, project file APIs, and inbox file view
    body: JSON.stringify({ status: 'resolved' })
   });
   assert.equal(resolveProofRes.status, 200);
+
+  // 7. Uploaded files open in the same unified viewer with spatial pins, screenshots, recapture, and external review pins
+  const pngBytes = Buffer.from(
+   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+   'base64'
+  );
+  const pngDataUrl = 'data:image/png;base64,' + pngBytes.toString('base64');
+  const minimalPdf = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n');
+
+  const uploadPdfRes = await fetch(
+   origin + '/api/uploads?' + new URLSearchParams({ projectId, name: 'Jackhammer sump crock MVP.pdf' }),
+   {
+    method: 'POST',
+    headers: { Origin: origin, Cookie: headers.Cookie, 'Content-Type': 'application/octet-stream' },
+    body: new Uint8Array(minimalPdf)
+   }
+  );
+  assert.equal(uploadPdfRes.status, 201);
+  const uploadedPdf = await uploadPdfRes.json();
+
+  // Attach uploaded PDF to a new proof with custom label
+  const uploadProofRes = await fetch(origin + '/api/proofs', {
+   method: 'POST',
+   headers,
+   body: JSON.stringify({
+    projectId,
+    title: 'Estimate Review',
+    pages: [uploadedPdf.page],
+    fileLabels: { [uploadedPdf.id]: 'Sump Estimate PDF' }
+   })
+  });
+  assert.equal(uploadProofRes.status, 201);
+  const uploadProof = await uploadProofRes.json();
+
+  // Proof page links uploaded file directly to the unified viewer with proofId
+  const uploadProofHtml = await (await fetch(origin + `/proofs/${uploadProof._id}`, { headers: { Cookie: headers.Cookie } })).text();
+  assert.ok(uploadProofHtml.includes('Sump Estimate PDF'));
+  assert.ok(uploadProofHtml.includes(`/files/${uploadedPdf.id}?proofId=${uploadProof._id}`));
+
+  // Pin spatial feedback with screenshot on the uploaded PDF
+  const uploadPinRes = await fetch(origin + '/api/reports', {
+   method: 'POST',
+   headers,
+   body: JSON.stringify({
+    projectId,
+    proofId: uploadProof._id,
+    title: 'Check estimate date',
+    description: 'Confirm Dec 12 date on page 1.',
+    environment: 'files',
+    screenshot: pngDataUrl,
+    screenshotPin: { x: 0.55, y: 0.42 },
+    fileFeedback: {
+     source: 'upload',
+     fileId: uploadedPdf.id,
+     pin: { x: 0.55, y: 0.42, pageNumber: 1 }
+    }
+   })
+  });
+  assert.equal(uploadPinRes.status, 201);
+  const uploadPin = await uploadPinRes.json();
+  assert.equal(uploadPin.proofId, uploadProof._id);
+  assert.equal(uploadPin.page, uploadedPdf.page);
+  assert.equal(uploadPin.fileFeedback.source, 'upload');
+  assert.equal(uploadPin.fileFeedback.fileId, uploadedPdf.id);
+  assert.equal(uploadPin.fileFeedback.pin.pageNumber, 1);
+  assert.equal(uploadPin.feedbackNumber, 1);
+  assert.equal(uploadPin.hasScreenshot, true);
+
+  // Screenshot recapture works on uploaded file pins
+  const recaptureRes = await fetch(origin + `/api/reports/${uploadPin._id}/screenshot`, {
+   method: 'POST',
+   headers,
+   body: JSON.stringify({ screenshot: pngDataUrl, screenshotPin: { x: 0.55, y: 0.42 } })
+  });
+  assert.equal(recaptureRes.status, 201);
+
+  // SSR /files/:id for workspace user renders unified viewer with pins, back link to proof, and open original link
+  const uploadViewerHtml = await (await fetch(origin + `/files/${uploadedPdf.id}?proofId=${uploadProof._id}`, { headers: { Cookie: headers.Cookie } })).text();
+  assert.ok(uploadViewerHtml.includes('Sump Estimate PDF'));
+  assert.ok(uploadViewerHtml.includes('Check estimate date'));
+  assert.ok(uploadViewerHtml.includes(`/proofs/${uploadProof._id}`));
+  assert.ok(uploadViewerHtml.includes(`/files/${uploadedPdf.id}/content`));
+  assert.ok(uploadViewerHtml.includes('Drop pin'));
+
+  // Inbox detail for uploaded file issue deep-links directly into /files/:id?pin=...
+  const uploadInboxHtml = await (await fetch(origin + `/inbox/${uploadPin._id}`, { headers: { Cookie: headers.Cookie } })).text();
+  assert.ok(uploadInboxHtml.includes('Open in file viewer'));
+  assert.ok(uploadInboxHtml.includes(`/files/${uploadedPdf.id}?pin=${uploadPin._id}`));
+
+  // External reviewer with review token can submit spatial pin + screenshot via POST /files/:id?review=...
+  const reviewGuideRes = await fetch(origin + '/api/review-requests', {
+   method: 'POST',
+   headers,
+   body: JSON.stringify({
+    proofId: uploadProof._id,
+    recipients: ['client@example.test']
+   })
+  });
+  assert.equal(reviewGuideRes.status, 201);
+  const reviewGuide = await reviewGuideRes.json();
+  const reviewToken = new URL(reviewGuide.url).pathname.split('/').at(-1)!;
+
+  // External reviewer GET renders the unified viewer WITHOUT leaking internal workspace pins
+  const reviewerHtml = await (await fetch(origin + `/files/${uploadedPdf.id}?review=${reviewToken}&email=client@example.test`)).text();
+  assert.ok(reviewerHtml.includes('Sump Estimate PDF'));
+  assert.ok(reviewerHtml.includes('Leave feedback'));
+  assert.ok(!reviewerHtml.includes('Check estimate date'));
+
+  // External reviewer submitting a dropped pin creates a linked issue on the proof (not a flat comment)
+  const reviewerPinRes = await fetch(origin + `/files/${uploadedPdf.id}?review=${reviewToken}`, {
+   method: 'POST',
+   headers: { Origin: origin },
+   body: new URLSearchParams({
+    title: 'Client pin on page 2',
+    description: 'Clarify sump crock placement',
+    email: 'client@example.test',
+    name: 'Client Reviewer',
+    pin: JSON.stringify({ x: 0.3, y: 0.65, pageNumber: 2 }),
+    screenshot: pngDataUrl
+   })
+  });
+  assert.equal(reviewerPinRes.status, 200);
+  const clientReport = await store.db.collection('reports').findOne({ title: 'Client pin on page 2' });
+  assert.ok(clientReport);
+  assert.equal(clientReport.proofId, uploadProof._id);
+  assert.equal(clientReport.page, uploadedPdf.page);
+  assert.equal(clientReport.feedbackNumber, 2);
+  assert.equal(clientReport.fileFeedback.source, 'upload');
+  assert.equal(clientReport.fileFeedback.fileId, uploadedPdf.id);
+  assert.deepEqual(clientReport.fileFeedback.pin, { x: 0.3, y: 0.65, pageNumber: 2 });
+  assert.equal(clientReport.hasScreenshot, true);
  } finally {
   if (app.exitCode === null) {
    const done = new Promise(resolve => app.once('exit', resolve));

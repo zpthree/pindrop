@@ -10,7 +10,10 @@ export type FilePin = PinPosition & {
  timestamp?: number;
 };
 
+export type FileSourceKind = 'local' | 'upload';
+
 export type FileFeedbackMeta = {
+ source?: FileSourceKind;
  fileId: string;
  connectionId?: string | null;
  proofId?: string | null;
@@ -174,25 +177,18 @@ export function folderViewerUrl(projectId: string, fileId?: string, pinId?: stri
  return '/folders' + (qs ? '?' + qs : '');
 }
 
-export function fileViewerUrl(fileId: string, options?: { pinId?: string }): string {
+export function fileViewerUrl(
+ fileId: string,
+ options?: { pinId?: string; source?: FileSourceKind; proofId?: string }
+): string {
  const params = new URLSearchParams();
  if (options?.pinId) params.set('pin', options.pinId);
+ if (options?.proofId) params.set('proofId', options.proofId);
  const qs = params.toString();
- return `/folders/view/${encodeURIComponent(fileId)}` + (qs ? '?' + qs : '');
-}
-
-export function proofFileViewerUrl(_proofId: string, fileId?: string, pinId?: string): string {
- if (fileId) return fileViewerUrl(fileId, { pinId });
- return `/proofs/${encodeURIComponent(_proofId)}`;
-}
-
-export function bestFileViewerUrl(options: {
- projectId: string;
- proofId?: string | null;
- fileId: string;
- pinId?: string;
-}): string {
- return fileViewerUrl(options.fileId, { pinId: options.pinId });
+ const base = options?.source === 'upload'
+  ? `/files/${encodeURIComponent(fileId)}`
+  : `/folders/view/${encodeURIComponent(fileId)}`;
+ return base + (qs ? '?' + qs : '');
 }
 
 export function formatFileSize(bytes: number): string {

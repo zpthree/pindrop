@@ -272,28 +272,27 @@ test('proof comments, review guides and workflow invariants', async t => {
    assert.equal(String((await store.findActiveProofForPage(projectId, page))?._id), String(active._id));
   });
 
-  await t.test('concurrent parent proof resolution rolls back reopened report change requests', async () => {
+  await t.test('linked issues with changes_required status block proof resolution and reject comment-level change requests', async () => {
    const proof = await create();
    const proofId = String(proof._id);
    const linked = await store.createReport(admin, { ...issue, proofId });
    const reportId = String(linked._id);
-   const change = await store.addComment(admin, reportId, 'Fix map legend', { action: 'require_changes' });
-   const done = await store.setCommentChangeState(admin, reportId, String(change._id), true);
+   await assert.rejects(
+    store.addComment(admin, reportId, 'Fix map legend', { action: 'require_changes' }),
+    { status: 400 }
+   );
+   await store.updateReport(admin, reportId, { status: 'changes_required' });
+   assert.equal((await store.report(reportId)).status, 'changes_required');
+   await assert.rejects(
+    store.updateProof(admin, proofId, { status: 'resolved' }),
+    { status: 409, code: 'OPEN_ISSUES_REQUIRED' }
+   );
    await store.updateReport(admin, reportId, { status: 'resolved' });
-   const racer = new Store(store.db);
-   let checks = 0;
-   const isResolved = store['isProofResolved'].bind(store);
-   racer['isProofResolved'] = async (target: string) => {
-    if (++checks === 1) {
-     await store.updateProof(admin, proofId, { status: 'resolved' });
-     return false;
-    }
-    return isResolved(target);
-   };
-   await assert.rejects(racer.setCommentChangeState(admin, reportId, String(change._id), false), { status: 409, code: 'PROOF_RESOLVED' });
-   const persisted = await store.db.collection('comments').findOne({ _id: change._id });
-   assert.deepEqual(persisted?.changeResolvedAt, done.comment.changeResolvedAt);
-   assert.equal(persisted?.changeResolvedBy, done.comment.changeResolvedBy);
+   await store.updateProof(admin, proofId, { status: 'resolved' });
+   await assert.rejects(
+    store.updateReport(admin, reportId, { status: 'changes_required' }),
+    { status: 409, code: 'PROOF_RESOLVED' }
+   );
   });
 
   await t.test('all live guides inherit edits and only stored labels for removed files are pruned', async () => {
