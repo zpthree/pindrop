@@ -2,7 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { Problem, statuses } from './policy.js';
-import { type authenticateApiRequest, commentChangeFields, serializeIssue } from './public-api.js';
+import { type authenticateApiRequest, commentReactionFields, serializeIssue } from './public-api.js';
 
 type Access = Awaited<ReturnType<typeof authenticateApiRequest>>;
 const read = { readOnlyHint: true, openWorldHint: false };
@@ -25,7 +25,7 @@ function mcpComment(c: Record<string, any>) {
  return {
   id: String(c._id), authorId: c.authorId, body: c.body, parentId: c.parentId, replyToId: c.replyToId,
   editedAt: c.editedAt, createdAt: c.createdAt, unverifiedAuthor: !!c.unverifiedAuthor,
-  ...commentChangeFields(c)
+  ...commentReactionFields(c)
  };
 }
 
@@ -80,19 +80,16 @@ export function createMcpServer({ apiKey, store, user }: Access, portal: string)
   }));
 
   server.registerTool('get_issue', {
-   description: 'Read a pindrop issue, page and pin context, all requested changes, and the latest team comments in chronological order. Use nextCommentOffset for older comments.',
+   description: 'Read a pindrop issue, page and pin context, and the latest team comments in chronological order. Use nextCommentOffset for older comments.',
    annotations: read,
    inputSchema: z.strictObject({ issue, commentOffset: offset, commentLimit: z.number().int().min(1).max(10).default(10).describe('Maximum comments to return.') })
   }, ({ issue, commentOffset, commentLimit }) => run(async () => {
    const id = issueId(issue, portal);
    const report = await store.externalIssue(apiKey, id);
-   const [{ comments, hasOlderComments }, requestedChanges] = await Promise.all([
-    store.reportComments(id, commentOffset, commentLimit), store.reportRequestedChanges(id)
-   ]);
+   const { comments, hasOlderComments } = await store.reportComments(id, commentOffset, commentLimit);
    return result({
     issue: serializeIssue(report, portal),
     comments: comments.map(mcpComment),
-    requestedChanges: requestedChanges.map(mcpComment),
     nextCommentOffset: hasOlderComments ? commentOffset + commentLimit : null
    });
   }));

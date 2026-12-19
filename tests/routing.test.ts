@@ -52,7 +52,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    if(path==='/chrome-extension-privacy'){
     assert.match(html,/Active by default/);
     assert.match(html,/entire visible area of the tab/);
-    assert.match(html,/entire pinned page/);
+    assert.doesNotMatch(html,/local PDF/i);
     assert.match(html,/Limited Use requirements/);
     assert.match(html,/href="https:\/\/zachpatrick\.com\/contact"/);
    }else assert.doesNotMatch(html,/chrome-extension-privacy/);
@@ -318,10 +318,14 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    const html=await fileResponse.text();
    const article=html.split('id="feedback-detail"')[1].split('</article>')[0];
    const [heading,body]=article.split('</header>');
-   assert.match(heading,/Copy file URL[\s\S]*Open file/);
    assert.ok(!body.includes('Copy file URL')&&!body.includes(page));
-   if(page.startsWith('file:'))assert.ok(!heading.includes(page));
-   else assert.ok(heading.includes('href="'+page+'"'));
+   if(page.startsWith('file:')){
+    assert.match(heading,/Copy file URL[\s\S]*Open file/);
+    assert.ok(!heading.includes(page));
+   }else{
+    assert.match(heading,/Open in file viewer/);
+    assert.ok(heading.includes(`href="/files/${'a'.repeat(24)}?pin=${fileIssue._id}"`));
+   }
   }
   const feedbackUrl=origin+'/feedback/'+project._id+'?page='+encodeURIComponent('https://website.test/home');
   response=await fetch(feedbackUrl);assert.equal(response.status,200);

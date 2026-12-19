@@ -60,13 +60,13 @@
   background: var(--fn-surface);
   border: 1px solid var(--fn-border);
   border-radius: 16px;
-  --shade: color-mix(in srgb, var(--fn-sidebar) 40%, black);
-  box-shadow: 0 20px 80px color-mix(in srgb, var(--shade) 20%, transparent);
+  --shade: color-mix(in srgb, var(--fn-sidebar) 8%, black);
+  box-shadow: 0 20px 80px color-mix(in srgb, var(--shade) 24%, transparent);
   overflow-wrap: anywhere;
   overscroll-behavior: contain;
  }
  dialog::backdrop {
-  background: color-mix(in srgb, var(--shade) 40%, transparent);
+  background: var(--fn-backdrop);
   backdrop-filter: blur(3px);
  }
  h2 { margin: 0; line-height: 1.25; }

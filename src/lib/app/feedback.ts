@@ -49,11 +49,8 @@ export function pendingApproverIds(report: { assigneeIds?: string[]; assigneeId?
  return required.filter(id => !approved.has(id));
 }
 
-export function resolveBlockReason(openChanges: number, pendingApprovals: number): string {
- if (openChanges > 0 && pendingApprovals > 0) return 'changes & approval required';
- if (openChanges > 0) return 'changes required';
- if (pendingApprovals > 0) return 'approval required';
- return '';
+export function resolveBlockReason(pendingApprovals: number): string {
+ return pendingApprovals > 0 ? 'approval required' : '';
 }
 
 export function proofResolveBlockReason(openIssues: number, openChanges: number, pendingApprovals: number): string {

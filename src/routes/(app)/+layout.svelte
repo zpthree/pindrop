@@ -44,7 +44,6 @@
  $: isProofDetail = view === 'proofs' && Boolean($reportId);
  $: isProofsList = view === 'proofs' && !isProofDetail;
  $: isFullscreenFileViewer = pathname.startsWith('/folders/view/');
- $: isFolderFileDetail = view === 'folders' && (isFullscreenFileViewer || Boolean($pageUrl.searchParams.get('file')));
  $: projectId = $pageUrl.searchParams.get('projectId') || (isFeedbackList ? user?.feedbackView?.projectId || '' : '');
  $: header = pageHeader(view, pathname);
 
@@ -128,7 +127,7 @@
   </AppHeader>
 
   <main class="content" class:list-content={isFeedbackList || isProofsList || view === 'projects' || view === 'folders'} class:settings-content={view === 'settings'}>
-   {#if view !== 'settings' && view !== 'folders' && !isFeedbackDetail && !isProofDetail && !isFolderFileDetail}
+   {#if view !== 'settings' && view !== 'folders' && !isFeedbackDetail && !isProofDetail}
     <header class="page-header">
      <div>
       <h1>{header.heading ?? header.title}</h1>

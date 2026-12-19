@@ -4,6 +4,7 @@ import {readIssueLocation} from '../../src/lib/issue-location';
 import {pinToolbar} from './pin-toolbar';
 import toolbarCSS from './pin-toolbar.css?raw';
 import {renderComment} from '../../src/lib/comment-markdown';
+import {COMMENT_REACTIONS,reactionUserIds,toggleReactionLocally,type CommentReactionKey,type CommentReactions} from '../../src/lib/reactions';
 import markdownCSS from '../../src/lib/comment-markdown.css?raw';
 import {searchSelect} from '../../src/lib/search-select';
 import themeCSS from '../../src/lib/theme.css?raw';
@@ -301,8 +302,7 @@ import {pinPopoverPosition} from './pin-popover';
    let resolvedOption:HTMLOptionElement|undefined;
    const syncResolveOption=()=>{
     if(!resolvedOption)return;
-    const openChanges=(data.requestedChanges||[]).filter((item:any)=>!item.changeResolvedAt).length;
-    const reason=resolveBlockReason(openChanges,pendingApproverIds(data.report).length);
+    const reason=resolveBlockReason(pendingApproverIds(data.report).length);
     const blocked=data.report.status!=='resolved'&&Boolean(reason);
     resolvedOption.disabled=blocked;
     resolvedOption.textContent=blocked?statusLabels.resolved+' ('+reason+')':statusLabels.resolved;
@@ -351,11 +351,58 @@ import {pinPopoverPosition} from './pin-popover';
     destination.append(action);
    }
    destination.append(el('h3','Comments'));
+   const currentUserId=typeof data.currentUserId==='string'?data.currentUserId:'';
+   const thumbsSvg=(active:boolean)=>active
+    ?'<svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="2" y="10" width="4" height="12" rx="1.5"/><path d="M8 10.2c0-.4.16-.78.44-1.06l3.35-5.86A2.2 2.2 0 0 1 15.6 5.2L14.5 9.5h5.2a2.3 2.3 0 0 1 2.22 2.9l-2.1 7.6A2.5 2.5 0 0 1 17.4 22H9.5A1.5 1.5 0 0 1 8 20.5V10.2Z"/></svg>'
+    :'<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 10v12"/><path d="M15 5.88 14 10h5.83a2 2 0 0 1 1.92 2.56l-2.33 8A2 2 0 0 1 17.5 22H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2h2.76a2 2 0 0 0 1.79-1.11L12 2a3.13 3.13 0 0 1 3 3.88Z"/></svg>';
    for(const comment of data.comments){
+    const item=el('div');
+    item.className='comment-item';
     const block=el('div');
     block.className='comment-markdown';
     block.innerHTML=renderComment(comment.body,comment.mentions,comment._id,data.profileBase,!!comment.apiSubmitted);
-    destination.append(block);
+    item.append(block);
+    if(currentUserId){
+     const bar=el('div');
+     bar.className='comment-reactions';
+     bar.setAttribute('role','group');
+     bar.setAttribute('aria-label','Comment reactions');
+     let state:CommentReactions=comment.reactions||{};
+     let busy=false;
+     const renderBar=()=>{
+      bar.replaceChildren();
+      for(const meta of COMMENT_REACTIONS){
+       const users=reactionUserIds(state,meta.key);
+       const count=users.length;
+       const active=users.includes(currentUserId);
+       const btn=document.createElement('button');
+       btn.type='button';
+       btn.className='reaction-btn'+(active?' active':'')+(count>0?' has-count':'');
+       btn.setAttribute('aria-pressed',String(active));
+       btn.setAttribute('aria-label',active?`Remove ${meta.label.toLowerCase()} (${count})`:count>0?`${meta.label} (${count})`:meta.label);
+       btn.title=meta.label;
+       btn.innerHTML=thumbsSvg(active);
+       if(count>0){const num=el('span',String(count));num.className='reaction-count';btn.append(num);}
+       btn.onclick=()=>{
+        if(busy)return;
+        busy=true;
+        const previous=state;
+        const nextActive=!active;
+        state=toggleReactionLocally(state,meta.key,currentUserId,nextActive);
+        renderBar();
+        void send({type:'react',id,commentId:comment._id,reaction:meta.key as CommentReactionKey,active:nextActive}).then(res=>{
+         if(current()){state=res.reactions||{};renderBar();}
+        }).catch(e=>{
+         if(current()){state=previous;renderBar();error(e.message,destination);}
+        }).finally(()=>{busy=false;});
+       };
+       bar.append(btn);
+      }
+     };
+     renderBar();
+     item.append(bar);
+    }
+    destination.append(item);
    }
    if(!data.comments.length)destination.append(el('p','No comments yet.'));
    const input=el('textarea');input.placeholder='Add a comment';input.setAttribute('aria-label','Add a comment');input.maxLength=5000;

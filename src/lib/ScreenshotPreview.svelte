@@ -17,7 +17,6 @@
  export let issueUrl:string|null;
  export let projectId:string;
  export let widgetEnabled:boolean;
- export let pdf=false;
  export let localFile=false;
 
  let capture:ScreenshotCapture;
@@ -174,8 +173,6 @@
  <ScreenshotCapture bind:this={capture} {reportId} {projectId} {issueUrl} {widgetEnabled}
   version={screenshots[0]?.version??0}
   onSaved={()=>{version=null;comparing=false;}} />
-{:else if pdf}
- <small>To update this screenshot, open the pin in the extension’s PDF viewer.</small>
 {:else if localFile}
  <small>To update this screenshot, open the pin in the file viewer.</small>
 {/if}

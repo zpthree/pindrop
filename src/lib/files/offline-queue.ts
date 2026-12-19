@@ -45,7 +45,7 @@ export type PendingAddComment = {
  payload: {
   body: string;
   replyToId?: string;
-  action?: 'require_changes' | 'approve';
+  action?: 'approve';
  };
  createdAt: string;
  status: 'pending' | 'failed';

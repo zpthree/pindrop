@@ -192,7 +192,7 @@
 
  .rc-progress-fill {
   height: 100%;
-  background: var(--fn-ink);
+  background: var(--fn-accent);
   border-radius: 999px;
   transition: width 180ms ease;
  }

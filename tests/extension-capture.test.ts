@@ -7,21 +7,20 @@ import ts from 'typescript';
 async function worker(reportData:any[]=[],pairing:{restoreDelays?:number[];unpaired?:boolean;permission?:()=>Promise<boolean>;saved?:Record<string,unknown>;hasPermission?:boolean;projects?:any[];role?:string}={}) {
  const listeners = () => { const set = new Set<any>(); return {addListener:(fn:any)=>set.add(fn),removeListener:(fn:any)=>set.delete(fn),fire:(value:any)=>{for(const fn of set)fn(value);}}; };
  const activated=listeners(), focused=listeners(), removed=listeners();let draft=false;let stable=true;let toolbarClick:any,commandHandler:any,updatedHandler:any,startupHandler:any;const popups:any[]=[];
- let externalHandler:any,handler:any, active=1, captureHook:()=>void=()=>{},expired=false;
+ let handler:any, active=1, captureHook:()=>void=()=>{},expired=false;
  const saved:any=pairing.saved||{portal:'https://portal.test',token:'secret',projectId:'p1',environment:'staging'};
  if(pairing.unpaired){delete saved.token;delete saved.projectId;}
  const permissions:any[]=[];let requestGate:Promise<void>|undefined;let requestStarted:(()=>void)|undefined;
  const session:any={}, posted:any[]=[], requests:any[]=[], messages:any[]=[];
  const tabs:any={1:{id:1,windowId:10,url:'https://project.test/a'},2:{id:2,windowId:10,url:'https://project.test/b'}};
  const storage=(data:any)=>({get:async(keys:any)=>keys===null?{...data}:typeof keys==='string'?{[keys]:data[keys]}:Object.fromEntries(keys.map((key:string)=>[key,data[key]])),set:async(values:any)=>Object.assign(data,JSON.parse(JSON.stringify(values))),remove:async(key:string|string[])=>{for(const item of Array.isArray(key)?key:[key])delete data[item];},clear:async()=>{for(const key of Object.keys(data))delete data[key];},setAccessLevel:async()=>{}});
- const chrome:any={permissions:{contains:async()=>pairing.hasPermission!==false,request:(value:any)=>{permissions.push(value);return pairing.permission?pairing.permission():Promise.resolve(true);}},commands:{onCommand:{addListener:(fn:any)=>{commandHandler=fn;}}},action:{setPopup:async(value:any)=>{popups.push(value.popup);},openPopup:async()=>{},onClicked:{addListener:(fn:any)=>{toolbarClick=fn;}}},runtime:{id:'extension',getURL:(path='')=> 'chrome-extension://extension/'+path,onStartup:{addListener:(fn:any)=>{startupHandler=fn;}},openOptionsPage:async()=>{},onMessage:{addListener:(fn:any)=>handler=fn},onMessageExternal:{addListener:(fn:any)=>externalHandler=fn}},storage:{local:storage(saved),session:storage(session)},scripting:{executeScript:async()=>{}},windows:{onFocusChanged:focused},tabs:{remove:async(id:number)=>{delete tabs[id];removed.fire(id);},create:async(values:any)=>{tabs[3]={id:3,windowId:10,...values};return tabs[3];},onUpdated:{addListener:(fn:any)=>{updatedHandler=fn;}},update:async(id:number,values:any)=>{if(values.url?.includes('/auth/extension-callback?')){assert.equal(tabs[id].url,'about:blank');assert.equal(session.pendingSignIn.tabId,id);assert.equal(session.pendingSignIn.state,new URL(values.url).searchParams.get('state'));}Object.assign(tabs[id],values);return tabs[id];},onActivated:activated,onRemoved:removed,query:async(query:any)=>query.active?[tabs[active]]:Object.values(tabs),get:async(id:number)=>({...tabs[id]}),sendMessage:async(id:number,message:any)=>{if(message.type==='resume-draft')return draft;if(message.type==='check-capture')return stable;messages.push({id,message});},captureVisibleTab:async()=>{captureHook();return 'data:image/png;base64,OTHER_TAB';}}};
+ const chrome:any={permissions:{contains:async()=>pairing.hasPermission!==false,request:(value:any)=>{permissions.push(value);return pairing.permission?pairing.permission():Promise.resolve(true);}},commands:{onCommand:{addListener:(fn:any)=>{commandHandler=fn;}}},action:{setTitle:async()=>{},setPopup:async(value:any)=>{popups.push(value.popup);},openPopup:async()=>{},onClicked:{addListener:(fn:any)=>{toolbarClick=fn;}}},runtime:{id:'extension',getURL:(path='')=> 'chrome-extension://extension/'+path,onStartup:{addListener:(fn:any)=>{startupHandler=fn;}},openOptionsPage:async()=>{},onMessage:{addListener:(fn:any)=>handler=fn}},storage:{local:storage(saved),session:storage(session)},scripting:{executeScript:async()=>{}},windows:{onFocusChanged:focused},tabs:{remove:async(id:number)=>{delete tabs[id];removed.fire(id);},create:async(values:any)=>{tabs[3]={id:3,windowId:10,...values};return tabs[3];},onUpdated:{addListener:(fn:any)=>{updatedHandler=fn;}},update:async(id:number,values:any)=>{if(values.url?.includes('/auth/extension-callback?')){assert.equal(tabs[id].url,'about:blank');assert.equal(session.pendingSignIn.tabId,id);assert.equal(session.pendingSignIn.state,new URL(values.url).searchParams.get('state'));}Object.assign(tabs[id],values);return tabs[id];},onActivated:activated,onRemoved:removed,query:async(query:any)=>query.active?[tabs[active]]:Object.values(tabs),get:async(id:number)=>({...tabs[id]}),sendMessage:async(id:number,message:any)=>{if(message.type==='resume-draft')return draft;if(message.type==='check-capture')return stable;messages.push({id,message});},captureVisibleTab:async()=>{captureHook();return 'data:image/png;base64,OTHER_TAB';}}};
  const fetch=async(url:string,options:any={})=>{requests.push({url,options});if(requestGate){requestStarted?.();await requestGate;}if(expired)return {ok:false,status:401,headers:new Headers({'content-type':'application/json'}),json:async()=>({error:'Authentication required'})};return {ok:true,headers:new Headers({'content-type':'application/json'}),json:async()=>{if(url.endsWith('/me'))return {user:{role:pairing.role||'member'}};if(options.method==='POST'&&url.endsWith('/projects')){const project={_id:'new-project',...JSON.parse(options.body)};pairing.projects=[...(pairing.projects||[{_id:'p1',name:'Project'}]),project];return project;}if(url.endsWith('/projects'))return pairing.projects||[{_id:'p1',name:'Project'}];if(url.includes('/reports?')){const params=new URL(url).searchParams;const offset=Number(params.get('offset')||0);return reportData.filter(r=>!r.projectId||r.projectId===params.get('projectId')).filter(r=>params.has('page')?r.page===params.get('page'):new URL(r.page).origin===params.get('origin')).slice(offset,offset+200);}if(options.method==='POST'&&url.endsWith('/mentions'))return {report:reportData.find(r=>url.endsWith('/'+r._id+'/mentions')),guests:[]};if(/\/reports\/[^/?]+$/.test(url))return {report:reportData.find(r=>url.endsWith('/'+r._id)),comments:[]};if(options.method==='POST'&&url.endsWith('/reports')){const body=JSON.parse(options.body);posted.push(body);return body;}return [];}};};
  const source=await readFile(new URL('../extension/src/background.ts',import.meta.url),'utf8');
  vm.runInNewContext(ts.transpileModule(source.replace('import.meta.env.VITE_PORTAL_ORIGIN',JSON.stringify('https://portal.test')),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText,{chrome,crypto,fetch,URL,URLSearchParams,Headers,console,setTimeout:pairing.restoreDelays?((resume:()=>void,ms:number)=>{pairing.restoreDelays!.push(ms);resume();}):setTimeout,exports:{}});
  const send=(message:any,id?:number)=>new Promise<any>(resolve=>handler(message,id?{id:'extension',tab:tabs[id],frameId:0}:{id:'extension'},resolve));
- const sendViewer=(message:any)=>new Promise<any>(resolve=>handler(message,{id:'extension',tab:tabs[3],url:'chrome-extension://extension/pdf.html'},resolve));
  const sendOptions=(message:any)=>new Promise<any>(resolve=>handler(message,{id:'extension',tab:{id:3},url:'chrome-extension://extension/settings.html'},resolve));
- return {tabs,session,move:()=>stable=false,draft:()=>draft=true,update:(id:number,url:string)=>updatedHandler(id,{url},{id,url,status:'loading'}),removeTab:chrome.tabs.remove,holdRequests:()=>{let release!:()=>void;const started=new Promise<void>(resolve=>{requestStarted=resolve;});requestGate=new Promise<void>(resolve=>{release=resolve;});return {started,release:()=>{requestGate=undefined;release();}};},external:(message:any,url='https://portal.test/inbox/test',frameId=0)=>new Promise<any>(resolve=>externalHandler(message,{url,frameId},resolve)),saved,sendViewer,sendOptions,startup:()=>startupHandler(),clearSession:()=>chrome.storage.session.clear(),revokePermission:()=>{pairing.hasPermission=false;},permissions,expire:()=>{expired=true;},send,posted,requests,messages,popups,complete:()=>updatedHandler(active,{status:'complete'},{...tabs[active],status:'complete'}),spa:()=>updatedHandler(active,{url:tabs[active].url},{...tabs[active],status:'complete'}),command:(name:string)=>commandHandler(name),clickToolbar:()=>toolbarClick(tabs[active]),activate:()=>send({type:'activate'}),navigate:(url:string)=>{tabs[active].url=url;},setActive:(id:number)=>{active=id;activated.fire({tabId:id,windowId:10});},capture:(fn:()=>void)=>{captureHook=fn;}};
+ return {tabs,session,move:()=>stable=false,draft:()=>draft=true,update:(id:number,url:string)=>updatedHandler(id,{url},{id,url,status:'loading'}),removeTab:chrome.tabs.remove,holdRequests:()=>{let release!:()=>void;const started=new Promise<void>(resolve=>{requestStarted=resolve;});requestGate=new Promise<void>(resolve=>{release=resolve;});return {started,release:()=>{requestGate=undefined;release();}};},saved,sendOptions,startup:()=>startupHandler(),clearSession:()=>chrome.storage.session.clear(),revokePermission:()=>{pairing.hasPermission=false;},permissions,expire:()=>{expired=true;},send,posted,requests,messages,popups,complete:()=>updatedHandler(active,{status:'complete'},{...tabs[active],status:'complete'}),spa:()=>updatedHandler(active,{url:tabs[active].url},{...tabs[active],status:'complete'}),command:(name:string)=>commandHandler(name),clickToolbar:()=>toolbarClick(tabs[active]),activate:()=>send({type:'activate'}),navigate:(url:string)=>{tabs[active].url=url;},setActive:(id:number)=>{active=id;activated.fire({tabId:id,windowId:10});},capture:(fn:()=>void)=>{captureHook=fn;}};
 }
 const submission=(page='https://project.test/a')=>({type:'create',expectedPage:page,title:'Issue',description:'Details',pin:{selector:'h1',x:0.5,y:0.5},viewport:{width:1000,height:700}});
 
@@ -216,9 +215,6 @@ test('sign-in saves the pending tab before navigation and consumes only one exac
  assert.equal(w.messages.at(-1).message.type,'show');
  assert.ok(w.requests.every(r=>r.options.headers.Authorization==='Bearer '+token));
  assert.ok(!JSON.stringify(w.messages).includes(token));
- w.navigate('file:///D:/Shared/notes.pdf');
- assert.equal((await w.send({type:'pdf-open',expectedPage:'file:///D:/Shared/notes.pdf'})).ok,true);
- assert.equal((await w.sendViewer({type:'pdf-context'})).projectName,'Project');
  assert.ok((await w.send({type:'sign-out'},1)).error);
  assert.equal(w.saved.token,token);
  w.saved.theme='dark';
@@ -394,146 +390,14 @@ test('appearance defaults to system and saved themes reach existing and future p
  assert.equal((await w.sendOptions({type:'save-theme',theme:'system'})).ok,true);
 });
 
-test('local file feedback stays bound to the active file',async()=>{
- const page='file:///D:/Shared/Sample%20catalog.pdf';
- const w=await worker([{_id:'f1',page,title:'Existing note'},{_id:'f2',page:'file:///D:/Shared/Other.pdf'}]);
- w.navigate(page);
- assert.equal((await w.send({type:'settings'})).filePage,page);
- const context=await w.send({type:'file-feedback',expectedPage:page});
- assert.equal(context.error,undefined);assert.equal(context.reports.length,1);
- assert.equal(context.reports[0]._id,'f1');
- const saved=await w.send({type:'file-create',expectedPage:page,title:'PDF issue',description:'Page 3'});
- assert.equal(saved.error,undefined);assert.equal(w.posted[0].page,page);
- assert.equal(w.posted[0].projectId,'p1');assert.equal(w.posted[0].screenshot,undefined);
- assert.equal(w.messages.length,0,'PDF feedback does not inject or message the viewer');
- w.navigate('file:///D:/Shared/Other.pdf');
- assert.match((await w.send({type:'file-create',expectedPage:page,title:'Wrong file'})).error,/changed/);
- assert.equal(w.posted.length,1);
-});
-test('local file feedback reads all report batches for the selected file',async()=>{
- const page='file:///D:/Shared/Many.pdf';
- const w=await worker(Array.from({length:205},(_,i)=>({_id:String(i),page})));
- w.navigate(page);
- const result=await w.send({type:'file-feedback',expectedPage:page});
- assert.equal(result.reports.length,205);
- assert.equal(result.reports.at(-1)._id,'204');
-});
-test('local file feedback accepts local paths and rejects content-script messages',async()=>{
+test('toolbar ignores local file URLs instead of injecting scripts or opening a viewer',async()=>{
  const w=await worker();
- w.navigate('file:///D:/Shared-other/test.pdf');
- assert.equal((await w.send({type:'file-feedback'})).projectId,'p1');
- w.navigate('file:///D:/Shared/test.pdf');
- assert.match((await w.send({type:'file-create',title:'No context'})).error,/Reopen/);
- assert.ok((await w.send({type:'file-create',expectedPage:'file:///D:/Shared/test.pdf',title:'Untrusted'},1)).error);
- assert.equal(w.posted.length,0);
- w.expire();assert.ok((await w.send({type:'file-feedback'})).error);
-});
-
-test('toolbar opens the review viewer for local files without injecting scripts into the PDF',async()=>{
- const file='file:///D:/Shared/Sample%20Book.PDF';
- const w=await worker();w.navigate(file+'#page=2');await w.clickToolbar();
- assert.equal(w.tabs[3].url,'chrome-extension://extension/pdf.html');
+ w.navigate('file:///D:/Shared/Sample%20Book.pdf');
+ await w.clickToolbar();
+ assert.equal(w.tabs[3],undefined);
  assert.equal(w.messages.length,0);
- assert.equal((await w.sendViewer({type:'pdf-context'})).page,file);
- const other=await worker();other.navigate('file:///D:/Elsewhere/Book.pdf');await other.clickToolbar();
- assert.equal((await other.sendViewer({type:'pdf-context'})).page,'file:///D:/Elsewhere/Book.pdf');
+ assert.equal(w.requests.length,0);
 });
-test('file viewer only accepts accessible projects',async()=>{
- const page='file:///D:/Shared/Book.pdf';
- const w=await worker([],{projects:[{_id:'p1',name:'One'},{_id:'p2',name:'Two'}]});
- w.navigate(page);await w.clickToolbar();
- assert.equal((await w.sendViewer({type:'pdf-context'})).projects.length,2);
- assert.ok((await w.sendViewer({type:'pdf-context',projectId:'p3'})).error);
- assert.equal((await w.sendViewer({type:'pdf-context',projectId:'p2'})).projectName,'Two');
- await w.sendViewer({type:'pdf-note',title:'File note',page:'file:///other.pdf'});
- assert.equal(w.posted[0].page,page);assert.equal(w.posted[0].projectId,'p2');
-});
-
-test('PDF mention searches verify the viewer, pairing, file and selected project in a single request',async()=>{
- const page='file:///D:/Shared/Book.pdf';
- const w=await worker([{_id:'ok',page,projectId:'p1'},{_id:'other',page:'file:///D:/Other.pdf',projectId:'p1'},{_id:'wrong',page,projectId:'p2'}]);
- w.navigate(page);
- await w.send({type:'pdf-open',expectedPage:page});
- const message={type:'pdf-mentions',id:'ok',query:'al',after:'alex@example.org'};
- const start=w.requests.length;
- assert.match((await w.send(message,1)).error,/PDF viewer required/);
- assert.match((await w.sendViewer({...message,projectId:'p2'})).error,/Choose a project/);
- assert.deepEqual((await w.sendViewer(message)).guests,[]);
- assert.equal(w.requests.length,start+1);
- const {url,options}=w.requests.at(-1);
- assert.equal(url,'https://portal.test/api/reports/ok/mentions');
- assert.equal(options.method,'POST');
- assert.deepEqual(JSON.parse(options.body),{query:message.query,after:message.after});
- for(const id of ['wrong','other'])assert.match((await w.sendViewer({...message,id})).error,/another file/);
- w.saved.token='changed';
- assert.match((await w.sendViewer(message)).error,/Pairing changed/);
-});
-
-test('PDF viewer is bound to its source file and pairing, not arbitrary message URLs',async()=>{
- const file='file:///D:/Shared/Book.pdf';
- const w=await worker();w.navigate(file);
- assert.equal((await w.send({type:'pdf-open',expectedPage:file})).error,undefined);
- const context=await w.sendViewer({type:'pdf-context'});assert.equal(context.page,file);
- const pin={pageNumber:2,x:.3,y:.7,documentId:'a'.repeat(64)};
- const result=await w.sendViewer({type:'pdf-create',page:'file:///other.pdf',title:'PDF pin',pdfPin:pin,screenshot:'data:image/png;base64,test'});
- assert.equal(result.error,undefined);assert.equal(w.posted[0].page,file);
- assert.deepEqual(w.posted[0].pdfPin,pin);assert.deepEqual(w.posted[0].screenshotPin,{x:.3,y:.7});
- assert.ok((await w.send({type:'pdf-create',pdfPin:pin},1)).error);
- w.saved.token='changed';assert.match((await w.sendViewer({type:'pdf-context'})).error,/Pairing changed/);
-});
-
-test('PDF screenshot updates require the pinned page and omit stale markers for a revised document',async()=>{
- const page='file:///D:/Shared/Book.pdf',documentId='a'.repeat(64);
- const pin={x:.2,y:.1,width:.4,height:.3},pdfPin={...pin,pageNumber:2,documentId};
- const w=await worker([{_id:'r1',projectId:'p1',page,pdfPin},{_id:'other',projectId:'p1',page:'file:///D:/Other.pdf',pdfPin}]);
- w.navigate(page);await w.clickToolbar();
- const screenshot='data:image/png;base64,test';
- const request={type:'pdf-update-screenshot',id:'r1',projectId:'p1',pageNumber:2,documentId,screenshot};
- assert.match((await w.send(request,1)).error,/PDF viewer required/);
- assert.match((await w.sendViewer({...request,id:'other'})).error,/another file/);
- assert.match((await w.sendViewer({...request,pageNumber:1})).error,/pinned PDF page/);
- assert.match((await w.sendViewer({...request,projectId:'p2'})).error,/project/);
- assert.ok(!w.requests.some(r=>r.options.method==='POST'));
- assert.equal((await w.sendViewer(request)).error,undefined);
- const {url,options}=w.requests.at(-1);
- assert.equal(url,'https://portal.test/api/reports/r1/screenshot');
- assert.equal(options.method,'POST');
- assert.deepEqual(JSON.parse(options.body),{screenshot,screenshotPin:pin});
- assert.equal((await w.sendViewer({...request,documentId:'b'.repeat(64)})).error,undefined);
- assert.deepEqual(JSON.parse(w.requests.at(-1).options.body),{screenshot});
-});
-
-test('local file feedback defaults to the paired project',async()=>{
- const w=await worker();w.navigate('file:///d:/shared/%42ook.pdf');
- assert.equal((await w.send({type:'file-feedback'})).error,undefined);
- w.navigate('file:///E:/Shared/Book.pdf');assert.equal((await w.send({type:'file-feedback'})).projectId,'p1');
-});
-
-test('file feedback can switch to another accessible project',async()=>{
- const file='file:///D:/Shared/Book.pdf';
- const w=await worker([],{projects:[{_id:'p1',name:'One'},{_id:'p2',name:'Two'}]});w.navigate(file);
- assert.equal((await w.send({type:'file-feedback'})).projectId,'p1');
- await w.send({type:'file-create',expectedPage:file,projectId:'p2',title:'Chosen'});assert.equal(w.posted.at(-1).projectId,'p2');
- assert.ok((await w.send({type:'file-create',expectedPage:file,projectId:'p3',title:'Invalid'})).error);
-});
-
-test('portal PDF link opens authorized report project and selects its feedback',async()=>{
- const id='a'.repeat(24),page='file:///D:/Shared/book.pdf';
- const w=await worker([{_id:id,projectId:'p2',page}],{projects:[{_id:'p2',name:'PDF project'}]});
- assert.equal((await w.external({type:'open-pdf-feedback',id})).ok,true);
- const context=await w.sendViewer({type:'pdf-context'});
- assert.equal(context.page,page);assert.equal(context.projectName,'PDF project');assert.equal(context.pendingReport,id);
-});
-test('portal PDF links reject other origins, frames and invalid IDs and confirm local files',async()=>{
- const id='b'.repeat(24),w=await worker([{_id:id,projectId:'p1',page:'file:///C:/private/book.pdf'}]);
- assert.match((await w.external({type:'open-pdf-feedback',id},'https://evil.test')).error,/paired/);
- assert.match((await w.external({type:'open-pdf-feedback',id},'https://portal.test',1)).error,/paired/);
- assert.match((await w.external({type:'open-pdf-feedback',id:'bad'})).error,/Invalid/);
- assert.equal((await w.external({type:'open-pdf-feedback',id})).ok,true);
- assert.equal((await w.sendViewer({type:'pdf-context'})).confirmFile,true);
-});
-
-
 
 test('navigation restore and repeated activations cannot cancel a pending activation',async()=>{
  const w=await worker();await w.sendOptions({type:'save-preferences',activeByDefault:true});await w.clearSession();
@@ -574,26 +438,7 @@ test('new projects can receive the pending report',async()=>{
  w.navigate('https://project.test/next');assert.ok((await w.send({type:'create-project',expectedPage:'https://project.test/a',name:'Stale'},1)).error);
 });
 
-test('PDF can switch projects and save the original path without changing pairing',async()=>{
- const page='file:///home/zach/Downloads/Proof%201.pdf';
- const w=await worker([],{projects:[{_id:'p1',name:'One'},{_id:'p2',name:'Two'}]});
- w.navigate(page+'#page=2');await w.clickToolbar();
- const data=await w.sendViewer({type:'pdf-context'});
- assert.equal(data.projects.length,2);assert.equal(data.projectId,'p1');
- assert.equal((await w.sendViewer({type:'pdf-context',projectId:'p2'})).projectId,'p2');
- assert.ok((await w.sendViewer({type:'pdf-create-project',name:'Restricted'})).error);
- assert.ok((await w.sendViewer({type:'pdf-note',projectId:'p1',title:'Stale'})).error);
- const pin={pageNumber:2,x:.4,y:.6,documentId:'a'.repeat(64)};
- await w.sendViewer({type:'pdf-create',projectId:'p2',page:'file:///fake.pdf',title:'Pin',pdfPin:pin,screenshot:'data:image/png;base64,test'});
- assert.equal(w.posted[0].page,page);assert.equal(w.posted[0].projectId,'p2');assert.equal(w.saved.projectId,'p1');
-});
-test('admins can create a first project from PDF and website pins',async()=>{
- const w=await worker([],{projects:[],role:'admin'});
- w.navigate('file:///Users/sam/Review.pdf');await w.clickToolbar();
- const data=await w.sendViewer({type:'pdf-context'});
- assert.equal(data.canCreateProjects,true);assert.equal(data.projects.length,0);
- const project=await w.sendViewer({type:'pdf-create-project',name:'Proofs'});
- assert.equal((await w.sendViewer({type:'pdf-context',projectId:project._id})).projectName,'Proofs');
+test('admins can create a first project from website pins',async()=>{
  const site=await worker([],{projects:[],role:'admin'});await site.activate();
  assert.equal(site.messages.at(-1).message.canCreateProjects,true);
  assert.equal(site.messages.at(-1).message.projects.length,0);
@@ -607,14 +452,6 @@ test('switch viewing project without creating a report and retain it on refresh'
  assert.equal((await w.send({type:'view-project',projectId:'p2'},1)).reports[0]._id,'r2');
  assert.equal((await w.send({type:'refresh'},1)).projectId,'p2');
  assert.equal(w.posted.length,0);
-});
-
-test('non-PDF local files list existing notes in the selected project',async()=>{
- const page='file:///D:/Shared/photo.png';
- const w=await worker([{_id:'r2',page,projectId:'p2',status:'resolved'}],{projects:[{_id:'p1',name:'One'},{_id:'p2',name:'Two'}]});
- w.navigate(page);await w.clickToolbar();
- assert.equal((await w.sendViewer({type:'pdf-context'})).reports.length,0);
- assert.equal((await w.sendViewer({type:'pdf-context',projectId:'p2'})).reports[0]._id,'r2');
 });
 
 test('turning off automatic activation preserves manually opened tabs',async()=>{

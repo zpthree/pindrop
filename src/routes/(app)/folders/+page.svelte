@@ -1812,7 +1812,8 @@
   align-items: flex-start;
   justify-content: center;
   padding: 80px 16px 24px;
-  background: rgba(15, 10, 12, 0.38);
+  background: var(--fn-backdrop);
+  backdrop-filter: blur(3px);
   z-index: 40;
  }
  .dialog {

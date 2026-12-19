@@ -72,8 +72,7 @@ The optional extension supports sign-in only on a development server with `PRIVA
 2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select `extension/dist/`.
 3. Open **Settings** in the extension toolbar and select **Sign in**. In the browser tab, check the email address and select **Connect extension**. If it shows the wrong account, close the tab and switch accounts before trying again.
 4. On a website, open the toolbar and select **Show pins**. If you have multiple projects, choose which project to view. Select **Drop pin** to mark a point or drag across an area.
-5. For local files, grant the extension file URL access in Chrome. Open the toolbar on the file to review existing feedback or add a note.
 
-To capture progress, open an existing pin and select **Update screenshot**. In the PDF viewer, the extension shares the entire pinned page. If the PDF has changed, the new screenshot omits the old marker. Open the report in the inbox to browse earlier versions.
+To capture progress, open an existing pin and select **Update screenshot**. Open the report in the inbox to browse earlier versions.
 
 The build reads `APP_ORIGIN` and also produces `extension/pindrop-extension.zip`. If the origin changes, rebuild and reload the extension.
