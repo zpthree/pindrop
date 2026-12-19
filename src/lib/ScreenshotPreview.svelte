@@ -18,6 +18,7 @@
  export let projectId:string;
  export let widgetEnabled:boolean;
  export let pdf=false;
+ export let localFile=false;
 
  let capture:ScreenshotCapture;
  let comparing=false,split=50,beforeVersion=1;
@@ -175,6 +176,8 @@
   onSaved={()=>{version=null;comparing=false;}} />
 {:else if pdf}
  <small>To update this screenshot, open the pin in the extension’s PDF viewer.</small>
+{:else if localFile}
+ <small>To update this screenshot, open the pin in the file viewer.</small>
 {/if}
 {#if selected}
 <dialog bind:this={dialog} class="screenshot-dialog" aria-labelledby="screenshot-heading" use:dismissBackdrop={close} onclose={() => dialogOpen = false}>

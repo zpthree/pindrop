@@ -21,6 +21,7 @@
  import ScreenshotPreview from '#lib/ScreenshotPreview.svelte';
  import { proofUploadId } from '#lib/app/proof-pages.ts';
  import { api, inboxUrl, threadSearch } from '#lib/app/api.ts';
+ import { bestFileViewerUrl, formatTimestamp } from '#lib/file-feedback.ts';
 
  const ask = useConfirmation();
 
@@ -44,7 +45,9 @@
  const action = createFormAction();
 
  $: selected = data.detail.report;
- $: isFile = selected.page.startsWith('file:') || Boolean(proofUploadId(selected.page, $pageUrl.origin));
+ $: folderFileFeedback = selected.fileFeedback || null;
+ $: fileContext = data.detail.fileContext || null;
+ $: isFile = !folderFileFeedback && (selected.page.startsWith('file:') || Boolean(proofUploadId(selected.page, $pageUrl.origin)));
  $: widgetEnabled = projects.find((item: Item) => item._id === selected.projectId)?.visitorFeedback === true;
  $: userEmail = !data.detail.guest && data.user?.email ? data.user.email : undefined;
  $: captureIssueUrl = selected.pin && !isFile
@@ -224,7 +227,24 @@
    <header class="detail-header">
     <div class="detail-header-row">
      <h1>{selected.title}</h1>
-     {#if isFile}
+     {#if folderFileFeedback}
+      <a
+       class="secondary open-issue"
+       href={bestFileViewerUrl({
+        projectId: selected.projectId,
+        proofId: fileContext?.proofId || folderFileFeedback.proofId || selected.proofId || null,
+        fileId: folderFileFeedback.fileId,
+        pinId: selected._id
+       })}
+      >
+       Open in file viewer
+       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+        stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+        <path d="M14 2v6h6" />
+       </svg>
+      </a>
+     {:else if isFile}
       <IssueFileActions url={selected.page} reportId={selected._id} extensionId={data.detail.extensionId} />
      {:else if issueUrl}
       <a class="secondary open-issue" href={issueUrl} target="_blank" rel="noreferrer">
@@ -251,7 +271,32 @@
 
    <div class="detail-main">
     <section class="detail-summary" aria-label="Feedback summary">
-     {#if !issueUrl && !isFile}
+     {#if folderFileFeedback}
+      <div class="folder-file-context">
+       <div class="folder-file-row">
+        <code>{fileContext?.relativePath || folderFileFeedback.relativePath}</code>
+        <span class="badge environment">Pinned on v{folderFileFeedback.revisionNumber ?? 1}</span>
+        {#if folderFileFeedback.pin?.pageNumber}
+         <span class="badge environment">Page {folderFileFeedback.pin.pageNumber}</span>
+        {/if}
+        {#if typeof folderFileFeedback.pin?.timestamp === 'number'}
+         <span class="badge environment">{formatTimestamp(folderFileFeedback.pin.timestamp)}</span>
+        {/if}
+        {#if folderFileFeedback.pin}
+         <span class="badge environment">
+          Pin ({Math.round(folderFileFeedback.pin.x * 100)}%, {Math.round(folderFileFeedback.pin.y * 100)}%)
+         </span>
+        {/if}
+       </div>
+       {#if fileContext?.status === 'deleted'}
+        <small class="folder-file-drift">This file was deleted from the connected folder. Original feedback and revision metadata are preserved.</small>
+       {:else if fileContext && fileContext.relativePath !== folderFileFeedback.relativePath}
+        <small class="folder-file-drift">Renamed from <code>{folderFileFeedback.relativePath}</code> to <code>{fileContext.relativePath}</code>.</small>
+       {:else if fileContext && fileContext.currentRevision > (folderFileFeedback.revisionNumber ?? 1)}
+        <small class="folder-file-drift">File has been updated to v{fileContext.currentRevision} since this pin was created.</small>
+       {/if}
+      </div>
+     {:else if !issueUrl && !isFile}
       <div class="location-block">
        <PageLink url={reviewPageHref(selected.page, userEmail, widgetEnabled)} label={selected.page} />
       </div>
@@ -267,6 +312,7 @@
       projectId={selected.projectId}
       {widgetEnabled}
       pdf={!!selected.pdfPin&&!data.detail.guest}
+      localFile={!!folderFileFeedback&&!data.detail.guest}
      />
 
      <div class="reporter-line">
@@ -1035,5 +1081,25 @@
   .detail-sidebar {
    padding-block: 0;
   }
+ }
+
+ .folder-file-context {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-radius: var(--fn-radius);
+  background: var(--fn-canvas);
+  border: 1px solid var(--fn-border);
+  margin-bottom: 14px;
+ }
+ .folder-file-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+ }
+ .folder-file-drift {
+  color: var(--fn-warning-ink);
  }
 </style>
