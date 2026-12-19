@@ -27,6 +27,8 @@
  import { goto, invalidate } from '$app/navigation';
  import { searchSelect } from '#lib/search-select.ts';
  import ProofFileUploader from '#lib/app/ProofFileUploader.svelte';
+ import ProofConnectedFilesList from '#lib/files/components/ProofConnectedFilesList.svelte';
+ import { isFilePickerSupported, isFileSystemAccessSupported } from '#lib/files/handles-db.ts';
  import { normalizeProofPage, proofPageLabel, proofUploadId, type ProofUpload } from '#lib/app/proof-pages.ts';
  import { api, inboxUrl, threadSearch } from '#lib/app/api.ts';
  import { reviewTarget } from '#lib/review-target.ts';
@@ -61,11 +63,23 @@
  let pendingUploads: ProofUpload[] = [];
  let uploadingFiles = false;
  let uploadError = '';
+ let showCompletedIssues = false;
+ let connectedFilesRef: ProofConnectedFilesList;
  $: newUrls = newPagesText.split('\n').map(reviewTarget).filter(Boolean);
 
  $: selected = data.detail.proof;
+ $: proofConnections = data.detail.connections || [];
+ $: proofConnectedFiles = data.detail.connectedFiles || [];
+ $: activeConnectedFileCount = proofConnectedFiles.filter((f: Item) => f.status !== 'deleted').length;
+ $: totalProofItems = (selected.pages?.length || 0) + activeConnectedFileCount;
  $: linkedIssues = (data.detail.linkedIssues || []) as Item[];
- $: filteredIssues = pageFilter ? linkedIssues.filter((i: Item) => normalizeProofPage(i.page, $pageUrl.origin) === pageFilter) : linkedIssues;
+ $: filteredIssues = !pageFilter
+  ? linkedIssues
+  : pageFilter.startsWith('file:')
+    ? linkedIssues.filter((i: Item) => i.fileFeedback?.fileId === pageFilter.slice(5))
+    : linkedIssues.filter((i: Item) => normalizeProofPage(i.page, $pageUrl.origin) === pageFilter);
+ $: activeFilteredIssues = filteredIssues.filter((i: Item) => i.status !== 'resolved');
+ $: completedFilteredIssues = filteredIssues.filter((i: Item) => i.status === 'resolved');
  $: pageIssueCounts = countPageIssues(linkedIssues, $pageUrl.origin);
  $: openIssuesCount = linkedIssues.filter((i: Item) => i.status !== 'resolved').length;
  $: offset = data.detail.commentOffset;
@@ -99,6 +113,7 @@
   pendingUploads = [];
   uploadingFiles = false;
   uploadError = '';
+  showCompletedIssues = false;
  }
  $: users = data.users;
  $: creator = users.find((u: Item) => u._id === selected.createdBy) || null;
@@ -334,7 +349,13 @@
     <h1>{selected.title}</h1>
     <div class="detail-header-actions">
      {#if data.user?.role === 'admin'}
-      <button type="button" class="secondary" onclick={() => showReviewRequest = true}>
+      <button
+       type="button"
+       class="secondary"
+       disabled={!(selected.pages?.length)}
+       title={selected.pages?.length ? undefined : 'Add at least one website URL or uploaded file to create a review guide'}
+       onclick={() => showReviewRequest = true}
+      >
        Request review
       </button>
      {/if}
@@ -396,12 +417,12 @@
 
       <div class="proof-pages">
        <div class="proof-pages-head">
-        <h3>Pages &amp; files ({selected.pages?.length || 0})</h3>
+        <h3>Pages &amp; files ({totalProofItems})</h3>
         <div class="proof-pages-actions">
          {#if pageFilter}
           <button type="button" class="link-btn" onclick={() => pageFilter = ''}>Show all issues</button>
          {/if}
-         {#if !data.detail.guest && (selected.pages?.length || 0) < 20}
+         {#if !data.detail.guest}
           <button type="button" class="link-btn" disabled={$pagesAction.busy || uploadingFiles} onclick={() => { addingPages = !addingPages; pagesAction.clear(); uploadError = ''; }}>
            {addingPages ? 'Cancel' : '+ Add pages or files'}
           </button>
@@ -425,6 +446,40 @@
           bind:uploading={uploadingFiles}
           bind:error={uploadError}
          />
+         {#if isFileSystemAccessSupported() || isFilePickerSupported()}
+          <fieldset class="local-connect-assets">
+           <legend>Local or shared folders &amp; files</legend>
+           <small>Files stay on your computer or shared drive — nothing is uploaded. You can attach multiple folders or files.</small>
+           <div class="local-connect-buttons">
+            {#if isFileSystemAccessSupported()}
+             <button
+              type="button"
+              class="secondary"
+              disabled={$pagesAction.busy || uploadingFiles}
+              onclick={async () => {
+               addingPages = false;
+               await connectedFilesRef?.connectFolder();
+              }}
+             >
+              + Connect folder
+             </button>
+            {/if}
+            {#if isFilePickerSupported()}
+             <button
+              type="button"
+              class="secondary"
+              disabled={$pagesAction.busy || uploadingFiles}
+              onclick={async () => {
+               addingPages = false;
+               await connectedFilesRef?.connectFiles();
+              }}
+             >
+              + Connect files
+             </button>
+            {/if}
+           </div>
+          </fieldset>
+         {/if}
          <FormMessages error={uploadError || $pagesAction.error} />
          <div class="inline-editor-actions">
           <button
@@ -442,48 +497,70 @@
         <FormMessages error={$pagesAction.error} />
        {/if}
 
-       <ul class="page-list">
-        {#each selected.pages || [] as target (target)}
-         {@const isUpload = Boolean(proofUploadId(target, $pageUrl.origin))}
-         {@const label = proofPageLabel(target, $pageUrl.origin, selected.fileLabels)}
-         {@const key = normalizeProofPage(target, $pageUrl.origin)}
-         {@const count = pageIssueCounts.get(key) || 0}
-         {@const activeFilter = pageFilter === key}
-         {@const targetHref = !isUpload ? reviewPageHref(target, userEmail, widgetEnabled) : target}
-         <li class:filtered={activeFilter}>
-          <a class="page-target" href={targetHref} target="_blank" rel="noreferrer">
-           {#if isUpload}
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
-           {:else}
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
-           {/if}
-           <span>{label}</span>
-          </a>
-          <div class="page-row-actions">
-           <button
-            type="button"
-            class="page-count-btn"
-            class:active={activeFilter}
-            onclick={() => pageFilter = activeFilter ? '' : key}
-           >
-            {count} {count === 1 ? 'issue' : 'issues'}
-           </button>
-           {#if !data.detail.guest && (selected.pages?.length || 0) > 1}
+       {#if (selected.pages || []).length}
+        <ul class="page-list">
+         {#each selected.pages || [] as target (target)}
+          {@const isUpload = Boolean(proofUploadId(target, $pageUrl.origin))}
+          {@const label = proofPageLabel(target, $pageUrl.origin, selected.fileLabels)}
+          {@const key = normalizeProofPage(target, $pageUrl.origin)}
+          {@const count = pageIssueCounts.get(key) || 0}
+          {@const activeFilter = pageFilter === key}
+          {@const targetHref = !isUpload ? reviewPageHref(target, userEmail, widgetEnabled) : target}
+          <li class:filtered={activeFilter}>
+           <a class="page-target" href={targetHref} target="_blank" rel="noreferrer">
+            {#if isUpload}
+             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
+            {:else}
+             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
+            {/if}
+            <span>{label}</span>
+           </a>
+           <div class="page-row-actions">
             <button
              type="button"
-             class="page-remove-btn"
-             aria-label={'Remove ' + label}
-             title="Remove from proof"
-             disabled={$pagesAction.busy}
-             onclick={() => removePage(target)}
+             class="page-count-btn"
+             class:active={activeFilter}
+             onclick={() => pageFilter = activeFilter ? '' : key}
             >
-             ×
+             {count} {count === 1 ? 'issue' : 'issues'}
             </button>
-           {/if}
-          </div>
-         </li>
-        {/each}
-       </ul>
+            {#if !data.detail.guest && (selected.pages?.length || 0) > 1}
+             <button
+              type="button"
+              class="page-remove-btn"
+              aria-label={'Remove ' + label}
+              title="Remove from proof"
+              disabled={$pagesAction.busy}
+              onclick={() => removePage(target)}
+             >
+              ×
+             </button>
+            {/if}
+           </div>
+          </li>
+         {/each}
+        </ul>
+       {/if}
+
+       <ProofConnectedFilesList
+        bind:this={connectedFilesRef}
+        organizationId={data.organization.id}
+        projectId={selected.projectId}
+        proofId={selected._id}
+        readOnly={Boolean(data.detail.guest)}
+        connections={proofConnections}
+        files={proofConnectedFiles}
+        {linkedIssues}
+        {pageFilter}
+        onFilterFile={(next) => (pageFilter = next)}
+        onRefresh={async () => {
+         await Promise.all([invalidate('app:proof-detail'), invalidate('app:workspace')]);
+        }}
+       />
+
+       {#if !(selected.pages || []).length && !proofConnections.length && !proofConnectedFiles.length}
+        <p class="muted empty-pages-note">No pages or files added yet. Click "+ Add pages or files" to add URLs, upload files, or connect local folders and files.</p>
+       {/if}
       </div>
      </div>
     </section>
@@ -503,6 +580,45 @@
      <FormMessages error={$issueAction.error} />
 
      {#if filteredIssues.length}
+      {#snippet issueRow(issue: Item, completed = false)}
+       {@const assignees = assigneeIds(issue)}
+       <tr class="report-row" class:completed-issue-row={completed} onclick={(e) => openIssueRow(e, issue._id)}>
+        <th scope="row" class="report-title-cell">
+         <a class="report-link" href={inboxUrl(issue._id)}>
+          <b>{issue.title}</b>
+         </a>
+         <span class="muted report-meta">{issue.fileFeedback?.relativePath || proofPageLabel(issue.page, $pageUrl.origin, selected.fileLabels)}</span>
+        </th>
+        <td class="report-status-cell">
+         <StatusBadge status={issue.status} />
+        </td>
+        <td>
+         {#if assignees.length}
+          <div class="avatar-stack">
+           {#each assignees.slice(0, 3) as uid (uid)}
+            <UserAvatar user={userById(uid)} size={22} />
+           {/each}
+          </div>
+         {:else}
+          <span class="muted">—</span>
+         {/if}
+        </td>
+        {#if !data.detail.guest}
+         <td class="unlink-cell">
+          <button
+           type="button"
+           class="secondary unlink-btn"
+           disabled={$issueAction.busy}
+           title="Remove from this proof and keep as a standalone issue"
+           onclick={() => unlinkIssue(issue._id)}
+          >
+           Unlink
+          </button>
+         </td>
+        {/if}
+       </tr>
+      {/snippet}
+
       <div class="linked-table-wrap">
        <table class="data-table feedback-table linked-issues-table">
         <thead>
@@ -514,44 +630,31 @@
          </tr>
         </thead>
         <tbody>
-         {#each filteredIssues as issue (issue._id)}
-          {@const assignees = assigneeIds(issue)}
-          <tr class="report-row" onclick={(e) => openIssueRow(e, issue._id)}>
-           <th scope="row" class="report-title-cell">
-            <a class="report-link" href={inboxUrl(issue._id)}>
-             <b>{issue.title}</b>
-            </a>
-            <span class="muted report-meta">{proofPageLabel(issue.page, $pageUrl.origin, selected.fileLabels)}</span>
-           </th>
-           <td class="report-status-cell">
-            <StatusBadge status={issue.status} />
-           </td>
-           <td>
-            {#if assignees.length}
-             <div class="avatar-stack">
-              {#each assignees.slice(0, 3) as uid (uid)}
-               <UserAvatar user={userById(uid)} size={22} />
-              {/each}
-             </div>
-            {:else}
-             <span class="muted">—</span>
-            {/if}
-           </td>
-           {#if !data.detail.guest}
-            <td class="unlink-cell">
-             <button
-              type="button"
-              class="secondary unlink-btn"
-              disabled={$issueAction.busy}
-              title="Remove from this proof and keep as a standalone issue"
-              onclick={() => unlinkIssue(issue._id)}
-             >
-              Unlink
-             </button>
-            </td>
-           {/if}
-          </tr>
+         {#each activeFilteredIssues as issue (issue._id)}
+          {@render issueRow(issue)}
          {/each}
+         {#if completedFilteredIssues.length}
+          {#if showCompletedIssues}
+           {#each completedFilteredIssues as issue (issue._id)}
+            {@render issueRow(issue, true)}
+           {/each}
+          {/if}
+          <tr class="completed-toggle-row">
+           <td colspan={data.detail.guest ? 3 : 4}>
+            <button
+             type="button"
+             class="completed-toggle-btn"
+             aria-expanded={showCompletedIssues}
+             onclick={() => (showCompletedIssues = !showCompletedIssues)}
+            >
+             <svg class="chevron" class:open={showCompletedIssues} width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+             <span>
+              {showCompletedIssues ? 'Hide' : 'Show'} completed {completedFilteredIssues.length === 1 ? 'issue' : 'issues'} ({completedFilteredIssues.length})
+             </span>
+            </button>
+           </td>
+          </tr>
+         {/if}
         </tbody>
        </table>
       </div>
@@ -1286,6 +1389,67 @@
  .deleted {
   color: var(--fn-muted);
   font-style: italic;
+ }
+ .local-connect-assets {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 14px 0 18px;
+ }
+ .local-connect-assets legend {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0;
+  margin-bottom: 5px;
+ }
+ .local-connect-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+ }
+ .local-connect-buttons button {
+  padding: 7px 12px;
+ }
+ .empty-pages-note {
+  margin: 8px 0 0;
+  font-size: 13px;
+ }
+ .linked-issues-table tbody tr.completed-toggle-row > td {
+  padding: 0;
+  background: var(--fn-surface);
+ }
+ .linked-issues-table tbody tr.completed-toggle-row:not(:first-child) > td {
+  border-top-style: dashed;
+ }
+ .completed-toggle-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  padding: 15px 20px;
+  border: 0;
+  border-radius: 0 0 var(--fn-radius) var(--fn-radius);
+  background: transparent;
+  color: var(--fn-accent-ink);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+ }
+ .completed-toggle-btn:hover {
+  background: var(--fn-soft);
+ }
+ .completed-toggle-btn .chevron {
+  flex: none;
+  transition: transform 0.15s ease;
+ }
+ .completed-toggle-btn .chevron.open {
+  transform: rotate(180deg);
+ }
+ .completed-issue-row {
+  opacity: 0.78;
  }
  @media (max-width: 960px) {
   .detail-grid {
