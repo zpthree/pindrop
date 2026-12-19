@@ -4,6 +4,7 @@
  import type { PDFDocumentLoadingTask, PDFDocumentProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
  import BrandMark from '#lib/BrandMark.svelte';
  import ProfileMenu from '#lib/ProfileMenu.svelte';
+ import UserAvatar from '#lib/UserAvatar.svelte';
  import CommentMarkdown from '#lib/CommentMarkdown.svelte';
  import PinRectangle from '#lib/PinRectangle.svelte';
  import AssigneePicker from '#lib/AssigneePicker.svelte';
@@ -121,20 +122,24 @@
  let error = '';
  let notice = '';
 
- // Selected feedback & thread detail
+ // Selected feedback & inline thread cache (preserves content during smooth collapse transitions)
  let selectedId = '';
- let selectedDetail: Record<string, any> | null = null;
- let loadingDetail = false;
- let loadedDetailId = '';
+ let detailsById: Record<string, Record<string, any>> = {};
+ let loadingDetailId = '';
  let detailReqSeq = 0;
- let showAssignees = false;
+ let showAssigneesForId = '';
+ let readyOverflowId = '';
+ let overflowTimer: ReturnType<typeof setTimeout> | undefined;
+ let headerStuck = false;
+ let highlightedCommentId = '';
+ let highlightTimer: ReturnType<typeof setTimeout> | undefined;
 
  // Offline queue
  let pendingItems: PendingFeedbackItem[] = [];
  let syncingPending = false;
  let pendingTimer: ReturnType<typeof setInterval> | undefined;
 
- // Curved SVG pin connector (matches extension/src/PdfReview.svelte)
+ // Curved SVG pin connector (follows moving rows during expand/collapse)
  let connector = '';
  let frame = 0;
  let peekUntil = 0;
@@ -181,24 +186,57 @@
     })
   : [];
 
+ $: selectedDetail = selectedId ? (detailsById[selectedId] ?? null) : null;
  $: selectedReport = selectedId
   ? (selectedDetail?.report ?? reports.find((r) => r._id === selectedId) ?? null)
   : null;
- $: comments = (selectedDetail?.activity || []).filter((item: any) => !item.kind && !item.deletedAt);
- $: requestedChanges = selectedDetail?.requestedChanges || [];
- $: mentionable = selectedDetail?.mentionable || data.mentionable || [];
- $: pendingCommentsForSelected = selectedId
-  ? pendingItems.filter((i): i is PendingAddComment => i.kind === 'add_comment' && i.reportId === selectedId)
-  : [];
- $: openChangesCount = requestedChanges.filter((i: any) => !i.changeResolvedAt).length;
- $: selectedAssigneeIds = selectedReport ? assigneeIds(selectedReport) : [];
- $: selectedRequiredIds = selectedReport ? requiredApproverIds(selectedReport) : [];
- $: selectedApprovals = selectedReport ? reportApprovals(selectedReport) : [];
- $: pendingApprovers = selectedReport ? pendingApproverIds(selectedReport) : [];
- $: resolveBlockReason = resolveBlocker(openChangesCount, pendingApprovers.length);
- $: resolveBlocked = selectedReport ? selectedReport.status !== 'resolved' && Boolean(resolveBlockReason) : false;
  $: assignableUsers = users.filter((u) => !u.reviewer);
  $: activeMemberIds = new Set(assignableUsers.filter((u) => !u.guest).map((u) => u._id));
+
+ function reportRecordFor(report: Record<string, any>, cache: Record<string, Record<string, any>>) {
+  return cache[report._id]?.report ?? report;
+ }
+
+ function commentsFor(report: Record<string, any>, cache: Record<string, Record<string, any>>) {
+  return (cache[report._id]?.activity || []).filter((item: any) => !item.kind && !item.deletedAt);
+ }
+
+ function requestedChangesFor(report: Record<string, any>, cache: Record<string, Record<string, any>>) {
+  return cache[report._id]?.requestedChanges || [];
+ }
+
+ function mentionableFor(report: Record<string, any>, cache: Record<string, Record<string, any>>) {
+  return cache[report._id]?.mentionable || data.mentionable || [];
+ }
+
+ function pendingCommentsFor(reportId: string, items: PendingFeedbackItem[]) {
+  return items.filter((i): i is PendingAddComment => i.kind === 'add_comment' && i.reportId === reportId);
+ }
+
+ function resolveBlockReasonFor(report: Record<string, any>, cache: Record<string, Record<string, any>>) {
+  const rec = reportRecordFor(report, cache);
+  const reqChanges = requestedChangesFor(report, cache);
+  const openChanges = reqChanges.filter((i: any) => !i.changeResolvedAt).length;
+  const pendingApprovers = pendingApproverIds(rec);
+  return resolveBlocker(openChanges, pendingApprovers.length);
+ }
+
+ function commentCountFor(
+  report: Record<string, any>,
+  cache: Record<string, Record<string, any>>,
+  items: PendingFeedbackItem[]
+ ) {
+  const queued = pendingCommentsFor(report._id, items).length;
+  if (cache[report._id]) return commentsFor(report, cache).length + queued;
+  return (typeof report.commentCount === 'number' ? report.commentCount : 0) + queued;
+ }
+
+ function assigneeSummary(ids: string[]) {
+  if (!ids.length) return 'Assign';
+  const first = userById(ids[0]);
+  const label = (first?.firstName || first?.name || first?.username || first?.email || 'Assigned').split(/\s+/)[0];
+  return ids.length > 1 ? `${label} +${ids.length - 1}` : label;
+ }
 
  const userById = (id: string) => users.find((u) => u._id === id) || null;
  const person = (id: string) => {
@@ -212,20 +250,30 @@
   return report.feedbackNumber ?? '–';
  }
 
- // --- Curved SVG connector (exact port from extension/src/PdfReview.svelte) ---
- function peek() {
-  peekUntil = performance.now() + 300;
+ // --- Curved SVG connector (follows moving inline rows smoothly) ---
+ function followConnector(ms = 440) {
+  peekUntil = Math.max(peekUntil, performance.now() + ms);
   scheduleConnector();
+ }
+
+ function peek() {
+  followConnector(320);
  }
 
  function updateConnector() {
   frame = 0;
   if (performance.now() < peekUntil) scheduleConnector();
   if (typeof document === 'undefined') return;
-  const pin = document.querySelector('.viewer-shell .pin.active');
-  const anchor = document.querySelector('.viewer-shell .selected-feedback h3');
-  const ws = workspaceEl;
   const aside = sidebar;
+  const pickedEntry = document.querySelector('.viewer-shell .entry.picked');
+  headerStuck = Boolean(
+   aside &&
+    pickedEntry &&
+    pickedEntry.getBoundingClientRect().top < aside.getBoundingClientRect().top - 1
+  );
+  const pin = document.querySelector('.viewer-shell .pin.active');
+  const anchor = pickedEntry?.querySelector('.num') ?? null;
+  const ws = workspaceEl;
   if (!pin || !anchor || !ws || !aside || aside.offsetTop > ws.offsetTop) {
    connector = '';
    return;
@@ -234,13 +282,13 @@
   const a = anchor.getBoundingClientRect();
   const w = ws.getBoundingClientRect();
   const side = aside.getBoundingClientRect();
-  const x = p.x + p.width / 2;
+  const x = p.right - 1;
   const y = p.y + p.height / 2;
-  const endX = a.left;
+  const endX = a.left + 1;
   const endY = a.y + a.height / 2;
   if (
-   x < w.left ||
-   x > w.right ||
+   p.x + p.width / 2 < w.left ||
+   p.x + p.width / 2 > w.right ||
    y < Math.max(0, w.top) ||
    y > Math.min(window.innerHeight, w.bottom) ||
    endY < Math.max(0, side.top) ||
@@ -249,13 +297,39 @@
    connector = '';
    return;
   }
-  const bend = Math.max(40, Math.abs(endX - x) * 0.45);
+  const bend = Math.max(40, Math.abs(endX - x) * 0.52);
   connector = `M ${x} ${y} C ${x + bend} ${y}, ${endX - bend} ${endY}, ${endX} ${endY}`;
  }
 
  function scheduleConnector() {
   if (typeof requestAnimationFrame === 'undefined') return;
   if (!frame) frame = requestAnimationFrame(updateConnector);
+ }
+
+ function setExpandedId(id: string) {
+  selectedId = id;
+  showAssigneesForId = '';
+  clearTimeout(overflowTimer);
+  clearTimeout(highlightTimer);
+  highlightedCommentId = '';
+  readyOverflowId = '';
+  if (id) {
+   overflowTimer = setTimeout(() => {
+    if (selectedId === id) readyOverflowId = id;
+   }, 330);
+  }
+  followConnector(450);
+ }
+
+ function jumpToComment(commentId: string) {
+  const el = document.getElementById('comment-' + commentId);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  highlightedCommentId = commentId;
+  clearTimeout(highlightTimer);
+  highlightTimer = setTimeout(() => {
+   if (highlightedCommentId === commentId) highlightedCommentId = '';
+  }, 1400);
  }
 
  afterUpdate(scheduleConnector);
@@ -641,8 +715,7 @@
   if (!placing || busy) return;
   draft = { ...position, pageNumber: number };
   placing = false;
-  selectedId = '';
-  selectedDetail = null;
+  setExpandedId('');
   notice = '';
   sidebar?.scrollTo(0, 0);
  }
@@ -651,8 +724,7 @@
   if (!placing || busy) return;
   draft = { ...position };
   placing = false;
-  selectedId = '';
-  selectedDetail = null;
+  setExpandedId('');
   notice = '';
   sidebar?.scrollTo(0, 0);
  }
@@ -701,8 +773,7 @@
   if (localState === 'connected' && descriptor.supportsSpatialPins && (doc || mediaUrl)) {
    placing = !placing;
    if (placing) {
-    selectedId = '';
-    selectedDetail = null;
+    setExpandedId('');
     notice = '';
     sidebar?.scrollTo(0, 0);
    }
@@ -721,8 +792,7 @@
    ...(typeof ts === 'number' && Number.isFinite(ts) ? { timestamp: Math.round(ts * 10) / 10 } : {})
   };
   placing = false;
-  selectedId = '';
-  selectedDetail = null;
+  setExpandedId('');
   sidebar?.scrollTo(0, 0);
  }
 
@@ -770,9 +840,10 @@
   return undefined;
  }
 
- async function updateSelectedScreenshot() {
-  if (busy || !selectedReport || selectedReport._id.startsWith('offline:')) return;
-  const existingPin = (selectedReport.fileFeedback?.pin as FilePin | undefined) ?? null;
+ async function updateSelectedScreenshot(targetReport?: Record<string, any>) {
+  const report = targetReport ?? selectedReport;
+  if (busy || !report || report._id.startsWith('offline:')) return;
+  const existingPin = (report.fileFeedback?.pin as FilePin | undefined) ?? null;
   const screenshot = captureScreenshotForPin(existingPin);
   if (!screenshot) {
    error = file.mediaKind === 'pdf'
@@ -780,7 +851,7 @@
     : 'Wait for this file to finish loading before updating the screenshot.';
    return;
   }
-  const sameVersion = selectedReport.fileFeedback?.fingerprint === file.currentFingerprint;
+  const sameVersion = report.fileFeedback?.fingerprint === file.currentFingerprint;
   const screenshotPin = sameVersion && existingPin && typeof existingPin.x === 'number' && typeof existingPin.y === 'number'
    ? {
       x: existingPin.x,
@@ -794,13 +865,13 @@
   error = '';
   notice = '';
   try {
-   await api(`reports/${encodeURIComponent(selectedReport._id)}/screenshot`, 'POST', {
+   await api(`reports/${encodeURIComponent(report._id)}/screenshot`, 'POST', {
     screenshot,
     ...(screenshotPin ? { screenshotPin } : {})
    });
    notice = 'Screenshot saved. View its history in the inbox.';
    await Promise.all([
-    selectReport(selectedReport, false),
+    fetchReportDetail(report._id),
     invalidate('app:file-viewer'),
     invalidate('app:workspace')
    ]);
@@ -854,7 +925,7 @@
     pinsVisible = true;
     notice = 'Feedback saved.';
     await Promise.all([invalidate('app:file-viewer'), invalidate('app:workspace')]);
-    await selectReport(result.data, false);
+    await selectReport(result.data, false, false);
    } else if (isTransientConnectivityError(new Error(result.error), result.status)) {
     const queued: PendingCreateReport = {
      id: clientMutationId,
@@ -885,63 +956,83 @@
   }
  }
 
- async function selectReport(report: Record<string, any>, fromList = false) {
-  if (draft) return;
+ async function fetchReportDetail(reportId: string) {
+  if (!reportId || reportId.startsWith('offline:')) return;
   const seq = ++detailReqSeq;
-  error = '';
-  notice = '';
-  placing = false;
-  showAssignees = false;
-  selectedId = report._id;
-
-  if (report._id.startsWith('offline:')) {
-   selectedDetail = null;
-   loadedDetailId = '';
-   await tick();
-   sidebar?.scrollTo(0, 0);
-   scheduleConnector();
-   return;
-  }
-
-  loadingDetail = true;
-  loadedDetailId = report._id;
+  loadingDetailId = reportId;
   try {
-   const res = await api(`reports/${encodeURIComponent(report._id)}?activity=1`);
-   if (seq !== detailReqSeq || selectedId !== report._id || draft || placing) return;
-   selectedDetail = res;
-   const pin = report.fileFeedback?.pin as FilePin | undefined;
-   if (fromList && pin) {
-    pinsVisible = true;
-    if (file.mediaKind === 'pdf' && pin.pageNumber && doc) {
-     await navigate(pin.pageNumber);
-    }
-   }
+   const res = await api(`reports/${encodeURIComponent(reportId)}?activity=1`);
+   if (destroyed) return;
+   detailsById = { ...detailsById, [reportId]: res };
    await tick();
-   sidebar?.scrollTo(0, 0);
-   if (fromList) {
-    document.querySelector('.viewer-shell .pin.active')?.scrollIntoView({
-     block: 'center',
-     inline: 'center',
-     behavior: 'instant'
-    });
-   }
-   scheduleConnector();
+   followConnector(360);
   } catch (cause) {
    if (seq === detailReqSeq) error = (cause as Error).message || 'Could not load feedback thread.';
   } finally {
-   if (seq === detailReqSeq) loadingDetail = false;
+   if (seq === detailReqSeq && loadingDetailId === reportId) loadingDetailId = '';
   }
  }
 
- async function updateSelectedReport(values: Record<string, unknown>) {
-  if (!selectedReport || selectedReport._id.startsWith('offline:')) return;
+ async function selectReport(report: Record<string, any>, fromList = false, allowCollapse = false) {
+  if (draft) return;
+  if (allowCollapse && selectedId === report._id) {
+   setExpandedId('');
+   return;
+  }
+  error = '';
+  notice = '';
+  placing = false;
+  setExpandedId(report._id);
+
+  const pin = report.fileFeedback?.pin as FilePin | undefined;
+  if (fromList && pin) {
+   pinsVisible = true;
+   if (file.mediaKind === 'pdf' && pin.pageNumber && doc) {
+    await navigate(pin.pageNumber);
+   }
+  }
+
+  const detailPromise = report._id.startsWith('offline:')
+   ? Promise.resolve()
+   : fetchReportDetail(report._id);
+
+  await tick();
+  if (fromList) {
+   document.querySelector('.viewer-shell .pin.active')?.scrollIntoView({
+    block: 'center',
+    inline: 'center',
+    behavior: 'instant'
+   });
+  } else {
+   document.querySelector('.viewer-shell .entry.picked')?.scrollIntoView({
+    block: 'nearest',
+    behavior: 'smooth'
+   });
+  }
+  followConnector(460);
+  await detailPromise;
+  if (selectedId === report._id) {
+   await tick();
+   document.querySelector('.viewer-shell .entry.picked')?.scrollIntoView({
+    block: 'nearest',
+    behavior: 'smooth'
+   });
+   followConnector(320);
+  }
+ }
+
+ async function updateReportById(report: Record<string, any>, values: Record<string, unknown>) {
+  if (!report || report._id.startsWith('offline:')) return;
   busy = true;
   error = '';
   try {
-   const res = await defaultSyncExecutor('reports/' + selectedReport._id, 'PATCH', values);
+   const res = await defaultSyncExecutor('reports/' + report._id, 'PATCH', values);
    if (res.ok) {
+    if (values.status === 'resolved' && !showResolved && selectedId === report._id) {
+     setExpandedId('');
+    }
     await Promise.all([
-     selectReport(selectedReport, false),
+     fetchReportDetail(report._id),
      invalidate('app:file-viewer'),
      invalidate('app:workspace')
     ]);
@@ -951,7 +1042,7 @@
      organizationId,
      projectId,
      fileId: file._id,
-     reportId: selectedReport._id,
+     reportId: report._id,
      kind: 'update_report',
      payload: values,
      createdAt: new Date().toISOString(),
@@ -971,15 +1062,20 @@
   }
  }
 
- async function postComment(body: string, replyToId?: string, commentAction?: CommentAction) {
-  if (!selectedReport) return;
-  if (selectedReport._id.startsWith('offline:')) {
+ async function postCommentFor(
+  report: Record<string, any>,
+  body: string,
+  replyToId?: string,
+  commentAction?: CommentAction
+ ) {
+  if (!report) return;
+  if (report._id.startsWith('offline:')) {
    await indexedDbFeedbackStorage.put({
     id: createOfflineId('comment'),
     organizationId,
     projectId,
     fileId: file._id,
-    reportId: selectedReport._id,
+    reportId: report._id,
     kind: 'add_comment',
     payload: { body, replyToId, action: commentAction },
     createdAt: new Date().toISOString(),
@@ -988,16 +1084,17 @@
    });
    await loadPendingQueue();
    notice = 'Reply queued locally.';
+   followConnector(320);
    return;
   }
-  const res = await defaultSyncExecutor(`reports/${encodeURIComponent(selectedReport._id)}/comments`, 'POST', {
+  const res = await defaultSyncExecutor(`reports/${encodeURIComponent(report._id)}/comments`, 'POST', {
    body,
    replyToId,
    action: commentAction
   });
   if (res.ok) {
    await Promise.all([
-    selectReport(selectedReport, false),
+    fetchReportDetail(report._id),
     invalidate('app:file-viewer'),
     invalidate('app:workspace')
    ]);
@@ -1007,7 +1104,7 @@
     organizationId,
     projectId,
     fileId: file._id,
-    reportId: selectedReport._id,
+    reportId: report._id,
     kind: 'add_comment',
     payload: { body, replyToId, action: commentAction },
     createdAt: new Date().toISOString(),
@@ -1017,16 +1114,17 @@
    });
    await loadPendingQueue();
    notice = 'Offline — reply saved locally and will sync automatically.';
+   followConnector(320);
   } else {
    throw new Error(res.error);
   }
  }
 
- async function toggleRequestedChange(commentId: string, done: boolean) {
-  if (!selectedReport || selectedReport._id.startsWith('offline:')) return;
+ async function toggleRequestedChangeFor(report: Record<string, any>, commentId: string, done: boolean) {
+  if (!report || report._id.startsWith('offline:')) return;
   try {
-   await api(`reports/${encodeURIComponent(selectedReport._id)}/comments/${encodeURIComponent(commentId)}/change`, 'POST', { done });
-   await Promise.all([selectReport(selectedReport, false), invalidate('app:file-viewer')]);
+   await api(`reports/${encodeURIComponent(report._id)}/comments/${encodeURIComponent(commentId)}/change`, 'POST', { done });
+   await Promise.all([fetchReportDetail(report._id), invalidate('app:file-viewer')]);
   } catch (cause) {
    error = (cause as Error).message || 'Could not update requested change.';
   }
@@ -1049,7 +1147,9 @@
    await loadPendingQueue();
    if (outcome.synced > 0) {
     if (selectedId && outcome.createdReportMap[selectedId]) {
-     selectedId = outcome.createdReportMap[selectedId];
+     const mappedId = outcome.createdReportMap[selectedId];
+     setExpandedId(mappedId);
+     void fetchReportDetail(mappedId);
     }
     notice = `Synced ${outcome.synced} locally saved ${outcome.synced === 1 ? 'item' : 'items'}.`;
     await Promise.all([invalidate('app:file-viewer'), invalidate('app:workspace')]);
@@ -1094,6 +1194,8 @@
  onDestroy(() => {
   destroyed = true;
   clearReconnectTimer();
+  clearTimeout(overflowTimer);
+  clearTimeout(highlightTimer);
   clearInterval(pendingTimer);
   disposeMedia();
  });
@@ -1108,6 +1210,8 @@
   if (event.key === 'Escape') {
    if (versionMenuOpen) versionMenuOpen = false;
    else if (placing) placing = false;
+   else if (showAssigneesForId) showAssigneesForId = '';
+   else if (selectedId && !draft) setExpandedId('');
   }
  }}
  onpointerdown={(event) => {
@@ -1274,12 +1378,13 @@
          title="Drag aside to peek underneath"
          class="pin"
          class:active={selectedId === report._id}
+         aria-pressed={selectedId === report._id}
          style:left={report.fileFeedback.pin.x * 100 + '%'}
          style:top={report.fileFeedback.pin.y * 100 + '%'}
          aria-label={'Open feedback: ' + report.title}
          onclick={(event) => {
           event.stopPropagation();
-          void selectReport(report);
+          void selectReport(report, false, true);
          }}
         >
          {feedbackNumber(report)}
@@ -1311,12 +1416,13 @@
         title="Drag aside to peek underneath"
         class="pin"
         class:active={selectedId === report._id}
+        aria-pressed={selectedId === report._id}
         style:left={report.fileFeedback.pin.x * 100 + '%'}
         style:top={report.fileFeedback.pin.y * 100 + '%'}
         aria-label={'Open feedback: ' + report.title}
         onclick={(event) => {
          event.stopPropagation();
-         void selectReport(report);
+         void selectReport(report, false, true);
         }}
        >
         {feedbackNumber(report)}
@@ -1380,12 +1486,24 @@
   </div>
 
   <aside bind:this={sidebar} aria-label="File feedback">
-   <div class="sidebar-heading">
+   <div class="ashead">
     <h2>Feedback</h2>
-    {#if selectedReport}
-     <button type="button" class="secondary" onclick={() => { selectedId = ''; selectedDetail = null; }}>
-      Close details
-     </button>
+    {#if resolvedCount}
+     <label class="showdone">
+      <input
+       type="checkbox"
+       checked={showResolved}
+       onchange={(event) => {
+        showResolved = event.currentTarget.checked;
+        if (!showResolved && selectedReport?.status === 'resolved') {
+         setExpandedId('');
+        } else {
+         followConnector(320);
+        }
+       }}
+      />
+      <span>Show resolved ({resolvedCount})</span>
+     </label>
     {/if}
    </div>
 
@@ -1399,232 +1517,343 @@
    {/if}
 
    {#if !draft}
-     <div class="pin-actions">
-      <button type="button" disabled={busy} onclick={toggleDropPin}>
-       {placing ? 'Cancel pin' : (localState === 'connected' && descriptor.supportsSpatialPins ? 'Drop pin' : 'Add note')}
-      </button>
-      <button type="button" class="secondary" disabled={busy || placing || !descriptor.supportsSpatialPins} onclick={() => (pinsVisible = !pinsVisible)}>
-       {pinsVisible ? 'Hide pins' : 'Show pins'}
-      </button>
-     </div>
-    {/if}
-
-    {#if notice}<p class="notice" role="status">{notice}</p>{/if}
-    {#if placing}<p class="info" role="status">Click to drop a pin or drag to select an area.</p>{/if}
-
-    {#if draft}
-     <small class="local-note">The original file stays local. Saved pins include a screenshot of the pinned page or image.</small>
-     <form class="draft-form" onsubmit={saveDraft}>
-      <h3>
-       New pin{#if draft.pageNumber} · Page {draft.pageNumber}{/if}{#if typeof draft.timestamp === 'number'} · {formatTimestamp(draft.timestamp)}{/if}
-      </h3>
-      <label>
-       Title
-       <input bind:value={title} required maxlength="200" disabled={busy} />
-      </label>
-      <label>
-       Details
-       <textarea bind:value={description} rows="4" maxlength="10000" disabled={busy}></textarea>
-      </label>
-      <div class="form-actions">
-       <button type="submit" disabled={busy || !title.trim()}>{busy ? 'Saving…' : 'Save feedback'}</button>
-       <button type="button" class="secondary" disabled={busy} onclick={() => (draft = null)}>Cancel</button>
-      </div>
-     </form>
-    {/if}
-
-    {#if selectedReport}
-     <section class="selected-feedback">
-      <h3><span class="feedback-number">{feedbackNumber(selectedReport)}</span> {selectedReport.title}</h3>
-      <div class="selected-controls">
-       {#if !selectedReport._id.startsWith('offline:')}
-        <select
-         aria-label="Status"
-         value={selectedReport.status}
-         disabled={busy}
-         onchange={(e) => void updateSelectedReport({ status: e.currentTarget.value })}
-        >
-         {#each Object.entries(statusLabels) as [value, label]}
-          <option {value} disabled={value === 'resolved' && resolveBlocked}>{label}</option>
-         {/each}
-        </select>
-        <button type="button" class="secondary tiny-ctrl" onclick={() => (showAssignees = !showAssignees)}>
-         Assignees ({selectedAssigneeIds.length})
-        </button>
-        <a class="inbox-link" href={inboxUrl(selectedReport._id)}>Inbox ↗</a>
-       {:else}
-        <span class="muted">Pending local sync…</span>
-       {/if}
-      </div>
-
-      {#if resolveBlocked && resolveBlockReason}
-       <small class="muted">{resolveBlockReason}</small>
-      {/if}
-
-      {#if showAssignees && !selectedReport._id.startsWith('offline:')}
-       <div class="assignee-box">
-        <AssigneePicker
-         users={assignableUsers}
-         selectedIds={selectedAssigneeIds}
-         requiredApproverIds={selectedRequiredIds}
-         approvals={selectedApprovals}
-         disabled={busy}
-         onChange={(ids) => void updateSelectedReport({ assigneeIds: ids })}
-         onToggleRequired={(uid, req) => {
-          if (req && !activeMemberIds.has(uid)) return;
-          const activeReq = selectedRequiredIds.filter((id) => activeMemberIds.has(id));
-          const next = req ? (activeReq.includes(uid) ? activeReq : [...activeReq, uid]) : activeReq.filter((id) => id !== uid);
-          void updateSelectedReport({ requiredApproverIds: next });
-         }}
-        />
-       </div>
-      {/if}
-
-      {#if selectedReport.description}
-       <div class="description">
-        <CommentMarkdown
-         linkImages={Boolean(selectedReport.apiSubmitted || selectedReport.visitorSubmitted)}
-         docId={'report-' + selectedReport._id}
-         body={selectedReport.description}
-        />
-       </div>
-      {/if}
-
-      {#if localState === 'connected' && !selectedReport._id.startsWith('offline:')}
-       {#if file.mediaKind === 'pdf' && doc && selectedReport.fileFeedback?.pin?.pageNumber && selectedReport.fileFeedback.pin.pageNumber <= doc.numPages}
-        {@const targetPage = selectedReport.fileFeedback.pin.pageNumber}
-        <div class="recapture-box">
-         {#if pageNumber === targetPage}
-          <button type="button" class="secondary" disabled={busy || !canvases[targetPage]} onclick={() => void updateSelectedScreenshot()}>
-           Update screenshot
-          </button>
-          <small class="muted">
-           Captures page {targetPage}. {selectedReport.fileFeedback.fingerprint === file.currentFingerprint ? 'Earlier screenshots stay in the inbox.' : 'This file has changed, so the original marker will be omitted.'}
-          </small>
-         {:else}
-          <button type="button" class="secondary" disabled={busy} onclick={() => void navigate(targetPage)}>
-           Go to page {targetPage} to update screenshot
-          </button>
-         {/if}
-        </div>
-       {:else if (file.mediaKind === 'image' && mediaUrl) || (file.mediaKind === 'video' && mediaUrl)}
-        <div class="recapture-box">
-         <button type="button" class="secondary" disabled={busy} onclick={() => void updateSelectedScreenshot()}>
-          Update screenshot
-         </button>
-         <small class="muted">
-          {selectedReport.fileFeedback?.fingerprint === file.currentFingerprint ? 'Earlier screenshots stay in the inbox.' : 'This file has changed, so the original marker will be omitted.'}
-         </small>
-        </div>
-       {/if}
-      {/if}
-
-      {#if requestedChanges.length}
-       <RequestedChanges
-        items={requestedChanges}
-        {person}
-        disabled={busy}
-        onToggle={toggleRequestedChange}
-        onJump={() => {}}
-       />
-      {/if}
-
-      {#if loadingDetail}
-       <p class="muted">Loading comments…</p>
+    <div class="pin-actions">
+     <button type="button" class="pin-action-btn" disabled={busy} onclick={toggleDropPin}>
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+       <path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 1 1 16 0z" />
+       <circle cx="12" cy="10" r="2.75" />
+      </svg>
+      <span>{placing ? 'Cancel pin' : (localState === 'connected' && descriptor.supportsSpatialPins ? 'Drop pin' : 'Add note')}</span>
+     </button>
+     <button
+      type="button"
+      class="secondary pin-action-btn"
+      disabled={busy || placing || !descriptor.supportsSpatialPins}
+      onclick={() => {
+       pinsVisible = !pinsVisible;
+       followConnector(240);
+      }}
+     >
+      {#if pinsVisible}
+       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 3l18 18M9 5.6A12 12 0 0 1 12 5c6.5 0 10 7 10 7a19 19 0 0 1-3 4M6.2 7C3.4 8.9 2 12 2 12s3.5 7 10 7c1.7 0 3.2-.4 4.5-1M9.8 9.8a3.1 3.1 0 0 0 4.4 4.4" />
+       </svg>
+       <span>Hide pins</span>
       {:else}
-       {#each comments as entry (entry._id)}
-        <div class="comment">
-         <div class="comment-author">
-          <strong>{person(entry.authorId)}</strong>
-          <small class="muted">{formatDate(entry.createdAt)}</small>
-         </div>
-         <CommentMarkdown
-          linkImages={Boolean(entry.apiSubmitted)}
-          docId={entry._id}
-          body={entry.body}
-          mentions={entry.mentions || []}
-         />
-        </div>
-       {/each}
-       {#each pendingCommentsForSelected as pending (pending.id)}
-        <div class="comment pending-comment">
-         <small class="muted">Queued locally · {formatDate(pending.createdAt)}</small>
-         <p>{pending.payload.body}</p>
-        </div>
-       {/each}
-
-       <div class="reply-wrap">
-        <CommentComposer
-         reportId={selectedReport._id}
-         {mentionable}
-         allowApproval={false}
-         allowChanges={!selectedReport._id.startsWith('offline:')}
-         submit={(body, commentAction) => postComment(body, undefined, commentAction)}
-        />
-       </div>
+       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z" />
+        <circle cx="12" cy="12" r="3" />
+       </svg>
+       <span>Show pins</span>
       {/if}
-     </section>
-    {/if}
+     </button>
+    </div>
+   {/if}
 
-    {#if resolvedCount}
-     <div class="list-filters">
-      <label class="toggle">
-       <input
-        type="checkbox"
-        checked={showResolved}
-        onchange={(event) => {
-         showResolved = event.currentTarget.checked;
-         if (!showResolved && selectedReport?.status === 'resolved') {
-          selectedId = '';
-          selectedDetail = null;
-         }
-        }}
-       />
-       Show resolved ({resolvedCount})
-      </label>
+   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
+   {#if placing}<p class="info" role="status">Click to drop a pin or drag to select an area.</p>{/if}
+
+   {#if draft}
+    <small class="local-note">The original file stays local. Saved pins include a screenshot of the pinned page or image.</small>
+    <form class="draft-form" onsubmit={saveDraft}>
+     <h3>
+      New pin{#if draft.pageNumber} · Page {draft.pageNumber}{/if}{#if typeof draft.timestamp === 'number'} · {formatTimestamp(draft.timestamp)}{/if}
+     </h3>
+     <label>
+      Title
+      <input bind:value={title} required maxlength="200" disabled={busy} />
+     </label>
+     <label>
+      Details
+      <textarea bind:value={description} rows="4" maxlength="10000" disabled={busy}></textarea>
+     </label>
+     <div class="form-actions">
+      <button type="submit" disabled={busy || !title.trim()}>{busy ? 'Saving…' : 'Save feedback'}</button>
+      <button type="button" class="secondary" disabled={busy} onclick={() => (draft = null)}>Cancel</button>
      </div>
-    {/if}
+    </form>
+   {/if}
 
-    <div class="reports">
-     {#each visibleReports as report (report._id)}
+   <div class="items">
+    {#each visibleReports as report (report._id)}
+     {@const isExpanded = selectedId === report._id}
+     {@const isOffline = report._id.startsWith('offline:')}
+     {@const rec = reportRecordFor(report, detailsById)}
+     {@const repComments = commentsFor(report, detailsById)}
+     {@const repReqChanges = requestedChangesFor(report, detailsById)}
+     {@const repPendingComments = pendingCommentsFor(report._id, pendingItems)}
+     {@const repMentionable = mentionableFor(report, detailsById)}
+     {@const repAssigneeIds = assigneeIds(rec)}
+     {@const repRequiredIds = requiredApproverIds(rec)}
+     {@const repApprovals = reportApprovals(rec)}
+     {@const repBlockReason = resolveBlockReasonFor(report, detailsById)}
+     {@const repResolveBlocked = Boolean(repBlockReason)}
+     {@const repCommentCount = commentCountFor(report, detailsById, pendingItems)}
+     {@const firstAssignee = repAssigneeIds.length ? userById(repAssigneeIds[0]) : null}
+
+     <article class="entry" class:picked={isExpanded} data-report-id={report._id}>
       <button
        type="button"
-       class="report secondary"
-       class:active={selectedId === report._id}
-       aria-pressed={selectedId === report._id}
-       disabled={busy || Boolean(draft)}
-       onclick={() => void selectReport(report, true)}
+       class="trigger"
+       class:stuck={isExpanded && headerStuck}
+       id={`fb-${report._id}-head`}
+       aria-expanded={isExpanded}
+       aria-controls={`fb-${report._id}-detail`}
+       disabled={Boolean(draft)}
+       onclick={() => void selectReport(report, true, true)}
       >
-       <span class="feedback-number">{feedbackNumber(report)}</span>
-       <span class="report-title">{report.title}</span>
-       <span class="report-meta">
-        <StatusBadge status={report.status} />
-        <small>
-         {#if report.fileFeedback?.pin?.pageNumber}
-          Page {report.fileFeedback.pin.pageNumber}
-         {:else if typeof report.fileFeedback?.pin?.timestamp === 'number'}
-          {formatTimestamp(report.fileFeedback.pin.timestamp)}
-         {:else if report.fileFeedback?.pin}
-          v{report.fileFeedback.revisionNumber ?? 1}
-         {:else}
-          File note
-         {/if}
-        </small>
+       <span class="num">{feedbackNumber(rec)}</span>
+       <span class="tt">{rec.title}</span>
+       <span class="carat" aria-hidden="true">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
+       </span>
+       <span class="labelgrid">
+        <span>
+         <span class="meta">
+          <span class="meta-badge"><StatusBadge status={rec.status} /></span>
+          <span>
+           {#if rec.fileFeedback?.pin?.pageNumber}
+            Page {rec.fileFeedback.pin.pageNumber}
+           {:else if typeof rec.fileFeedback?.pin?.timestamp === 'number'}
+            {formatTimestamp(rec.fileFeedback.pin.timestamp)}
+           {:else if rec.fileFeedback?.pin}
+            v{rec.fileFeedback.revisionNumber ?? 1}
+           {:else}
+            File note
+           {/if}
+          </span>
+          <span class="replies">
+           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a9 9 0 0 1-13 8L3 21l1.65-5a9 9 0 1 1 16.35-4.5Z" /></svg>
+           <span>{repCommentCount}</span>
+          </span>
+         </span>
+        </span>
        </span>
       </button>
-     {:else}
-      {#if !draft && !placing}
-       <p class="empty-msg">
-        {resolvedCount ? 'All feedback on this file is resolved.' : 'No feedback yet. Choose Drop pin to start.'}
-       </p>
-      {/if}
-     {/each}
-    </div>
+
+      <div
+       class="bodywrap"
+       id={`fb-${report._id}-detail`}
+       role="region"
+       aria-labelledby={`fb-${report._id}-head`}
+       inert={!isExpanded}
+      >
+       <div class="crop" class:ready={readyOverflowId === report._id}>
+        <div class="pane">
+         <div class="toolbar">
+          {#if !isOffline}
+           <label class="chooser">
+            <span class="status-pill" data-status={rec.status}>
+             <span>{statusLabels[rec.status] || rec.status.replace('_', ' ')}</span>
+             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+            </span>
+            <select
+             aria-label="Status"
+             value={rec.status}
+             disabled={busy}
+             onchange={(e) => void updateReportById(rec, { status: e.currentTarget.value })}
+            >
+             {#each Object.entries(statusLabels) as [value, label]}
+              <option {value} disabled={value === 'resolved' && repResolveBlocked}>{label}</option>
+             {/each}
+            </select>
+           </label>
+
+           <button
+            type="button"
+            class="choice-btn"
+            class:open={showAssigneesForId === report._id}
+            aria-expanded={showAssigneesForId === report._id}
+            onclick={() => {
+             showAssigneesForId = showAssigneesForId === report._id ? '' : report._id;
+             followConnector(300);
+            }}
+           >
+            {#if firstAssignee}
+             <UserAvatar user={firstAssignee} size={19} />
+            {:else}
+             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="10" cy="7" r="4" />
+              <path d="M2 21a8 8 0 0 1 16 0M19 7v6m-3-3h6" />
+             </svg>
+            {/if}
+            <span>{assigneeSummary(repAssigneeIds)}</span>
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+           </button>
+
+           <a class="quietbtn hot ml" href={inboxUrl(report._id)}>
+            <span>Inbox</span>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11" /></svg>
+           </a>
+          {:else}
+           <span class="tiny">Pending local sync…</span>
+          {/if}
+         </div>
+
+         {#if repResolveBlocked && repBlockReason}
+          <small class="block-hint">{repBlockReason}</small>
+         {/if}
+
+         {#if showAssigneesForId === report._id && !isOffline}
+          <div class="assignee-box">
+           <AssigneePicker
+            users={assignableUsers}
+            selectedIds={repAssigneeIds}
+            requiredApproverIds={repRequiredIds}
+            approvals={repApprovals}
+            disabled={busy}
+            onChange={(ids) => void updateReportById(rec, { assigneeIds: ids })}
+            onToggleRequired={(uid, req) => {
+             if (req && !activeMemberIds.has(uid)) return;
+             const activeReq = repRequiredIds.filter((id) => activeMemberIds.has(id));
+             const next = req ? (activeReq.includes(uid) ? activeReq : [...activeReq, uid]) : activeReq.filter((id) => id !== uid);
+             void updateReportById(rec, { requiredApproverIds: next });
+            }}
+           />
+          </div>
+         {/if}
+
+         {#if rec.description}
+          <div class="copy">
+           <CommentMarkdown
+            linkImages={Boolean(rec.apiSubmitted || rec.visitorSubmitted)}
+            docId={'report-' + report._id}
+            body={rec.description}
+           />
+          </div>
+         {/if}
+
+         {#if localState === 'connected' && !isOffline}
+          {#if file.mediaKind === 'pdf' && doc && rec.fileFeedback?.pin?.pageNumber && rec.fileFeedback.pin.pageNumber <= doc.numPages}
+           {@const targetPage = rec.fileFeedback.pin.pageNumber}
+           <div class="recapture-row">
+            {#if pageNumber === targetPage}
+             <button
+              type="button"
+              class="quietbtn photoaction"
+              disabled={busy || !canvases[targetPage]}
+              title={rec.fileFeedback.fingerprint === file.currentFingerprint ? `Captures page ${targetPage}. Earlier screenshots stay in the inbox.` : `Captures page ${targetPage}. This file has changed, so the original marker will be omitted.`}
+              onclick={() => void updateSelectedScreenshot(rec)}
+             >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+               <path d="M9 4h6l1.7 3H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3.3z" />
+               <circle cx="12" cy="13" r="3.5" />
+              </svg>
+              <span>Update screenshot</span>
+             </button>
+            {:else}
+             <button
+              type="button"
+              class="quietbtn photoaction"
+              disabled={busy}
+              onclick={() => void navigate(targetPage)}
+             >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+               <path d="M9 4h6l1.7 3H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3.3z" />
+               <circle cx="12" cy="13" r="3.5" />
+              </svg>
+              <span>Go to page {targetPage} to update screenshot</span>
+             </button>
+            {/if}
+           </div>
+          {:else if (file.mediaKind === 'image' && mediaUrl) || (file.mediaKind === 'video' && mediaUrl)}
+           <div class="recapture-row">
+            <button
+             type="button"
+             class="quietbtn photoaction"
+             disabled={busy}
+             title={rec.fileFeedback?.fingerprint === file.currentFingerprint ? 'Earlier screenshots stay in the inbox.' : 'This file has changed, so the original marker will be omitted.'}
+             onclick={() => void updateSelectedScreenshot(rec)}
+            >
+             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 4h6l1.7 3H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3.3z" />
+              <circle cx="12" cy="13" r="3.5" />
+             </svg>
+             <span>Update screenshot</span>
+            </button>
+           </div>
+          {/if}
+         {/if}
+
+         {#if repReqChanges.length}
+          <div class="changes-wrap">
+           <RequestedChanges
+            items={repReqChanges}
+            {person}
+            disabled={busy}
+            onToggle={(commentId, done) => toggleRequestedChangeFor(rec, commentId, done)}
+            onJump={jumpToComment}
+           />
+          </div>
+         {/if}
+
+         {#if loadingDetailId === report._id && !detailsById[report._id]}
+          <p class="tiny loading-replies">Loading comments…</p>
+         {:else}
+          <div class="replyset">
+           {#each repComments as entry (entry._id)}
+            <div class="story" class:flash={highlightedCommentId === entry._id} id={'comment-' + entry._id}>
+             <span class="story-avatar"><UserAvatar user={userById(entry.authorId)} size={26} /></span>
+             <div class="story-head">
+              <b>{person(entry.authorId)}</b>
+              <span class="tiny">{formatDate(entry.createdAt)}</span>
+             </div>
+             <div class="msg">
+              <CommentMarkdown
+               linkImages={Boolean(entry.apiSubmitted)}
+               docId={entry._id}
+               body={entry.body}
+               mentions={entry.mentions || []}
+              />
+             </div>
+            </div>
+           {/each}
+           {#each repPendingComments as pending (pending.id)}
+            <div class="story pending-comment">
+             <span class="story-avatar"><UserAvatar user={data.user} size={26} /></span>
+             <div class="story-head">
+              <b>{data.user?.name || 'You'}</b>
+              <span class="tiny">Queued · {formatDate(pending.createdAt)}</span>
+             </div>
+             <div class="msg"><p>{pending.payload.body}</p></div>
+            </div>
+           {/each}
+          </div>
+
+          {#if isExpanded || Boolean(detailsById[report._id])}
+           <div class="reply-wrap">
+            <CommentComposer
+             reportId={report._id}
+             mentionable={repMentionable}
+             allowApproval={false}
+             allowChanges={!isOffline}
+             submit={(body, commentAction) => postCommentFor(rec, body, undefined, commentAction)}
+            />
+           </div>
+          {/if}
+         {/if}
+        </div>
+       </div>
+      </div>
+     </article>
+    {:else}
+     {#if !draft && !placing}
+      <p class="empty-msg">
+       {resolvedCount ? 'All feedback on this file is resolved.' : 'No feedback yet. Choose Drop pin to start.'}
+      </p>
+     {/if}
+    {/each}
+   </div>
   </aside>
  </div>
 </div>
 
-{#if connector}<svg class="pin-connector" aria-hidden="true"><path d={connector} /></svg>{/if}
+{#if connector}
+ <svg class="pin-connector" aria-hidden="true">
+  <path class="connector-halo" d={connector} />
+  <path class="connector-line" d={connector} />
+ </svg>
+{/if}
 
 <style>
  .viewer-shell {
@@ -1831,7 +2060,7 @@
  .viewer-main {
   display: grid;
   position: relative;
-  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-columns: minmax(0, 1fr) 360px;
   grid-template-rows: minmax(0, 1fr);
   min-height: 0;
   flex: 1;
@@ -1886,25 +2115,45 @@
   font-size: 20px;
  }
  aside {
-  padding: 20px;
+  --fb-speed: 310ms;
+  --fb-ease: cubic-bezier(0.23, 0.75, 0.24, 1);
+  --aside-pad: 18px;
+  padding: 0 var(--aside-pad) var(--aside-pad);
   overflow: auto;
   background: var(--fn-surface);
   border-left: 1px solid var(--fn-border);
  }
- .sidebar-heading {
+ .ashead {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  padding-top: var(--aside-pad);
   margin-bottom: 12px;
  }
- .sidebar-heading h2 {
+ .ashead h2 {
   margin: 0;
   font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  line-height: 1.3;
  }
- .sidebar-heading button {
-  font-size: 13px;
-  padding: 6px 10px;
+ .showdone {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--fn-muted);
+  cursor: pointer;
+  white-space: nowrap;
+ }
+ .showdone input {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--fn-accent);
  }
  .offline-box {
   display: flex;
@@ -1926,29 +2175,42 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 8px;
+  padding-bottom: 16px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--fn-border);
  }
- .pin-actions button {
-  padding-inline: 6px;
+ .pin-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
  }
  .notice {
-  margin: 10px 0 0;
-  font-size: 13px;
+  margin: 0 0 10px;
+  font-size: 12.5px;
   color: var(--fn-success-ink, #15803d);
+  line-height: 1.45;
  }
  .info {
-  margin: 10px 0 0;
-  font-size: 13px;
+  margin: 0 0 10px;
+  font-size: 12.5px;
   color: var(--fn-accent-ink);
+  line-height: 1.45;
  }
  .local-note {
   display: block;
-  margin: 10px 0 0;
+  margin: 0 0 10px;
   color: var(--fn-muted);
  }
  .draft-form {
-  margin-top: 12px;
-  padding-top: 12px;
-  border-top: 1px solid var(--fn-border);
+  margin: 0 0 16px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--fn-border);
  }
  .draft-form h3 {
   margin: 0 0 10px;
@@ -1970,135 +2232,397 @@
   display: flex;
   gap: 8px;
  }
- .selected-feedback,
- .reports {
-  border-top: 1px solid var(--fn-border);
-  margin-top: 16px;
-  padding-top: 10px;
+ .items {
+  min-width: 0;
  }
- .selected-feedback h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 0 10px;
-  font-size: 15px;
+ .entry {
+  min-width: 0;
+  position: relative;
  }
- .selected-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 8px;
- }
- .selected-controls select {
-  padding: 5px 8px;
-  font-size: 13px;
- }
- .tiny-ctrl {
-  padding: 5px 8px;
-  font-size: 12px;
- }
- .inbox-link {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--fn-accent-ink);
-  text-decoration: none;
-  font-weight: 500;
- }
- .inbox-link:hover {
-  text-decoration: underline;
- }
- .assignee-box {
-  margin: 8px 0 12px;
- }
- .description,
- .comment {
-  color: var(--fn-body);
-  --fn-markdown-surface: var(--fn-canvas);
- }
- .description {
-  margin: 10px 0;
- }
- .recapture-box {
-  display: grid;
-  gap: 4px;
-  margin: 10px 0;
- }
- .recapture-box button {
-  justify-self: start;
-  padding: 6px 10px;
-  font-size: 13px;
- }
- .comment {
-  border-top: 1px solid var(--fn-border);
-  padding-top: 10px;
+ .entry + .entry {
   margin-top: 10px;
  }
- .comment-author {
+ .trigger {
+  display: grid;
+  width: 100%;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 10px;
+  text-align: left;
+  padding: 11px;
+  border: 1px solid var(--fn-border);
+  background: var(--fn-surface);
+  color: var(--fn-ink);
+  border-radius: var(--fn-radius);
+  box-shadow: none;
+  cursor: pointer;
+  transition:
+   border-color 0.18s ease,
+   background 0.18s ease,
+   padding var(--fb-speed) var(--fb-ease);
+ }
+ .entry:not(.picked) .trigger:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--fn-border) 65%, var(--fn-muted));
+  background: var(--fn-soft);
+ }
+ .entry.picked .trigger {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  border-color: transparent;
+  border-radius: 0;
+  background: var(--fn-surface);
+  padding-inline: 2px;
+  box-shadow:
+   calc(var(--aside-pad) * -1) 0 0 var(--fn-surface),
+   var(--aside-pad) 0 0 var(--fn-surface);
+ }
+ .entry.picked .trigger.stuck {
+  border-bottom-color: var(--fn-border);
+  box-shadow:
+   calc(var(--aside-pad) * -1) 0 0 var(--fn-surface),
+   var(--aside-pad) 0 0 var(--fn-surface),
+   0 6px 14px -10px rgba(0, 0, 0, 0.35);
+ }
+ .trigger:disabled {
+  cursor: default;
+  opacity: 0.6;
+ }
+ .num {
+  display: inline-grid;
+  place-items: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 5px;
+  border-radius: 50%;
+  font: 600 12px/1 var(--fn-font-body, system-ui);
+  font-variant-numeric: tabular-nums;
+  color: var(--fn-accent-ink);
+  background: color-mix(in srgb, var(--fn-accent) 12%, var(--fn-surface));
+  flex: none;
+  position: relative;
+  z-index: 2;
+  transition: color 0.2s ease, background 0.2s ease;
+ }
+ .entry.picked .num {
+  color: var(--fn-accent-contrast, #fff);
+  background: var(--fn-accent);
+ }
+ .tt {
+  min-width: 0;
+  font-weight: 550;
+  font-size: 13.5px;
+  letter-spacing: -0.02em;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+ }
+ .carat {
+  color: var(--fn-muted);
+  display: inline-flex;
+  transition: transform var(--fb-speed) var(--fb-ease), color 0.2s ease;
+ }
+ .entry.picked .carat {
+  transform: rotate(-180deg);
+  color: var(--fn-ink);
+ }
+ .labelgrid {
+  min-width: 0;
+  display: grid;
+  grid-template-rows: 1fr;
+  grid-column: 2 / 4;
+ }
+ .labelgrid > span {
+  min-height: 0;
+  overflow: hidden;
+ }
+ .meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--fn-muted);
+  font-weight: 400;
+  font-size: 11.5px;
+  line-height: 1.3;
+  padding-top: 5px;
+  transition: padding var(--fb-speed) var(--fb-ease);
+ }
+ .entry.picked .meta {
+  padding-top: 3px;
+ }
+ .meta-badge {
+  display: inline-flex;
+  align-items: center;
+  overflow: hidden;
+  max-width: 135px;
+  max-height: 24px;
+  transition:
+   max-width var(--fb-speed) var(--fb-ease),
+   max-height var(--fb-speed) var(--fb-ease),
+   opacity 0.13s ease,
+   margin var(--fb-speed) var(--fb-ease);
+ }
+ .entry.picked .meta-badge {
+  max-width: 0;
+  max-height: 0;
+  opacity: 0;
+  margin-right: -8px;
+ }
+ .replies {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+ }
+ .bodywrap {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+   grid-template-rows var(--fb-speed) var(--fb-ease),
+   opacity 0.14s ease;
+ }
+ .entry.picked .bodywrap {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+   grid-template-rows var(--fb-speed) var(--fb-ease),
+   opacity 0.21s ease 0.055s;
+ }
+ .bodywrap > .crop {
+  min-height: 0;
+  overflow: hidden;
+ }
+ .entry.picked .crop.ready {
+  overflow: visible;
+ }
+ .pane {
+  padding: 2px 3px 12px;
+  transform: translateY(-8px);
+  transition: transform var(--fb-speed) var(--fb-ease);
+  font-size: 13px;
+  color: var(--fn-body);
+ }
+ .entry.picked .pane {
+  transform: none;
+ }
+ .toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+ }
+ .chooser {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  border-radius: 7px;
+  flex: none;
+  cursor: pointer;
+ }
+ .chooser select {
+  opacity: 0;
+  width: 100%;
+  height: 100%;
+  position: absolute;
+  inset: 0;
+  appearance: none;
+  cursor: pointer;
+  margin: 0;
+  padding: 0;
+ }
+ .chooser:focus-within {
+  outline: 2px solid var(--fn-accent);
+  outline-offset: 1px;
+ }
+ .status-pill {
+  --st-color: var(--fn-muted);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+  color: var(--st-color);
+  background: color-mix(in srgb, var(--st-color) 11%, var(--fn-surface));
+ }
+ .status-pill::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  flex: none;
+ }
+ .status-pill[data-status='open'] {
+  --st-color: var(--fn-warning-ink);
+ }
+ .status-pill[data-status='in_progress'] {
+  --st-color: var(--fn-info-ink);
+ }
+ .status-pill[data-status='changes_required'] {
+  --st-color: var(--fn-error-ink);
+ }
+ .status-pill[data-status='resolved'] {
+  --st-color: var(--fn-success-ink);
+ }
+ .choice-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 3px 7px 3px 5px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--fn-soft);
+  color: var(--fn-ink);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+  cursor: pointer;
+ }
+ .choice-btn:hover,
+ .choice-btn.open {
+  background: color-mix(in srgb, var(--fn-border) 55%, var(--fn-soft));
+ }
+ .quietbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fn-muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+ }
+ .quietbtn:hover:not(:disabled) {
+  color: var(--fn-ink);
+  background: var(--fn-soft);
+ }
+ .quietbtn.hot {
+  color: var(--fn-accent-ink);
+ }
+ .quietbtn.hot:hover {
+  color: var(--fn-accent-ink);
+  background: color-mix(in srgb, var(--fn-accent) 10%, transparent);
+ }
+ .ml {
+  margin-left: auto;
+ }
+ .tiny {
+  font-size: 11.5px;
+  color: var(--fn-muted);
+ }
+ .block-hint {
+  display: block;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--fn-muted);
+ }
+ .assignee-box {
+  margin: 10px 0 6px;
+ }
+ .copy {
+  margin: 11px 0 6px;
+  color: var(--fn-body);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  --fn-markdown-surface: var(--fn-canvas);
+ }
+ .copy :global(p:first-child) {
+  margin-top: 0;
+ }
+ .copy :global(p:last-child) {
+  margin-bottom: 0;
+ }
+ .recapture-row {
+  margin: 4px 0 2px;
+ }
+ .quietbtn.photoaction {
+  margin-left: -6px;
+ }
+ .changes-wrap {
+  margin-top: 10px;
+ }
+ .loading-replies {
+  margin: 10px 0 0;
+ }
+ .replyset {
+  min-width: 0;
+ }
+ .story {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 2px 9px;
+  align-items: center;
+  margin-top: 13px;
+  border-radius: 6px;
+  scroll-margin-top: 76px;
+  color: var(--fn-body);
+  --fn-markdown-surface: var(--fn-canvas);
+  transition: background 0.35s ease, box-shadow 0.35s ease;
+ }
+ .story.flash {
+  background: color-mix(in srgb, var(--fn-focus) 20%, var(--fn-surface));
+  box-shadow:
+   0 0 0 6px color-mix(in srgb, var(--fn-focus) 20%, var(--fn-surface)),
+   0 0 0 8px var(--fn-focus);
+ }
+ .story:first-child {
+  border-top: 1px solid var(--fn-border);
+  padding-top: 12px;
+  margin-top: 10px;
+ }
+ .story-avatar {
+  grid-row: 1 / 3;
+  align-self: start;
+  margin-top: 1px;
+  display: inline-flex;
+ }
+ .story-head {
   display: flex;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 4px;
-  font-size: 13px;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+  line-height: 1.45;
+ }
+ .story-head b {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fn-ink);
+ }
+ .story .msg {
+  grid-column: 2;
+  font-size: 12.5px;
+  line-height: 1.48;
+  overflow-wrap: anywhere;
+ }
+ .story .msg :global(p:first-child) {
+  margin-top: 0;
+ }
+ .story .msg :global(p:last-child) {
+  margin-bottom: 0;
  }
  .pending-comment {
   opacity: 0.75;
  }
  .reply-wrap {
-  margin-top: 12px;
- }
- .list-filters {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
   margin-top: 14px;
- }
- .toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  cursor: pointer;
-  font-size: 13px;
- }
- .toggle input {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--fn-accent);
- }
- .report {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  align-items: center;
-  gap: 5px 10px;
-  text-align: left;
-  width: 100%;
-  margin-top: 10px;
-  padding: 12px;
- }
- .report-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
- }
- .report-meta {
-  grid-column: 2;
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  flex-wrap: wrap;
- }
- .report-meta small {
-  margin: 0;
-  font-weight: 400;
-  color: var(--fn-muted);
- }
- .report:disabled {
-  cursor: default;
- }
- .report.active {
-  border-color: var(--fn-accent);
-  background: var(--fn-soft);
  }
  .empty-msg {
   font-size: 13px;
@@ -2113,40 +2637,53 @@
   z-index: 10;
   overflow: visible;
  }
- .pin-connector path {
+ .pin-connector .connector-halo {
   fill: none;
-  stroke: var(--fn-accent-ink);
-  stroke-width: 2;
-  opacity: 0.8;
+  stroke: color-mix(in srgb, var(--fn-surface) 68%, transparent);
+  stroke-width: 3.4;
+  stroke-linecap: round;
  }
- .pin,
- .feedback-number {
+ .pin-connector .connector-line {
+  fill: none;
+  stroke: var(--fn-accent);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  opacity: 0.9;
+ }
+ .pin {
+  position: absolute;
   display: inline-grid;
   place-items: center;
-  min-width: 26px;
-  height: 26px;
+  transform: translate(-50%, -50%);
+  min-width: 28px;
+  height: 28px;
   padding: 0 5px;
   border-radius: 50%;
   background: var(--fn-accent);
   color: var(--fn-accent-contrast, #fff);
-  font: 600 12px var(--fn-font-body, system-ui);
-  vertical-align: middle;
-  flex: none;
- }
- .pin {
-  position: absolute;
-  transform: translate(-50%, -50%);
-  min-width: 28px;
-  height: 28px;
+  font: 600 12px/1 var(--fn-font-body, system-ui);
+  font-variant-numeric: tabular-nums;
   border: 2px solid var(--fn-accent-contrast, #fff);
   box-shadow: 0 1px 6px #0008;
   cursor: pointer;
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
  }
  .pin.active {
-  outline: 4px solid color-mix(in srgb, var(--fn-accent) 40%, transparent);
+  box-shadow:
+   0 0 0 2px var(--fn-accent-contrast, #fff),
+   0 0 0 7px color-mix(in srgb, var(--fn-accent) 26%, transparent),
+   0 2px 6px #0008;
+  transform: translate(-50%, -50%) scale(1.08);
  }
  .draft {
   pointer-events: none;
+ }
+ @media (prefers-reduced-motion: reduce) {
+  aside *,
+  .pin {
+   animation: none !important;
+   transition: none !important;
+  }
  }
  @media (max-width: 960px) {
   header.extension-header {
@@ -2173,9 +2710,10 @@
    padding: 16px;
   }
   aside {
+   --aside-pad: 16px;
    border: 0;
    border-top: 1px solid var(--fn-border);
-   padding: 16px;
+   padding: 0 var(--aside-pad) var(--aside-pad);
   }
   .pin-connector {
    display: none;
