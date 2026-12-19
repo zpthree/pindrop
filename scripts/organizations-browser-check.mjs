@@ -327,7 +327,7 @@ try {
  assert.equal(await menu.count(),0);
  await click('Preview');
  await page.locator('.preview a.mention').filter({hasText:'@guest@example.test'}).waitFor();
- await click('Post comment');
+ await click('Comment');
  await composer.waitFor();
  await page.locator('a.mention').filter({hasText:'@guest@example.test'}).waitFor();
  const edit=page.getByRole('button',{name:'Edit comment'});
