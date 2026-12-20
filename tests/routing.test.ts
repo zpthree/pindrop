@@ -43,7 +43,17 @@ test('dashboard routes render directly, preserve login destinations, and leave p
  try{
   let ready=false;for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(resolve=>setTimeout(resolve,100));}assert.ok(ready);
   let response=await fetch(origin+'/',{redirect:'manual'});assert.equal(response.status,200);
-  const home=await response.text();assert.match(home,/Sign in/);assertFooter(home);
+  const home=await response.text();
+  assertFooter(home);
+  const header=home.match(/<header\b[\s\S]*?<\/header>/)?.[0] ?? '';
+  assert.match(header,/href="\/login"[^>]*>\s*Sign in/);
+  for (const section of ['how','file-reviews','chrome-extension','request-access']) {
+   assert.ok(home.includes('href="#'+section+'"') || home.includes('href="/#'+section+'"'), 'link to '+section);
+   assert.ok(home.includes('id="'+section+'"'), 'target for '+section);
+  }
+  assert.ok(/href="#file-reviews"[\s\S]*href="#chrome-extension"/.test(header),'File reviews precedes Chrome extension in navigation');
+  assert.ok(home.indexOf('id="file-reviews"') < home.indexOf('id="chrome-extension"'),'File reviews precedes Chrome extension on the page');
+  assert.match(home,/href="https:\/\/chromewebstore\.google\.com\/detail\/[^"]+aopnpokomijaodekmkmgiplpbpablgda/);
   for(const [path,title] of [['/privacy','Privacy Policy'],['/chrome-extension-privacy','Chrome Extension Privacy Policy'],['/terms','Terms and Conditions']]){
    response=await fetch(origin+path,{redirect:'manual'});assert.equal(response.status,200,path);
    const html=await response.text();

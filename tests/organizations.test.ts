@@ -227,7 +227,8 @@ test('church team only sees its website, including direct URLs, API keys and fil
    const html = await home.text();
    assert.match(html, /pindrop/);
    assert.match(html, /href="\/login"/);
-   assert.match(html, /Show feedback 1/);
+   assert.match(html, /aria-label="Read note 1 about the grocery basket illustration"/);
+   assert.match(html, /aria-label="Read note 2 about the Shop now button"/);
    assert.doesNotMatch(html, /Office secrets|Confidential issue|Private Office Brand|owner@shared.test|Original workspace/);
   }
 

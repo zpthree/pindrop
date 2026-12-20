@@ -48,7 +48,7 @@ function shouldSkipName(name: string): boolean {
  return false;
 }
 
-function bytesToHex(buffer: ArrayBuffer): string {
+export function bytesToHex(buffer: ArrayBuffer): string {
  const bytes = new Uint8Array(buffer);
  let hex = '';
  for (let i = 0; i < bytes.length; i++) {

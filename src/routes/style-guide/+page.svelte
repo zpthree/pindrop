@@ -111,7 +111,7 @@
    <div class="examples">
     <section id="typography">
      <h2>Typography</h2>
-     <p>Rubik gives headlines their rounded shapes. Body text and controls use the system sans serif.</p>
+     <p>Rubik gives headlines their rounded shapes. The homepage uses DM Sans for body text and controls. The workspace uses the system sans serif.</p>
      <div class="type-scale">
       <div><span class="display">Leave <span class="highlight">feedback</span></span><small>Display · Rubik 600</small></div>
       <div><span class="heading">Explore the trails</span><small>Heading · Rubik 600</small></div>
