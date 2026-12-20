@@ -141,6 +141,7 @@ try {
   getComputedStyle(element).fontStyle==='normal' && getComputedStyle(element).color===getComputedStyle(title).color)));
  assert.equal(await page.locator('h1 .highlight').textContent(),'where it matters.');
  const homeSignIn = page.locator('header').getByRole('link',{name:'Sign in',exact:true});
+ const repository = page.locator('header').getByRole('link',{name:'GitHub repository'});
  const preview = page.getByRole('region',{name:'Interactive sample website with feedback pins'});
  const inbox = page.getByRole('group',{name:'Interactive sample inbox'});
  const pdf = page.getByRole('group',{name:'Interactive sample PDF review'});
@@ -156,12 +157,14 @@ try {
  ]);
  assert.equal(await preview.getByRole('button').count(),2);
  assert.equal(await homeSignIn.getAttribute('href'),'/login');
+ assert.equal(await repository.getAttribute('href'),'https://github.com/zpthree/usepindrop.com');
  for (const width of [1440, 1024, 851, 850, 701, 700, 600, 390, 320]) {
   await page.setViewportSize({width,height:900});
   await fits();
   await checkMarketing(true);
   await checkDivider('main > hr',await page.locator('#how').evaluate(section=>section.clientWidth));
   assert.ok(await homeSignIn.isVisible());
+  assert.ok(await repository.isVisible());
   assert.equal(await page.locator('header a[href="#file-reviews"]').isVisible(),width>700);
   assert.equal(await page.locator('header a[href="#chrome-extension"]').isVisible(),width>700);
   for (const number of [2,1]) {
