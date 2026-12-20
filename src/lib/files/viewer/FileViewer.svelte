@@ -11,6 +11,7 @@
  import CommentReactions from '#lib/CommentReactions.svelte';
  import { toggleReactionLocally, type CommentReactionKey } from '#lib/reactions.ts';
  import PinRectangle from '#lib/PinRectangle.svelte';
+ import ScreenshotPreview from '#lib/ScreenshotPreview.svelte';
  import AssigneePicker from '#lib/AssigneePicker.svelte';
  import CommentComposer from '#lib/app/CommentComposer.svelte';
  import StatusBadge from '#lib/app/StatusBadge.svelte';
@@ -141,7 +142,7 @@
  let busy = false;
  let error = '';
  let notice = '';
- let screenshotNotice: { reportId: string; text: string } | null = null;
+ let screenshotNotice: { reportId: string; text: string; undoVersion?: number } | null = null;
  let reportNotice: { reportId: string; text: string } | null = null;
  let replyNotice: { reportId: string; text: string } | null = null;
 
@@ -237,6 +238,7 @@
  $: effectiveError = error || externalError;
  $: effectiveReports = isReviewMode ? sessionReports : reports;
  $: revisionByFile = new Map(history.map((revision) => [revision.fileId, revision]));
+ $: openRevision = revisionByFile.get(file._id);
  $: currentOnly = currentRevisionOnly || versionFilter !== 'all';
  $: scopedReports = isReviewMode || !currentOnly
   ? effectiveReports
@@ -787,39 +789,40 @@
   return undefined;
  }
 
- async function updateSelectedScreenshot(targetReport?: Record<string, any>) {
-  const report = targetReport ?? selectedReport;
-  if (busy || !report || isOfflineId(report._id) || isReviewMode) return;
-  if (feedbackFileId(reports.find((r) => r._id === report._id) ?? report, file._id) !== file._id) return;
-  const existingPin = (report.fileFeedback?.pin as FilePin | undefined) ?? null;
-  const screenshot = captureScreenshotForPin(existingPin);
-  if (!screenshot) {
-   error =
-    file.mediaKind === 'pdf'
-     ? 'Wait for this PDF page to finish rendering before updating the screenshot.'
-     : 'Wait for this file to finish loading before updating the screenshot.';
+ async function updateSelectedScreenshot(report: Record<string, any>, undoVersion?: number) {
+  if (busy || !report.fileFeedback || isOfflineId(report._id) || isReviewMode || !user || user.guest) return;
+  const originalId = report.fileFeedback.fileId;
+  const sameFile = originalId === file._id;
+  if (!sameFile && (!openRevision || revisionByFile.get(originalId)?.rootId !== openRevision.rootId)) return;
+  // The original pin only identifies a page and position in its own file.
+  const pin: FilePin | null = sameFile ? report.fileFeedback.pin ?? null : null;
+  const pdf = file.mediaKind === 'pdf';
+  if (!undoVersion && pdf && pin?.pageNumber && pin.pageNumber !== pageNumber) return;
+  const screenshot = undoVersion ? undefined : captureScreenshotForPin(pin);
+  if (!undoVersion && !screenshot) {
+   error = pdf
+    ? 'Wait for this PDF page to finish rendering before updating the screenshot.'
+    : 'Wait for this file to finish loading before updating the screenshot.';
    return;
   }
-  const sameVersion = isUpload || report.fileFeedback?.fingerprint === file.currentFingerprint;
-  const screenshotPin =
-   descriptor.supportsSpatialPins && sameVersion && existingPin && typeof existingPin.x === 'number' && typeof existingPin.y === 'number'
-    ? {
-       x: existingPin.x,
-       y: existingPin.y,
-       ...(existingPin.width !== undefined && existingPin.height !== undefined
-        ? { width: existingPin.width, height: existingPin.height }
-        : {})
-      }
-    : undefined;
+  const sameVersion = isUpload || report.fileFeedback.fingerprint === file.currentFingerprint;
+  const screenshotPin = descriptor.supportsSpatialPins && sameVersion && pin
+   ? { x: pin.x, y: pin.y, width: pin.width, height: pin.height }
+   : undefined;
+  const screenshotSource = openRevision
+   ? { proofId, fileId: file._id, pageNumber: pdf ? pageNumber : undefined }
+   : undefined;
   busy = true;
   error = '';
   screenshotNotice = null;
   try {
-   await api(`reports/${encodeURIComponent(report._id)}/screenshot`, 'POST', {
-    screenshot,
-    ...(screenshotPin ? { screenshotPin } : {})
-   });
-   screenshotNotice = { reportId: report._id, text: 'Screenshot saved. View its history in the inbox.' };
+   const saved = await api(`reports/${encodeURIComponent(report._id)}/screenshot`, 'POST',
+    undoVersion ? { undoVersion } : { screenshot, screenshotPin, screenshotSource });
+   screenshotNotice = {
+    reportId: report._id,
+    text: undoVersion ? 'Previous screenshot restored.' : openRevision ? 'Screenshot updated.' : 'Screenshot saved. View its history in the inbox.',
+    undoVersion: openRevision && !undoVersion && saved.version > 1 ? saved.version : undefined
+   };
    await Promise.all([fetchReportDetail(report._id), refreshViewer()]);
   } catch (cause) {
    error = (cause as Error).message || 'Could not update screenshot.';
@@ -2011,59 +2014,61 @@
            </div>
           {/if}
 
-          {#if onCurrentFile && isMediaReady && !isOffline && !user?.guest && Boolean(rec.fileFeedback)}
-           {#if file.mediaKind === 'pdf' && doc && (rec.fileFeedback?.pin?.pageNumber ? rec.fileFeedback.pin.pageNumber <= doc.numPages : true)}
-            {@const targetPage = rec.fileFeedback?.pin?.pageNumber ?? pageNumber}
-            <div class="recapture-row">
-             {#if pageNumber === targetPage}
+          {#if isExpanded && canEditReport && user && rec.fileFeedback && isMediaReady && !mediaLoading && (onCurrentFile || openRevision)}
+           {@const pdf = file.mediaKind === 'pdf'}
+           {@const targetPage = onCurrentFile ? rec.fileFeedback.pin?.pageNumber ?? pageNumber : pageNumber}
+           {@const jump = pdf && pageNumber !== targetPage}
+           {@const screenshots = detailsById[report._id]?.screenshots ?? []}
+           {@const source = screenshots[0]?.screenshotSource}
+           {@const captured = !onCurrentFile && isUpload && source?.fileId === file._id && source.pageNumber === (pdf ? pageNumber : undefined)}
+           {@const saved = screenshotNotice?.reportId === report._id ? screenshotNotice : null}
+           {#if (pdf && doc && targetPage <= doc.numPages) || (activeMediaUrl && (file.mediaKind === 'image' || file.mediaKind === 'video'))}
+            <div class="recapture-row" class:revision-capture={!!revision}>
+             {#if revision && screenshots.length}
+              <ScreenshotPreview
+               compact
+               showHistoryButton={captured}
+               reportId={report._id}
+               projectId={file.projectId}
+               number={feedbackNumber(rec)}
+               {screenshots}
+               {person}
+               originalSource={{ fileId: revision.fileId, revisionNumber: revision.number, pageNumber: rec.fileFeedback.pin?.pageNumber }}
+               issueUrl={null}
+               widgetEnabled={false}
+              />
+             {/if}
+             {#if !captured}
               <button
                type="button"
-               class="quietbtn photoaction"
-               disabled={busy || !canvases[targetPage]}
-               title={isUpload || rec.fileFeedback?.fingerprint === file.currentFingerprint ? `Captures page ${targetPage}. Earlier screenshots stay in the inbox.` : `Captures page ${targetPage}. This file has changed, so the original marker will be omitted.`}
-               onclick={() => void updateSelectedScreenshot(rec)}
+               class={onCurrentFile ? 'quietbtn photoaction' : 'use-revision'}
+               disabled={busy || (pdf && !jump && !canvases[pageNumber])}
+               title={!onCurrentFile ? `Update screenshot without moving the pin from revision ${revision?.number}.` :
+                isUpload || rec.fileFeedback.fingerprint === file.currentFingerprint ? 'Earlier screenshots stay in the inbox.' : 'This file has changed, so the original marker will be omitted.'}
+               onclick={() => jump ? void navigate(targetPage) : void updateSelectedScreenshot(rec)}
               >
                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M9 4h6l1.7 3H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3.3z" />
                 <circle cx="12" cy="13" r="3.5" />
                </svg>
-               <span>Update screenshot</span>
-              </button>
-             {:else}
-              <button
-               type="button"
-               class="quietbtn photoaction"
-               disabled={busy}
-               onclick={() => void navigate(targetPage)}
-              >
-               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9 4h6l1.7 3H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3.3z" />
-                <circle cx="12" cy="13" r="3.5" />
-               </svg>
-               <span>Go to page {targetPage} to update screenshot</span>
+               {#if jump}
+                <span>Go to page {targetPage} to update screenshot</span>
+               {:else if !onCurrentFile && openRevision}
+                <span>Use {pdf ? `page ${pageNumber}` : file.mediaKind === 'image' ? 'image' : 'frame'} from revision {openRevision.number}</span>
+               {:else}
+                <span>Update screenshot</span>
+               {/if}
               </button>
              {/if}
-             {#if screenshotNotice && screenshotNotice.reportId === report._id}
-              <p class="action-notice" role="status">{screenshotNotice.text}</p>
-             {/if}
-            </div>
-           {:else if (file.mediaKind === 'image' && activeMediaUrl) || (file.mediaKind === 'video' && activeMediaUrl)}
-            <div class="recapture-row">
-             <button
-              type="button"
-              class="quietbtn photoaction"
-              disabled={busy}
-              title={isUpload || rec.fileFeedback?.fingerprint === file.currentFingerprint ? 'Earlier screenshots stay in the inbox.' : 'This file has changed, so the original marker will be omitted.'}
-              onclick={() => void updateSelectedScreenshot(rec)}
-             >
-              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-               <path d="M9 4h6l1.7 3H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h3.3z" />
-               <circle cx="12" cy="13" r="3.5" />
-              </svg>
-              <span>Update screenshot</span>
-             </button>
-             {#if screenshotNotice && screenshotNotice.reportId === report._id}
-              <p class="action-notice" role="status">{screenshotNotice.text}</p>
+             {#if saved}
+              <p class="action-notice" role="status">
+               {saved.text}
+               {#if saved.undoVersion && saved.undoVersion === screenshots[0]?.version}
+                <button class="undo-shot" type="button" disabled={busy} onclick={() => void updateSelectedScreenshot(rec, saved.undoVersion)}>Undo</button>
+               {/if}
+              </p>
+             {:else if !onCurrentFile && !captured}
+              <p class="capture-hint">{rec.hasScreenshot ? 'Earlier screenshots stay in history.' : 'Saves a screenshot of the open revision.'}</p>
              {/if}
             </div>
            {/if}
@@ -3427,6 +3432,39 @@
  }
  .recapture-row {
   margin: 4px 0 2px;
+ }
+ .revision-capture {
+  border-top: 1px solid var(--fn-border);
+  margin-top: 14px;
+  padding-top: 14px;
+ }
+ .use-revision {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  padding: 10px;
+  font-size: 13px;
+  font-weight: 550;
+ }
+ .revision-capture .use-revision:not(:first-child),
+ .revision-capture .photoaction:not(:first-child) {
+  margin-top: 12px;
+ }
+ .capture-hint {
+  margin: 7px 0 0;
+  font-size: 12px;
+  text-align: center;
+  color: var(--fn-muted);
+ }
+ .undo-shot {
+  padding: 0 4px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
  }
  .action-notice {
   margin: 6px 0 2px;

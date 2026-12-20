@@ -58,6 +58,12 @@ Choose **Current revision** to see just the threads on the file you’re viewing
 
 Active review guides show only the latest upload for this file. Choosing a local revision removes the previous upload from those guides. Connect a local file only when the team can review it in the workspace.
 
+### Update a screenshot from another revision
+
+Open the revision you want to capture. In **All comments**, expand the original thread. For a PDF, scroll to the page or enter its number in the page controls. The button names the open page and revision. For example, select **Use page 42 from revision 3** to save that page. For an image or video, the button captures the image or current frame.
+
+The comment and pin stay on the original revision. Select **Current screenshot** to open the screenshot and browse earlier versions. **Undo** restores the previous screenshot as a new version, keeping both in history.
+
 ## Work through the inbox
 
 **All feedback** starts with unresolved reports. Filter by project, status, assignee, or title. Open a report to comment, assign it, or change its status. Use **All statuses** to find a resolved report.

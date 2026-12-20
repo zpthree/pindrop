@@ -1095,6 +1095,19 @@ test('HTTP and SSR routes serve /folders, project file APIs, and inbox file view
   const firstPin = detail.reports.find(r => String(r._id) === uploadPin._id);
   assert.equal(firstPin?.revisionFileId, uploadedPdf.id);
   assert.equal(firstPin?.commentCount, 1);
+  // Connected files have their own local version number, separate from their place on the proof.
+  const fromLocal = await fetch(origin + `/api/reports/${uploadPin._id}/screenshot`, {
+   method: 'POST', headers, body: JSON.stringify({
+    screenshot: pngDataUrl, screenshotSource: { proofId: uploadProof._id, fileId: five._id }
+   })
+  });
+  assert.equal(fromLocal.status, 201);
+  const saved = await fromLocal.json();
+  assert.deepEqual(saved.screenshotSource, { fileId: five._id, revisionNumber: 5 });
+  assert.equal(saved.screenshotPin, null);
+  const updatedInbox = await (await fetch(origin + '/inbox/' + uploadPin._id, { headers })).text();
+  assert.match(updatedInbox, /Revision 1 of 5/);
+  assert.match(updatedInbox, /Revision 5 · /);
   const localProof = await (await fetch(origin + '/proofs/' + uploadProof._id, { headers })).text();
   assert.match(localProof, /Pages &amp; files \(1\)/);
   assert.ok(!localProof.includes('href="/folders/view/' + four._id + '"'));

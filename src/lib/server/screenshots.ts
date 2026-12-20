@@ -1,4 +1,5 @@
 import { Binary } from 'mongodb';
+import type { FileScreenshotSource } from '../file-feedback.js';
 import { Problem, screenshotPinInput } from './policy.js';
 
 function png(input: unknown) {
@@ -42,6 +43,7 @@ export function currentScreenshot(report: Record<string, any>) {
   version: report.screenshotVersion ?? 1,
   authorId: report.screenshotAuthorId ?? report.reporterId,
   createdAt: report.screenshotCreatedAt ?? report.createdAt,
+  ...(report.screenshotSource ? {screenshotSource: report.screenshotSource as FileScreenshotSource} : {}),
   screenshotPin: report.screenshotPin ?? null,
   viewport: report.viewport ?? null
  };

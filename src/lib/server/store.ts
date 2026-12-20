@@ -13,7 +13,7 @@ import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
 import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAccess} from './extension-access.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
 import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, filePinInput, fileMetaInput, fileSyncEntriesInput, requireAdmin, reportFilter, isStatus, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, feedbackViewInput, type ApiKeyScope, type FeedbackView } from './policy.js';
-import { proofFileHistory, indexProofRevisions, type ProofFileRevision, type FileSourceKind, fileNameOf, parentFolderOf, projectFilePageUrl, SHA256_RE, type FileRevisionRecord, type SyncSummary } from '../file-feedback.js';
+import { proofFileHistory, indexProofRevisions, type ProofFileRevision, type FileScreenshotSource, type FileSourceKind, fileNameOf, parentFolderOf, projectFilePageUrl, SHA256_RE, type FileRevisionRecord, type SyncSummary } from '../file-feedback.js';
 import { classifyFile, inferMimeType, isMediaKind } from '../files/registry.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
 import { type Db, ObjectId, Binary } from 'mongodb';
@@ -2280,6 +2280,28 @@ export class Store {
   );
   return {ok:true,unreadCount:0};
  }
+ private async screenshotSource(report:Record<string,any>,input:unknown):Promise<FileScreenshotSource> {
+  if(!report.fileFeedback||!input||typeof input!=='object')throw new Problem(400,'Invalid file screenshot source');
+  const {proofId,fileId,pageNumber}=input as Record<string,unknown>;
+  if(report.proofId&&report.proofId!==proofId)throw new Problem(400,'Screenshot must come from the same proof');
+  const scope={...this.scope,projectId:report.projectId};
+  const proof=await this.db.collection('proofs').findOne({...scope,_id:oid(proofId)},{projection:{fileRevisions:1}});
+  const revision=proofFileHistory(proof?.fileRevisions,report.fileFeedback.fileId).find(r=>r.fileId===fileId);
+  if(!revision)throw new Problem(400,'Choose a revision of the same file');
+  const upload=revision.source==='upload';
+  const file=await this.db.collection(upload?'uploads':'projectFiles').findOne(
+   {...scope,_id:oid(fileId)},{projection:{type:1,mediaKind:1}}
+  );
+  if(!file)throw new Problem(404,'Screenshot source file not found');
+  const kind=upload?classifyFile(revision.name,file.type).kind:file.mediaKind;
+  const source={fileId:revision.fileId,revisionNumber:revision.number};
+  if(kind==='pdf'){
+   if(typeof pageNumber!=='number'||!Number.isSafeInteger(pageNumber)||pageNumber<1||pageNumber>100000)throw new Problem(400,'Invalid PDF page number');
+   return {...source,pageNumber};
+  }
+  if(pageNumber!==undefined||!['image','video'].includes(kind))throw new Problem(400,'Invalid file screenshot source');
+  return source;
+ }
  async updateScreenshot(user:User,id:string,input:Record<string,unknown>,source:'extension'|'widget'|'files') {
   if(user.guest)throw new Problem(403,'Account required');
   if(source==='widget'){
@@ -2291,8 +2313,13 @@ export class Store {
     await this.visitorProject(report.projectId);
    }
   }
+  const {undoVersion}=input;
+  const undo=undoVersion!==undefined;
   const capture=screenshotInput(input);
-  if(!capture.screenshot)throw new Problem(400,'Capture a screenshot');
+  if(!undo&&!capture.screenshot)throw new Problem(400,'Capture a screenshot');
+  if(undo&&(typeof undoVersion!=='number'||!Number.isSafeInteger(undoVersion)||undoVersion<2||capture.screenshot||input.screenshotSource!==undefined)){
+   throw new Problem(400,'Invalid screenshot version to undo');
+  }
   const reports=this.db.collection('reports');
   const history=this.db.collection('screenshotHistory');
   const filter={...this.scope,_id:oid(id)};
@@ -2302,7 +2329,26 @@ export class Store {
   for(;;){
    const report=await reports.findOne(filter);
    if(!report)throw new Problem(404,'Report not found');
+   if((undo||input.screenshotSource!==undefined)&&(source==='extension'||!report.fileFeedback)){
+    throw new Problem(403,'File feedback required');
+   }
    checkRecapture(report,capture);
+   const screenshotSource=input.screenshotSource===undefined?null:await this.screenshotSource(report,input.screenshotSource);
+   const original=report.fileFeedback;
+   const samePage=!screenshotSource||(screenshotSource.fileId===original.fileId&&
+    (!original.pin?.pageNumber||original.pin.pageNumber===screenshotSource.pageNumber));
+   let image={
+    ...capture,...(original?{screenshotSource}:{}),
+    screenshotPin:samePage?capture.screenshotPin??null:null,viewport:capture.viewport??null
+   };
+   if(undo){
+    // Restore as another version. Never undo a newer update from a different tab or teammate.
+    if(report.screenshotVersion!==undoVersion||report.screenshotAuthorId!==authorId)throw new Problem(409,'The screenshot has changed. Refresh and try again.');
+    const prior=await history.findOne({...this.scope,reportId:id,version:undoVersion-1});
+    if(!prior?.screenshot)throw new Problem(409,'Previous screenshot unavailable');
+    image={hasScreenshot:true,screenshot:prior.screenshot,screenshotSource:prior.screenshotSource??null,
+     screenshotPin:prior.screenshotPin??null,viewport:prior.viewport??null};
+   }
    const previous=report.screenshot ? currentScreenshot(report) : null;
    if(previous){
     const key={...this.scope,reportId:id,version:previous.version};
@@ -2311,8 +2357,7 @@ export class Store {
    const version=(previous?.version??0)+1;
    const createdAt=new Date();
    const update={
-    ...capture,screenshotVersion:version,screenshotCreatedAt:createdAt,screenshotAuthorId:authorId,
-    screenshotPin:capture.screenshotPin??null,viewport:capture.viewport??null
+    ...image,screenshotVersion:version,screenshotCreatedAt:createdAt,screenshotAuthorId:authorId
    };
    const result=await reports.updateOne({...filter,screenshotVersion:report.screenshotVersion??null},
     {$set:update,$max:{updatedAt:createdAt}});
@@ -2327,7 +2372,7 @@ export class Store {
   if(current.version===1)return [current];
   const older=await this.db.collection('screenshotHistory').find({
    ...this.scope,reportId:String(report._id),version:{$lt:current.version}
-  },{projection:{_id:0,version:1,authorId:1,createdAt:1,screenshotPin:1,viewport:1}}).sort({version:-1}).toArray();
+  },{projection:{_id:0,version:1,authorId:1,createdAt:1,screenshotPin:1,screenshotSource:1,viewport:1}}).sort({version:-1}).toArray();
   return [current,...older];
  }
  async screenshot(id:string,version?:number) {

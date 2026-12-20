@@ -341,6 +341,9 @@
       {person}
       number={selected.feedbackNumber ?? '–'}
       screenshots={data.detail.screenshots}
+      originalSource={parentProof?.fileRevision && fileFeedback ? {
+       fileId:fileFeedback.fileId, revisionNumber:parentProof.fileRevision, pageNumber:fileFeedback.pin?.pageNumber
+      } : undefined}
       issueUrl={data.detail.guest?null:captureIssueUrl}
       projectId={selected.projectId}
       {widgetEnabled}
