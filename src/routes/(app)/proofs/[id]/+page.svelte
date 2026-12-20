@@ -77,8 +77,7 @@
  $: histories = indexProofRevisions(selected.fileRevisions);
  $: proofConnections = data.detail.connections || [];
  $: proofConnectedFiles = data.detail.connectedFiles || [];
- $: activeConnectedFileCount = proofConnectedFiles.filter((f: Item) => f.status !== 'deleted').length;
- $: totalProofItems = (selected.pages?.length || 0) + activeConnectedFileCount;
+ $: totalProofItems = (selected.pages?.length || 0) + (selected.connectedFileCount || 0);
  $: linkedIssues = (data.detail.linkedIssues || []) as Item[];
  $: issuesByTarget = groupIssues(linkedIssues, histories, $pageUrl.origin);
  $: fileFilter = /^file:[a-f0-9]{24}$/.test(pageFilter);
@@ -437,8 +436,8 @@
        <button
         type="button"
         class="secondary"
-        disabled={selected.status === 'resolved' || !selected.pages?.length}
-        title={selected.status === 'resolved' ? 'Reopen this proof before requesting a review' : selected.pages?.length ? undefined : 'Add at least one website URL or uploaded file to create a review guide'}
+        disabled={selected.status === 'resolved' || !totalProofItems}
+        title={selected.status === 'resolved' ? 'Reopen this proof before requesting a review' : totalProofItems ? undefined : 'Add a page, upload a file, or connect a file to create a review guide'}
         onclick={() => showReviewRequest = true}
        >
         Request review

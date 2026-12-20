@@ -8,8 +8,9 @@ import { Store } from '../src/lib/server/store.js';
 import { filePinInput } from '../src/lib/server/policy.js';
 import { normalizeRelativePath, projectFilePageUrl, folderViewerUrl, fileViewerUrl } from '../src/lib/file-feedback.js';
 import { classifyFile, inferMimeType } from '../src/lib/files/registry.js';
-import { probeConnectionAccess, probeDirectoryAccess, type ReadableDirectoryHandle } from '../src/lib/files/handles-db.js';
+import { connectionKey, probeConnectionAccess, probeDirectoryAccess, type ReadableDirectoryHandle } from '../src/lib/files/handles-db.js';
 import { scanDirectory, scanFileHandles } from '../src/lib/files/scanner.js';
+import { matchReviewConnection } from '../src/lib/files/review-matches.js';
 import {
  createOfflineId, defaultSyncExecutor, isOfflineId, flushPendingFeedback,
  MemoryPendingFeedbackStorage,
@@ -405,6 +406,33 @@ test('scanner and probeDirectoryAccess handle disconnected network drives, parti
  assert.equal(healthyScan.complete, true);
  assert.equal(healthyScan.rootInaccessible, false);
  assert.deepEqual(healthyScan.entries.map(e => e.relativePath), ['brochures/spring.pdf', 'hero.png']);
+
+ // Follow only paths on the guide, and never prompt or read other files.
+ const key = connectionKey('org', 'conn');
+ const connection = { key, organizationId:'org', connectionId:'conn', connectedAt:0, label:'Share' };
+ const target = {
+  key:'guide-file', digest:sha('guide:' + sha('pdf-bytes')), size:9, connection:sha('guide:' + key),
+  path:['brochures', 'spring.pdf'].map(name => sha('guide:' + key + ':' + name))
+ };
+ const signal = new AbortController().signal;
+ const match = (directoryHandle: ReadableDirectoryHandle) =>
+  matchReviewConnection({ ...connection, kind:'folder', directoryHandle }, [target], 'guide', signal);
+ let unrelatedReads = 0;
+ const unrelated = makeFileHandle('other.pdf', 'pdf-bytes');
+ unrelated.getFile = async () => { unrelatedReads++; throw offlineErr; };
+ const found = await match(makeDirHandle('Share', [['other.pdf', unrelated], ['brochures', nestedDir]]));
+ assert.equal(found.matches[0].file.name, 'spring.pdf');
+ assert.equal(found.notices.size, 0);
+ assert.equal(unrelatedReads, 0);
+ assert.ok((await match(offlineHandle)).notices.has('drive_disconnected'));
+ assert.ok((await match(promptHandle)).notices.has('needs_permission'));
+ assert.equal(prompted, false);
+ assert.ok((await match(makeDirHandle('Share', []))).notices.has('disconnected'));
+ const wrong = await matchReviewConnection({
+  ...connection, kind:'files', fileHandles:[makeFileHandle('spring.pdf', 'wrong-pdf')]
+ }, [{ ...target, path:target.path.slice(-1) }], 'guide', signal);
+ assert.deepEqual(wrong.matches, []);
+ assert.ok(wrong.notices.has('disconnected'));
 });
 
 test('offline feedback queue saves locally while disconnected and reconciles in order when connectivity returns', async () => {
@@ -1086,6 +1114,50 @@ test('HTTP and SSR routes serve /folders, project file APIs, and inbox file view
   assert.equal((await fetch(existing.page + '/content?review=' + reviewToken)).status, 410);
   assert.equal((await revise(four._id, five._id, 'local')).status, 201);
   assert.equal((await (await sync()).json()).summary.unchanged, 2);
+  // Saved local handles can match the current revision with or without a session.
+  // The guide itself never exposes the file path or the original connection.
+  const guideHtml = async (cookie?: string) => (await fetch(reviewGuide.url, {
+   headers: cookie ? { Cookie: cookie } : {}
+  })).text();
+  const memberGuide = await guideHtml(headers.Cookie);
+  assert.ok(!memberGuide.includes('href="/folders/view/'));
+  assert.ok(memberGuide.includes(sha(reviewToken+':'+five._id)));
+  assert.doesNotMatch(memberGuide, /local-[45]\.png|brochure\.pdf/);
+  assert.ok(!memberGuide.includes(four._id));
+  const guestGuide = await guideHtml();
+  assert.doesNotMatch(guestGuide, /local-[45]\.png|folders\/view|brochure\.pdf/);
+  for(const secret of [five._id, localConnection._id, five.currentFingerprint, sha(reviewToken+':'+four._id)]) {
+   assert.ok(!guestGuide.includes(secret));
+  }
+  const key=sha(reviewToken+':'+five._id);
+  assert.ok(guestGuide.includes(key));
+  const savedKey = connectionKey(store.organizationId, localConnection._id);
+  assert.ok(guestGuide.includes(sha(reviewToken + ':' + savedKey)));
+  assert.ok(guestGuide.includes(sha(reviewToken + ':' + savedKey + ':local-5.png')));
+  assert.doesNotMatch(guestGuide, /Choose folder|Choose files|type="file"/);
+  assert.ok(guestGuide.includes(sha(reviewToken+':'+five.currentFingerprint)));
+  const submitLocal = (reviewKey=key,fingerprint=five.currentFingerprint,url=reviewGuide.url) => fetch(url, {
+   method:'POST',headers:{Origin:origin,Accept:'application/json','x-sveltekit-action':'true'},
+   body:new URLSearchParams({reviewKey,fingerprint,email:'client@example.test',title:'Local client note'})
+  });
+  for(const [reviewKey,fingerprint] of [
+   [key,sha('wrong content')],[sha(reviewToken+':'+four._id),four.currentFingerprint],
+   [sha(reviewToken+':'+brochure._id),brochure.currentFingerprint]
+  ]){
+   assert.equal((await (await submitLocal(reviewKey,fingerprint)).json()).status,410);
+  }
+  const localReply=await (await submitLocal()).json();
+  assert.equal(localReply.type,'success');
+  assert.doesNotMatch(localReply.data,/local-5\.png/);
+  const localNote=await store.db.collection('proofComments').findOne({proofId:uploadProof._id,body:/Local client note/});
+  assert.match(localNote?.body,/Revision 5 · local-5\.png/);
+  const connectedOnly=await store.createReviewRequest(auth.user,{proofId:uploadProof._id,recipients:['local@example.test']});
+  assert.equal(connectedOnly.connectedFiles,true);
+  assert.equal(connectedOnly.filesOnly,true);
+  assert.deepEqual(connectedOnly.pages,[]);
+  await store.revokeInvitation(auth.user,connectedOnly.id);
+  const revoked=await submitLocal(sha(connectedOnly.token+':'+five._id),five.currentFingerprint,origin+'/join/'+connectedOnly.token);
+  assert.equal((await revoked.json()).status,410);
   const localView = await (await fetch(origin + '/folders/view/' + five._id, { headers })).text();
   assert.match(localView, /Revision 5 for local-5.png/);
   assert.match(thread(localView, String(localPin._id)), /Revision 4/);
@@ -1122,6 +1194,11 @@ test('HTTP and SSR routes serve /folders, project file APIs, and inbox file view
   assert.equal(afterUpload?.connectionCount, 0);
   assert.equal((await store.proofDetail(auth.user, uploadProof._id)).proof.connectionCount, 0);
   assert.equal((await fetch(last.page + '/content?review=' + reviewToken)).status, 200);
+  assert.equal((await (await submitLocal()).json()).status,410);
+  for (const html of [await guideHtml(), await guideHtml(headers.Cookie)]) {
+   assert.ok(html.includes('/files/' + last.id + '?review=' + reviewToken));
+   assert.doesNotMatch(html, /local-5\.png|folders\/view/);
+  }
   assert.equal((await store.projectFileById(four._id)).history.length, 6);
   assert.match(thread(await viewer(last.page), String(localPin._id)), /Local drawing note[\s\S]*Revision 4/);
 

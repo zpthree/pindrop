@@ -1,0 +1,10 @@
+.file-review-canvas {
+ background-color: var(--fn-canvas);
+ background-image: radial-gradient(
+  circle,
+  color-mix(in srgb, var(--fn-ink) 13%, transparent) 1px,
+  transparent 1.25px
+ );
+ background-size: 20px 20px;
+ background-position: 10px 10px;
+}

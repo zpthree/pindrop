@@ -1,4 +1,5 @@
 import {once} from 'node:events';
+import {createHash} from 'node:crypto';
 import assert from 'node:assert/strict';
 import {pathToFileURL} from 'node:url';
 import {MongoMemoryServer} from 'mongodb-memory-server';
@@ -108,6 +109,153 @@ endobj
  await page.keyboard.press('Escape');
  console.log('PASS: guide row and confirmation identify shared files and creation date');
 
+ // A signed-out reviewer can use an already connected drive, without any file pickers.
+ const projectId=String(project._id);
+ const sharedId=String((await store.createProof(auth.user,{projectId,title:'Print review',pages:['https://example.test/']}))._id);
+ const connection=await store.createFolderConnection(auth.user,{projectId,proofId:sharedId,label:'Print share',kind:'folder'});
+ const name='Shared brochure.pdf',fingerprint=createHash('sha256').update(pdf).digest('hex');
+ const [connected]=(await store.syncFolderConnection(auth.user,String(connection._id),{entries:[
+  {relativePath:'Private drafts/'+name,size:pdf.length,mimeType:'application/pdf',lastModified:123,fingerprint}
+ ]})).files;
+ const shared=await store.createReviewRequest(auth.user,{proofId:sharedId,recipients:['reviewer@example.test']});
+ const sharedUrl=origin+'/join/'+shared.token+'?email=reviewer@example.test';
+ const local=await reviewer.newPage();
+ const localErrors:string[]=[];
+ local.on('pageerror',(error:Error)=>localErrors.push(error.message));
+ const posts:string[]=[];
+ local.on('request',(request:{method():string;postData():string|null})=>{
+  if(request.method()==='POST')posts.push(request.postData()||'');
+ });
+ const open=local.getByRole('button',{name:/Shared brochure\.pdf/});
+ const noPickers=async()=>{
+  assert.equal(await local.locator('input[type=file]').count(),0);
+  assert.equal(await local.getByRole('button',{name:/Choose (files?|folder)|Connect local copy/i}).count(),0);
+ };
+ const firstVisit=await local.goto(sharedUrl,{waitUntil:'networkidle'});
+ assert.doesNotMatch(await firstVisit.text(),/Shared brochure\.pdf|Private drafts|Print share/);
+ await local.getByRole('link',{name:'https://example.test/'}).waitFor();
+ await local.getByText(/Local copy not connected/).waitFor();
+ assert.equal(await open.count(),0);
+ await noPickers();
+
+ // Persist real handles in the guest's origin-private filesystem and IndexedDB.
+ const saveHandle=(connectionId:string,kind:'folder'|'files',content=pdf)=>local.evaluate(async(
+  {organizationId,connectionId,name,bytes,kind}:{organizationId:string;connectionId:string;name:string;bytes:number[];kind:string}
+ )=>{
+  const path='/src/lib/files/handles-db.ts';
+  const {saveConnectionHandle}=await import(path);
+  const directoryHandle=await navigator.storage.getDirectory();
+  const drafts=kind==='folder'?await directoryHandle.getDirectoryHandle('Private drafts',{create:true}):directoryHandle;
+  const file=await drafts.getFileHandle(name,{create:true});
+  const writer=await file.createWritable();
+  await writer.write(new Uint8Array(bytes));
+  await writer.close();
+  await saveConnectionHandle(organizationId,connectionId,kind==='folder'
+   ?{kind,label:'Print share',directoryHandle}:{kind,label:name,fileHandles:[file]});
+ },{organizationId:store.organizationId,connectionId,name,bytes:Array.from(content),kind});
+ // A matching filename and size alone must not reveal the file.
+ const wrong=Buffer.from(pdf);
+ wrong[0]^=1;
+ await saveHandle(String(connection._id),'folder',wrong);
+ await local.reload({waitUntil:'networkidle'});
+ await local.getByText('Local copy not connected',{exact:true}).waitFor();
+ assert.equal(await open.count(),0);
+ await noPickers();
+ await saveHandle(String(connection._id),'folder');
+ await local.reload();
+ await open.waitFor();
+ await noPickers();
+ await open.click();
+ await local.getByRole('button',{name:'Drop pin',exact:true}).click();
+ await local.locator('canvas').first().click();
+ await local.getByText(/Pin selected/).waitFor();
+ assert.equal(await local.getByLabel('Email',{exact:true}).inputValue(),'reviewer@example.test');
+ await local.getByLabel('Summary',{exact:true}).fill('Shared drive pin');
+ assert.equal(posts.length,0);
+ await local.getByRole('button',{name:'Send feedback',exact:true}).click();
+ await local.getByText('Your feedback has been sent to the team.',{exact:true}).waitFor();
+ assert.equal(posts.length,1);
+ assert.doesNotMatch(posts[0],/screenshot|%PDF-|%25PDF-|Shared brochure\.pdf/);
+ const pin=await store.db.collection('reports').findOne({title:'Shared drive pin'});
+ assert.equal(pin?.proofId,sharedId);
+ assert.equal(pin?.fileFeedback.fileId,String(connected._id));
+ assert.equal(pin?.fileFeedback.pin.pageNumber,1);
+ assert.ok(!pin?.hasScreenshot);
+ await local.getByRole('button',{name:'Back to review guide'}).click();
+ await open.waitFor();
+ console.log('PASS: shared PDF appears only after a match and accepts pins without uploading file bytes or screenshots');
+
+ // A connected-only proof can be sent and opened in the same signed-out browser.
+ await store.updateProof(auth.user,sharedId,{pages:[]});
+ const member=await context.newPage();
+ await member.goto(origin+'/proofs/'+sharedId,{waitUntil:'networkidle'});
+ await member.getByRole('button',{name:'Request review',exact:true}).click();
+ const dialog=member.getByRole('dialog',{name:'Request a review'});
+ await dialog.getByLabel('Reviewers’ emails').fill('guest@example.test');
+ await dialog.getByRole('button',{name:'Send review email'}).click();
+ const localOnlyUrl=await dialog.getByLabel('Review guide',{exact:true}).inputValue();
+ await member.close();
+ await local.goto(localOnlyUrl);
+ await open.waitFor();
+ await local.evaluate(async()=>{
+  const dir=await navigator.storage.getDirectory();
+  await dir.removeEntry('Private drafts',{recursive:true});
+ });
+ await open.click();
+ await local.getByText(/Drive disconnected|Local copy not connected/).waitFor();
+ assert.equal(await open.count(),0);
+ await noPickers();
+
+ // Restore the old folder, then supersede it with a picked file of the same name
+ // and content. Only the current connection should work on the original link.
+ await saveHandle(String(connection._id),'folder');
+ const picked=await store.createFolderConnection(auth.user,{projectId,proofId:sharedId,label:name,kind:'files'});
+ const [current]=(await store.syncFolderConnection(auth.user,String(picked._id),{entries:[
+  {relativePath:name,size:pdf.length,mimeType:'application/pdf',lastModified:124,fingerprint}
+ ]})).files;
+ await store.addProofFileRevision(auth.user,sharedId,{currentFileId:String(connected._id),fileId:String(current._id),source:'local'});
+ await local.goto(sharedUrl,{waitUntil:'networkidle'});
+ await local.getByText(/Local copy not connected/).waitFor();
+ assert.equal(await open.count(),0);
+ await saveHandle(String(picked._id),'files');
+ await local.reload();
+ await open.waitFor();
+ assert.equal(await open.count(),1);
+ await noPickers();
+
+ // Simulate expired read permission and an offline share on the saved handle.
+ // The review guide should recover without asking the reviewer to reselect it.
+ await local.addInitScript(()=>{
+  let permission='prompt', offline=true;
+  const prototype=FileSystemFileHandle.prototype;
+  const read=prototype.getFile;
+  Object.assign(prototype,{
+   async queryPermission(){return permission;},
+   async requestPermission(){permission='granted';return permission;},
+   async getFile(){
+    if(offline){
+     offline=false;
+     throw new DOMException('Drive offline','NotFoundError');
+    }
+    return read.call(this);
+   }
+  });
+ });
+ await local.reload();
+ await local.getByText('Permission needed',{exact:true}).waitFor();
+ assert.equal(await open.count(),0);
+ await noPickers();
+ await local.getByRole('button',{name:'Grant access'}).click();
+ await local.getByText('Drive disconnected',{exact:true}).waitFor();
+ assert.equal(await open.count(),0);
+ await local.getByRole('button',{name:'Retry',exact:true}).click();
+ await open.waitFor();
+ await noPickers();
+ assert.equal(posts.length,1);
+ assert.deepEqual(localErrors,[]);
+ await local.close();
+ console.log('PASS: authorized folders and picked files match, missing files and superseded revisions stay hidden');
+
  // Only page 42 is green. Capturing the original page or another rendered canvas must fail this check.
  const upload=async(name:string,data:Buffer)=>{
   const result=await context.request.post(origin+'/api/uploads?'+new URLSearchParams({projectId:String(project._id),name}),{
@@ -130,7 +278,6 @@ ${sheets.map((n,i)=>`${n} 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/R
 trailer<</Root 1 0 R>>
 %%EOF`);
  const first=await upload('Program.pdf',pdf),second=await upload('Draft.png',png),third=await upload('Final program.pdf',longPdf);
- const projectId=String(project._id);
  const proofId=String((await store.createProof(auth.user,{projectId,pages:[first.page]}))._id);
  const report=await store.createReport(auth.user,{
   projectId,proofId,title:'Check program dates',screenshot:'data:image/png;base64,'+png.toString('base64'),

@@ -42,6 +42,11 @@
  .footer-brand {max-width:100%}
  .compact .footer-brand {color:var(--fn-ink);font-size:15px}
  .embedded {background:white}
+ :global(.landing) footer {padding-block:clamp(30px,3.6vw,49px);font:520 clamp(13px,1.21vw,16px)/1.35 'DM Sans Variable',sans-serif}
+ :global(.landing) footer::after {content:none}
+ :global(.landing) .footer-brand {font-size:clamp(17px,1.7vw,23px)}
+ :global(.landing) .identity span {font-size:.93em;font-weight:430}
+ :global(.landing) .identity span a {font-weight:inherit}
  @media(max-width:860px) {
   .bar-inner {flex-direction:column}
   .identity, nav {justify-content:center}
@@ -50,5 +55,6 @@
   .identity {flex-direction:column}
   nav {font-size:13px;column-gap:16px}
   .legal {width:100%}
+  :global(.landing) .identity {flex-direction:row;justify-content:space-between;width:100%}
  }
 </style>

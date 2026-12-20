@@ -158,7 +158,7 @@
     <strong>{selection.name}</strong>
     <p>{selection.source === 'upload'
      ? 'Anyone with an active review guide for this proof will be able to view this file.'
-     : 'The file stays on your drive. Only your workspace can see this revision. Active review guides will no longer show the previous upload.'}</p>
+     : 'The file stays on your drive. This revision appears automatically if the reviewer’s browser already has access to the connected copy. Active review guides will no longer show the previous upload.'}</p>
    </div>
    <div class="actions">
     <button type="button" class="secondary" disabled={busy} onclick={() => { cleanupUnsavedConnection(selection); selection = null; error = ''; choosing = false; }}>Back</button>

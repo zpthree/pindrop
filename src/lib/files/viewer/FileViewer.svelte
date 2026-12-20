@@ -1,5 +1,6 @@
 <script lang="ts">
  import '#lib/app/dashboard.css';
+ import './canvas.css';
  import { afterUpdate, onDestroy, onMount, tick, type Snippet } from 'svelte';
  import { enhance } from '$app/forms';
  import { invalidate } from '$app/navigation';
@@ -90,7 +91,7 @@
 
  // External review mode props (when mode === 'review')
  export let reviewerEmail = '';
- export let activeProof: { title: string } | null = null;
+ export let activeProof: { title?: string } | null = null;
  export let reviewForm: Record<string, any> | null = null;
 
  let mounted = false;
@@ -1241,7 +1242,7 @@
  {#if effectiveError}<p class="top-error" role="alert">{effectiveError}</p>{/if}
 
  <div class="viewer-main" class:clean={!commentsVisible}>
-  <div class="workspace-stage">
+  <div class="workspace-stage file-review-canvas">
    <div class="workspace" class:has-dock={hasDock} bind:this={workspaceEl} aria-label="File preview">
     {#if mediaSource.status === 'loading' || mediaLoading}
      <section class="load panel">
@@ -1554,7 +1555,7 @@
       reviewSending = true;
       if (draft) {
        formData.set('pin', JSON.stringify(draft));
-       const shot = captureScreenshotForPin(draft);
+       const shot = isUpload && captureScreenshotForPin(draft);
        if (shot) formData.set('screenshot', shot);
       } else {
        formData.delete('pin');
@@ -1562,7 +1563,7 @@
       }
       return async ({ update, result }) => {
        try {
-        await update({ reset: false });
+        await update({ reset: false, refreshAll: isUpload });
         if (result.type === 'success') {
          const payload = result.data as Record<string, any> | undefined;
          if (payload?.report?.fileFeedback?.pin) {
@@ -1582,6 +1583,11 @@
       };
      }}
     >
+     {#if !isUpload}
+      <input type="hidden" name="reviewKey" value={file._id} />
+      <input type="hidden" name="fingerprint" value={file.currentFingerprint} />
+      <small class="local-note">Your file stays on this device. Pins are sent without screenshots.</small>
+     {/if}
      {#if draft}
       <div class="pin-chip" role="status">
        <span>
@@ -1596,13 +1602,13 @@
      {#if activeProof}
       <div class="proof-banner">
        <p>
-        <strong>Proof: {activeProof.title}</strong>
+        {#if activeProof.title}<strong>Proof: {activeProof.title}</strong> — {/if}
         {#if separateIssue}
-         — This will be created as a separate issue.
+         This will be created as a separate issue.
         {:else if draft}
-         — Pinned feedback will be linked as an issue on this proof.
+         Pinned feedback will be linked as an issue on this proof.
         {:else}
-         — Feedback will be added as a comment on this proof.
+         Feedback will be added as a comment on this proof.
         {/if}
        </p>
        {#if isProofCommentMode}
@@ -2381,14 +2387,6 @@
   min-height: 0;
   overflow: hidden;
   container-type: inline-size;
-  background-color: var(--fn-canvas);
-  background-image: radial-gradient(
-   circle,
-   color-mix(in srgb, var(--fn-ink) 13%, transparent) 1px,
-   transparent 1.25px
-  );
-  background-size: 20px 20px;
-  background-position: 10px 10px;
  }
  .workspace {
   position: absolute;

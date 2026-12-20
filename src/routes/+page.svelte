@@ -1,189 +1,256 @@
 <script lang="ts">
- import '@fontsource-variable/rubik';
+ import '@fontsource-variable/dm-sans';
  import '#lib/marketing.css';
  import MarketingFooter from '#lib/MarketingFooter.svelte';
  import MarketingHeader from '#lib/MarketingHeader.svelte';
- import MarketingSignInLink from '#lib/MarketingSignInLink.svelte';
- import MountainLandscape from '#lib/MountainLandscape.svelte';
- import StatusBadge from '#lib/app/StatusBadge.svelte';
+ import ExtensionPreview from './home/ExtensionPreview.svelte';
+ import FileReviewPreview from './home/FileReviewPreview.svelte';
+ import InboxPreview from './home/InboxPreview.svelte';
+ import PinPreview from './home/PinPreview.svelte';
  import RequestAccess from './RequestAccess.svelte';
- import extensionPreview from '#lib/extension-preview.svg';
-
- const notes = [
-  { name: 'Sam Rivera', initials: 'SR', body: 'Can we show the trail distance right here?', status: 'open' },
-  { name: 'Alex Chen', initials: 'AC', body: 'The new heading is much easier to read.', status: 'resolved' },
-  { name: 'Jo Kim', initials: 'JK', body: 'Let’s use this illustration on the route page too.', status: 'in_progress' }
- ];
- let selected = 0;
- $: note = notes[selected];
 </script>
 
 <svelte:head>
- <title>pindrop · Visual feedback for websites and files</title>
+ <title>pindrop · Pin feedback where it matters</title>
  <meta name="description" content="Pin feedback to a website, image or PDF. Keep screenshots, comments and assignments together in a private team inbox." />
 </svelte:head>
 
 <div class="marketing landing">
- <MarketingHeader />
+ <MarketingHeader home />
  <main>
-  <section class="intro">
-   <h1>Pin <span class="highlight">feedback</span><br/>to any page.</h1>
-   <p>Drop a pin on a website, image or PDF. Your team gets your note exactly where you left it.</p>
-   <MarketingSignInLink />
-  </section>
-  <section class="example" aria-label="Interactive sample website with feedback pins">
-   <div class="browser">
-    <div class="chrome"><i></i><i></i><i></i><span>ridge.example / trails</span></div>
-    <div class="art">
-     <div class="landscape"><MountainLandscape /></div>
-     <div class="sample-title" aria-hidden="true"><b>RIDGE</b><strong>Explore<br/>the trails.</strong></div>
-     {#each notes as item, index}
-      <button data-pin={index+1} aria-label={'Show feedback '+(index+1)} aria-controls="sample-note" aria-pressed={selected===index} onclick={() => selected = index}>{index+1}</button>
-     {/each}
-     <div id="sample-note" class="comment" data-pin={selected+1} aria-live="polite" aria-atomic="true">
-      <div class="author"><b>{note.initials}</b><strong>{note.name}</strong><small>#{selected+1}</small></div>
-      <p>{note.body}</p>
-      <StatusBadge status={note.status} />
-     </div>
-    </div>
-   </div>
-  </section>
-  <p class="hint">Select a numbered pin to read a sample note.</p>
-  <section id="how" aria-label="How it works">
-   <article><small>01 / CAPTURE</small><h2>Point to the problem</h2><p>Drop a pin where something feels off. The page address and visual context travel with the note.</p></article>
-   <article><small>02 / DISCUSS</small><h2>Bring in your team</h2><p>Tag a teammate, assign the next step and keep replies beside the original feedback.</p></article>
-   <article><small>03 / RESOLVE</small><h2>See what’s left</h2><p>Filter open issues by project and mark fixes resolved. Each organization has its own private inbox.</p></article>
-  </section>
-  <hr />
-  <section id="chrome-extension" aria-labelledby="extension-heading">
-   <div>
-    <small>CHROME EXTENSION</small>
-    <h2 id="extension-heading">Leave feedback <span class="highlight">without switching</span> <span class="highlight">tabs.</span></h2>
-    <p>Open pindrop from your Chrome toolbar. Pin a spot or drag to select an area, then send your note and a screenshot to your team’s inbox.</p>
-    <a class="marketing-button" href="https://chromewebstore.google.com/detail/pindrop-%C2%B7-internal-feedba/aopnpokomijaodekmkmgiplpbpablgda?hl=en">
-     Add to Chrome
-     <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-      <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
+  <div class="intro">
+   <div class="copy">
+    <h1>Pin feedback <br /><span class="highlight">where it matters.</span></h1>
+    <p>Pin a note to a website, image or PDF so your team knows exactly what to change.</p>
+    <a class="marketing-button" href="#request-access">
+     Request access
+     <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 12h16m-6-6 6 6-6 6"/>
      </svg>
     </a>
    </div>
-   <div class="preview">
-    <img src={extensionPreview} width="600" height="480" loading="lazy" alt="On Grove Records, Sam pins a note to an album: “Love how the vinyl peeks out of the sleeve. Can we try this on our album page?”" />
+   <div class="demo"><PinPreview /></div>
+  </div>
+
+  <hr />
+
+  <section id="how" tabindex="-1" aria-label="How it works">
+   <article>
+    <svg viewBox="0 0 36 36" aria-hidden="true">
+     <path d="M15 10l5-5a8 8 0 0111 11l-5 5m-5 5-5 5A8 8 0 015 20l5-5"/>
+     <path stroke="#ef3928" d="M12 24 24 12"/>
+    </svg>
+    <h2>Share a link</h2>
+    <p>Create a proof and share the link with your client for review.</p>
+   </article>
+   <article>
+    <svg viewBox="0 0 36 36" aria-hidden="true">
+     <path d="M4 18a14 14 0 1 1 14 14H4Z"/>
+     <circle stroke="#ef3928" fill="#ef3928" cx="18" cy="18" r="4"/>
+    </svg>
+    <h2>Drop a pin</h2>
+    <p>Drop a pin where something feels off. The page address and visual context stay with your note.</p>
+   </article>
+   <article>
+    <svg viewBox="0 0 36 36" aria-hidden="true">
+     <path d="M32 17v1a14 14 0 1 1-9-13"/>
+     <path d="m12 17 6 6L33 7" stroke="#ef3928"/>
+    </svg>
+    <h2>Resolve together</h2>
+    <p>Work through each issue in one place until the proof is ready to go.</p>
+   </article>
+  </section>
+
+  <section class="band" aria-labelledby="team-heading">
+   <div class="feature">
+    <div class="feature-copy">
+     <small>Team inbox</small>
+     <h2 id="team-heading">See what’s <br />still open.</h2>
+     <p>Every pin lands in your team’s inbox. Assign a teammate, reply in the thread and mark the fix done.</p>
+    </div>
+    <InboxPreview />
    </div>
   </section>
+
+  <section id="file-reviews" class="feature" aria-labelledby="files-heading" tabindex="-1">
+   <div class="feature-copy">
+    <small>File reviews</small>
+    <h2 id="files-heading">Feedback on <br />images &amp; PDFs.</h2>
+    <p>Upload a file and share a link. Clients can pin comments to any page without signing in.</p>
+   </div>
+   <div class="demo"><FileReviewPreview /></div>
+  </section>
+
+  <section id="chrome-extension" class="band" aria-labelledby="extension-heading" tabindex="-1">
+   <div class="feature">
+    <div class="feature-copy">
+     <small>Chrome extension</small>
+     <h2 id="extension-heading">Mark up <br />any website</h2>
+     <p>Drop a pin or select an area in Chrome. Send a note and a screenshot straight to your inbox.</p>
+     <a class="store-link" href="https://chromewebstore.google.com/detail/pindrop-%C2%B7-internal-feedba/aopnpokomijaodekmkmgiplpbpablgda?hl=en" target="_blank" rel="noopener noreferrer">
+      <svg class="chrome-icon" viewBox="0 0 40 40" aria-hidden="true">
+       <path fill="#e94639" d="M2.7 10a20 20 0 0 1 34.65 0L39 13H20l-8 11z"/>
+       <path fill="#ffbd0b" d="M20 10h17.32A20 20 0 0 1 20 40h-2l12-21z"/>
+       <path fill="#25a45a" d="M20 40A20 20 0 0 1 2.7 10l9.65 16L29 24z"/>
+       <circle fill="#4385f5" cx="20" cy="20" r="9.25" stroke="white" stroke-width="1.95"/>
+      </svg>
+      Add to Chrome
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+       <path d="M5 19 19 5M5 5h14v14"/>
+      </svg>
+     </a>
+    </div>
+    <div class="demo"><ExtensionPreview /></div>
+   </div>
+  </section>
+
   <RequestAccess />
  </main>
  <MarketingFooter />
 </div>
 
 <style>
- .landing{
-  min-height:100vh;
+ .landing {
+  --home-width:1350px;
+  --gutter:clamp(18px,5.9vw,80px);
+  --page:light-dark(#fff,var(--fn-canvas));
+  --text:light-dark(#23201f,var(--fn-ink));
+  --subtle:light-dark(#57514e,var(--fn-body));
+  --button-fill:light-dark(#21201f,#ffab97);
+  --paper:light-dark(white,#2c1815);
+  --coral:light-dark(#c62c23,#ffd2c4);
+  --fn-accent-contrast:var(--paper);
+  font:500 clamp(15px,1.32vw,18px)/1.5 'DM Sans Variable',system-ui,sans-serif;
+  letter-spacing:-.018em;
  }
- *{box-sizing:border-box}
- .author,.chrome{display:flex;align-items:center}
- .intro{text-align:center;padding:clamp(52px,6vw,92px) 0 56px}
- h1,h2,.sample-title strong{font-family:var(--heading)}
- h1{font-weight:700;font-size:clamp(34px,min(10.8vw,7vw + 22px),96px);line-height:1.04;letter-spacing:-.055em;margin:0}
- p{color:var(--subtle);margin:0}
- .intro p{font-size:clamp(16px,1.5vw,20px);max-width:570px;text-wrap:balance;margin:25px auto 28px}
- .example{
-  --bezel:clamp(9px,1.6vw,16px);
-  max-width:996px;
-  margin:auto;
-  padding:var(--bezel);
-  background:var(--page);
-  border:2px solid var(--rule);
-  border-radius:calc(var(--fn-radius) + var(--bezel) + 2px);
- }
- @media (width < 1160px){
-  .example{scale:1.05}
- }
- @media (min-width:1160px){
-  .example{max-width:min(var(--shell-max-width),clamp(80vw,1152px,90vw))}
- }
- .browser{
+ main {width:100%}
+ .demo {
   container-type:inline-size;
-  display:grid;
-  grid-template-rows:auto minmax(0,1fr);
-  aspect-ratio:16/9;
   overflow:hidden;
-  border:2px solid var(--rule);
-  border-radius:var(--fn-radius);
-  background:var(--page);
+  border:1px solid var(--rule);
+  border-radius:clamp(8px,1vw,14px);
  }
- .chrome{padding-inline:clamp(8px,2cqw,16px);gap:clamp(3px,.65cqw,6px);position:relative;height:clamp(24px,6cqw,46px)}
- i{width:clamp(5px,1.2cqw,9px);aspect-ratio:1;border-radius:50%;background:var(--fn-scroll)}
- .chrome span{position:absolute;left:50%;transform:translateX(-50%);background:var(--fn-soft);padding:.25em 9%;font-size:clamp(9px,2cqw,12px);color:var(--subtle);border-radius:6px;white-space:nowrap}
- .art{position:relative;isolation:isolate;color-scheme:light;color:var(--ink)}
- .landscape{position:absolute;inset:0;z-index:-1}
- .sample-title{padding:2.5% 6%;color:var(--fn-ink);font-size:14px;letter-spacing:.14em}
- .sample-title b::before{content:"";display:inline-block;width:17px;height:14px;margin-right:9px;background:currentColor;clip-path:polygon(0 100%,50% 0,100% 100%,80% 100%,50% 38%,20% 100%)}
- .sample-title strong{display:block;font-size:7cqw;font-weight:550;line-height:.98;letter-spacing:-.055em;margin-top:2%}
- /* Each pin and its note share an anchor inside the illustration. */
- [data-pin="1"]{--x:62%;--y:34%;--align:45%}
- [data-pin="2"]{--x:34%;--y:68%;--align:55%}
- [data-pin="3"]{--x:84%;--y:76%;--align:64%}
- [data-pin]{position:absolute;left:var(--x);top:var(--y)}
- button{border-radius:50% 50% 50% 7px;color:white;background:#c83328;transform:translate(-50%,-50%);border:2px solid white;width:38px;height:38px;cursor:pointer;font:700 16px system-ui}
- button[aria-pressed=true]{outline:5px solid #fff6;background:#ed4437}
- button:hover{scale:1.06}
- .comment{background:white;border-radius:var(--fn-radius);border:1px solid var(--fn-border);--offset:37px;--arrow-x:0%;--arrow-y:var(--align);width:clamp(228px,28%,264px);padding:16px;font-size:14px;line-height:1.45;transform:translate(var(--offset),calc(-1 * var(--align)))}
- .comment[data-pin="3"]{--offset:calc(-100% - 37px);--arrow-x:100%}
- .comment::before{content:'';position:absolute;width:15px;height:15px;left:var(--arrow-x);top:var(--arrow-y);background:white;transform:translate(-50%,-50%) rotate(45deg);border-radius:2px}
- .author{gap:9px}
- .author b{border-radius:50%;display:grid;place-items:center;width:32px;height:32px;background:var(--fn-soft);font-size:11px}
- .author small{margin-left:auto;color:var(--fn-muted)}
- .comment p{margin:10px 0;color:var(--ink)}
- .hint{text-align:center;font-size:13px;margin:24px 0}
- #how{max-width:1040px;margin:auto;display:grid;grid-template-columns:repeat(3,1fr);gap:5%;padding:80px 0 100px}
- article small,#chrome-extension small{font:600 12px monospace;color:light-dark(#b0362b,#ff968c);letter-spacing:.09em}
- h2{font-size:22px;letter-spacing:-.04em;margin:12px 0 8px}
- hr{max-width:1040px;margin:0 auto}
- #chrome-extension{
-  max-width:1040px;
-  margin:auto;
-  padding:clamp(48px,7vw,88px) 0;
-  display:grid;
-  grid-template-columns:1fr 1.15fr;
+ h1,h2,p {margin:0}
+ h1,h2 {font-family:var(--heading)}
+ p {color:var(--subtle);font-weight:445;letter-spacing:-.015em;text-wrap:pretty}
+ .intro,hr,#how {width:min(var(--shell-max-width),100% - 2 * var(--gutter));margin-inline:auto}
+ .intro,#how {display:grid}
+ hr {margin-block:0}
+ .intro {
+  grid-template-columns:43.5% 55%;
+  gap:1.5%;
   align-items:center;
+  padding-block:clamp(38px,3.8vw,52px) clamp(54px,6.75vw,91px);
+ }
+ h1 {font-size:min(4.75vw,64px);font-weight:670;line-height:.99;letter-spacing:-.053em}
+ .copy p {
+  font-size:clamp(16px,1.63vw,22px);
+  line-height:1.53;
+  font-weight:460;
+  max-width:19em;
+  margin:clamp(23px,2.45vw,34px) 0 clamp(22px,2.3vw,31px);
+  text-wrap:balance;
+ }
+ .copy .marketing-button {
+  font-size:clamp(15px,1.36vw,18px);
+  padding:1.12em 1.48em;
+  border-radius:.68em;
+  font-weight:660;
+  letter-spacing:-.012em;
+  gap:1.05em;
+  line-height:1;
+ }
+ .copy a svg {width:1.27em;height:1.27em}
+ #how {
+  grid-template-columns:29% 35% 32%;
+  justify-content:space-between;
+  padding-block:clamp(30px,3.45vw,47px) clamp(35px,4.05vw,55px);
+ }
+ article {
+  display:grid;
+  grid-template-columns:auto 1fr;
+  align-content:start;
+  column-gap:min(1.2vw,16px);
+ }
+ article svg {
+  grid-row:1/3;
+  width:clamp(23px,2.54vw,34px);
+  fill:none;
+  stroke:currentColor;
+  stroke-width:2.65;
+  stroke-linecap:round;
+  stroke-linejoin:round;
+ }
+ article h2 {font-size:clamp(16px,1.58vw,21px);font-weight:610;line-height:1.4;letter-spacing:-.035em}
+ article p {margin-top:.45em;max-width:16.4em;font-size:clamp(14px,1.31vw,18px);line-height:1.45}
+ .band {
+  background:light-dark(
+   color-mix(in srgb,var(--fn-accent) 2.5%,var(--fn-surface)),
+   color-mix(in srgb,var(--fn-accent) 4%,var(--fn-surface))
+  );
+ }
+ .feature {
+  box-sizing:border-box;
+  max-width:var(--home-width);
+  margin:auto;
+  padding:clamp(60px,7.3vw,99px) min(8.1vw,109px);
+  display:grid;
+  grid-template-columns:39% 55%;
   gap:6%;
+  align-items:center;
  }
- #extension-heading{font-size:clamp(min(30px,9vw),3.5vw,44px);line-height:1.12;text-wrap:balance}
- #extension-heading span{white-space:nowrap}
- #chrome-extension p{margin:20px 0 24px}
- .preview{overflow:hidden;aspect-ratio:1.25;border:1px solid var(--rule);border-radius:var(--fn-radius)}
- .preview img{display:block;width:100%;height:auto}
- @container (max-width:730px){
-  [data-pin="1"]{--x:49%;--y:30%}
-  [data-pin="2"]{--x:26%;--y:76%}
-  [data-pin="3"]{--x:86%;--y:80%;--align:72%}
-  .comment{width:min(40%,228px);padding:10px;font-size:13px;line-height:1.3}
-  .comment p{margin:6px 0}
-  .author b{width:24px;height:24px}
-  .sample-title{font-size:11px}
+ .band .feature {grid-template-columns:52% 39%;gap:9%;padding-block:clamp(58px,6.8vw,92px)}
+ .band .feature-copy {grid-column:2;grid-row:1}
+ .feature small {
+  display:block;
+  font-size:clamp(12px,1.21vw,16px);
+  line-height:1.4;
+  font-weight:710;
+  text-transform:uppercase;
+  color:light-dark(#ba3b26,#ff9986);
+  letter-spacing:.11em;
+  margin-bottom:clamp(10px,1.06vw,14px);
  }
- @container (max-width:480px){
-  [data-pin="1"]{--x:34%;--y:32%;--align:32%}
-  [data-pin="2"]{--x:34%;--y:76%;--align:76%}
-  [data-pin="3"]{--x:92%;--y:68%;--align:68%}
-  .sample-title{padding-inline:3%;font-size:3cqw}
-  .sample-title b::before{width:1.2em;height:1em;margin-right:.4em}
-  .sample-title strong{font-size:5.8cqw}
-  button{width:26px;height:26px;font-size:12px}
-  .comment{--offset:22px;width:calc(58% - 44px);padding:6px;font-size:clamp(11px,3.3cqw,13px);line-height:1.2}
-  .comment[data-pin="3"]{--offset:calc(-100% - 22px)}
-  .comment::before{width:10px;height:10px}
-  .author b{display:none}
-  .comment p{margin:4px 0}
-  .comment :global(.status-tag){font-size:inherit}
+ .feature h2 {font-size:clamp(34px,4.17vw,56px);font-weight:640;line-height:1.04;letter-spacing:-.049em}
+ .feature p {font-size:clamp(16px,1.53vw,21px);line-height:1.54;margin-top:clamp(14px,1.6vw,22px)}
+ .store-link {
+  display:inline-flex;
+  align-items:center;
+  gap:.66em;
+  padding:.92em 1.25em;
+  margin-top:clamp(18px,2.2vw,30px);
+  font-size:clamp(15px,1.33vw,18px);
+  line-height:1.25;
+  font-weight:660;
+  text-decoration:none;
+  color:inherit;
+  border:1px solid light-dark(#d1ccc7,var(--fn-border));
+  border-radius:.6em;
+  background:var(--fn-surface);
  }
- @media(max-width:850px){
-  #how{grid-template-columns:1fr;gap:32px;padding:50px 0 65px}
-  #chrome-extension{grid-template-columns:1fr;gap:32px}
-  .preview{width:min(100%,540px);margin:auto}
+ .store-link:hover {border-color:currentColor}
+ .store-link:focus-visible {outline:3px solid var(--fn-focus);outline-offset:3px}
+ .store-link svg {width:1.06em;height:1.06em}
+ .store-link .chrome-icon {width:1.32em;height:1.32em}
+ @media (max-width:960px) {
+  .feature {padding-inline:var(--gutter)}
+  .band .feature {grid-template-columns:54% 40%;gap:6%}
+  .copy p {max-width:94%}
  }
- @media(max-width:540px){
-  .intro{padding:52px 0 40px}
+ @media (max-width:700px) {
+  .intro,.feature,.band .feature,#how {grid-template-columns:1fr}
+  .intro {gap:9vw;padding-block:7vw 8.6vw}
+  .copy,.feature-copy {text-align:center}
+  h1 {font-size:min(10.8vw,72px)}
+  .copy p {max-width:min(81vw,24em);margin:5.8vw auto 5.3vw}
+  .copy .marketing-button {padding:.94em 1.4em}
+  #how {gap:5vw;padding-block:7vw}
+  article {column-gap:3.6vw}
+  article p {max-width:none;margin-top:.1em}
+  .feature,.band .feature {padding-block:clamp(44px,12.6vw,76px);gap:8vw}
+  .band .feature-copy {grid-column:1}
+  .feature br {display:none}
+  .feature h2 {font-size:clamp(26px,8.05vw,41px);text-wrap:balance}
+  .feature p {max-width:min(82vw,26em);margin-inline:auto;text-wrap:balance}
  }
 </style>

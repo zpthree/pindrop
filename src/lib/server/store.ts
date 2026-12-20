@@ -15,6 +15,7 @@ import { Organizations, ORIGINAL_ORG } from './organizations.js';
 import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, filePinInput, fileMetaInput, fileSyncEntriesInput, requireAdmin, reportFilter, isStatus, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, feedbackViewInput, type ApiKeyScope, type FeedbackView } from './policy.js';
 import { proofFileHistory, indexProofRevisions, type ProofFileRevision, type FileScreenshotSource, type FileSourceKind, fileNameOf, parentFolderOf, projectFilePageUrl, SHA256_RE, type FileRevisionRecord, type SyncSummary } from '../file-feedback.js';
 import { classifyFile, inferMimeType, isMediaKind } from '../files/registry.js';
+import { connectionKey } from '../files/handles-db.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
 import { type Db, ObjectId, Binary } from 'mongodb';
 import { checkRecapture, currentScreenshot, screenshotInput } from './screenshots.js';
@@ -482,6 +483,52 @@ export class Store {
   ).toArray();
   return Object.fromEntries(files.map(file=>[String(file._id),file.name]));
  }
+ private currentProofFiles(projectId:string,proofId:string,revisions?:ProofFileRevision[]){
+  return {...this.scope,projectId,proofId,status:'active',connectionId:{$type:'string'},
+   _id:{$nin:earlierConnectedIds(revisions).map(oid)}};
+ }
+ async connectedReviewFiles(projectId:string,proofId:string,token:string){
+  if(!proofId)return [];
+  const proof=await this.db.collection('proofs').findOne(
+   {...this.scope,projectId,_id:oid(proofId),status:{$ne:'resolved'}},{projection:{fileRevisions:1}}
+  );
+  if(!proof)return [];
+  const files=await this.db.collection('projectFiles').find(
+   this.currentProofFiles(projectId,proofId,proof.fileRevisions),
+   {projection:{size:1,currentFingerprint:1,relativePath:1,connectionId:1}}
+  ).sort({relativePath:1}).toArray();
+  // A browser with the saved connection can follow the path one directory
+  // at a time. Keep names, connection IDs and raw fingerprints out of guide HTML.
+  return files.map(file=>{
+   const connection=connectionKey(this.organizationId,String(file.connectionId));
+   return {
+    key:hash(token+':'+file._id),digest:hash(token+':'+file.currentFingerprint),size:Number(file.size),
+    connection:hash(token+':'+connection),
+    path:String(file.relativePath).split('/').map(name=>hash(token+':'+connection+':'+name))
+   };
+  });
+ }
+ async submitConnectedReviewFeedback(token:string,key:string,fingerprint:string,input:Record<string,unknown>){
+  const invite=await this.invitation(token);
+  if(invite?.kind!=='review'||!invite.proofId||!SHA256_RE.test(fingerprint))throw new Problem(410,'This file review is no longer available.');
+  const {projectId,proofId}=invite;
+  const scoped=this.forOrganization(invite.organizationId);
+  const proof=await scoped.db.collection('proofs').findOne(
+   {...scoped.scope,projectId,_id:oid(proofId)},{projection:{fileRevisions:1,status:1}}
+  );
+  if(!proof||proof.status==='resolved')throw new Problem(410,'This proof is no longer open for review.');
+  const files=await scoped.db.collection('projectFiles').find({
+   ...scoped.currentProofFiles(projectId,proofId,proof.fileRevisions),currentFingerprint:fingerprint
+  },{projection:{relativePath:1,currentRevision:1}}).toArray();
+  const file=files.find(file=>hash(token+':'+file._id)===key);
+  if(!file)throw new Problem(410,'This file has changed or is no longer available. Reopen the review guide.');
+  const email=normalizeEmail(input.email);
+  return scoped.submitPageFeedback(()=>scoped.visitorUser(email,input.name),projectId,projectFilePageUrl(file.relativePath),{
+   title:input.title,description:input.description,requireChanges:input.requireChanges,separateIssue:input.separateIssue,
+   review:token,environment:'review',
+   fileFeedback:{fileId:String(file._id),fingerprint,revisionNumber:file.currentRevision,pin:filePinInput(input.pin)}
+  });
+ }
  async uploadGuestFeedback(projectId:string,page:string,input:any){
   const id=reviewUploadId(page);
   if(!id||new URL(page).search||!(await this.reviewFileNames(projectId,[page]))[id])throw new Problem(403,'File is not available');
@@ -495,7 +542,7 @@ export class Store {
   const proof=separateIssue?null:await this.findActiveProofForPage(projectId,page,input.review);
   if(proof&&!this.hasVisualFeedback(input)){
    const proofId=String(proof._id);
-   const body=this.formatProofFeedbackComment(input.title,input.description,page,proof);
+   const body=this.formatProofFeedbackComment(input.title,input.description,page,proof,input.fileFeedback?.fileId);
    const comment=await this.addProofComment(author,proofId,body,{
     action:input.requireChanges===true?'require_changes':undefined,
     ...(typeof author==='function'?{allowGuestAction:true,unverifiedAuthor:true}:{})
@@ -583,13 +630,16 @@ export class Store {
   }
   const project=await this.project(existingProof?existingProof.projectId:input.projectId);
   const projectId=String(project._id);
-  let pages:string[],fileLabels:Record<string,string>;
+  let pages:string[],fileLabels:Record<string,string>,connectedFiles=false;
   if(existingProof){
    if(input.pages!==undefined||input.fileLabels!==undefined){
     throw new Problem(400,'Edit proof pages on the proof before requesting a review');
    }
    pages=existingProof.pages as string[];
-   if(!pages.length)throw new Problem(400,'Add at least one website URL or uploaded file to this proof before sending an external review guide');
+   connectedFiles=!!await this.db.collection('projectFiles').findOne(
+    this.currentProofFiles(projectId,String(existingProof._id),existingProof.fileRevisions),{projection:{_id:1}}
+   );
+   if(!pages.length&&!connectedFiles)throw new Problem(400,'Add at least one page or file to this proof before sending a review guide');
    fileLabels={...(existingProof.fileLabels||{})};
   }else{
    ({pages,fileLabels}=await this.prepareProofPages(projectId,input.pages,input.fileLabels));
@@ -635,7 +685,7 @@ export class Store {
    const id=reviewUploadId(page);
    return id?fileLabels[id]:page;
   });
-  return {...invitation,proofId:String(proofId),proofNumber,title,projectName:project.name as string,visitorFeedback:project.visitorFeedback===true,pages,pageLabels,recipients,notes,uploadedFiles:fileCount>0,filesOnly};
+  return {...invitation,proofId:String(proofId),proofNumber,title,projectName:project.name as string,visitorFeedback:project.visitorFeedback===true,pages,pageLabels,recipients,notes,uploadedFiles:fileCount>0,filesOnly,connectedFiles};
  }
  async recordReviewDelivery(id:string,email:string,status:'sent'|'captured'|'failed'){
   await this.db.collection('invitations').updateOne({...this.scope,_id:oid(id)},{$push:{deliveries:{email,status,at:new Date()}}} as any);
@@ -2466,15 +2516,16 @@ export class Store {
  hasVisualFeedback(input:any){
   return Boolean(input?.pin||input?.pdfPin||input?.screenshot||input?.fileFeedback?.pin);
  }
- formatProofFeedbackComment(title:unknown,description:unknown,page:string,proof:Record<string,any>){
+ formatProofFeedbackComment(title:unknown,description:unknown,page:string,proof:Record<string,any>,connectedFileId?:string){
   const summary=textInput(title,'summary',200).replace(/[\r\n]+/g,' ');
   const details=textInput(description??'','details',4500,0);
   const uploadId=reviewUploadId(page);
-  const revision=uploadId&&proof.fileRevisions?.find((rev:ProofFileRevision)=>rev.fileId===uploadId);
-  const fileLabel=uploadId&&(proof.fileLabels?.[uploadId]||'Uploaded file');
+  const fileId=uploadId||connectedFileId;
+  const revision=fileId&&proof.fileRevisions?.find((rev:ProofFileRevision)=>rev.fileId===fileId);
+  const fileLabel=uploadId?(proof.fileLabels?.[uploadId]||'Uploaded file'):connectedFileId?decodeURIComponent(new URL(page).pathname.slice(1)):null;
   const pageLabel=revision?`Revision ${revision.number} · ${fileLabel}`:fileLabel||page;
   const body=details?`**${summary}**\n\n${details}`:`**${summary}**`;
-  if(!revision&&(proof.pages?.length??0)<=1)return body;
+  if(!revision&&!connectedFileId&&(proof.pages?.length??0)<=1)return body;
   // Keep all of the feedback even when a long URL would exceed the comment limit.
   const labelLimit=5000-body.length-'Page: \n\n'.length;
   const label=pageLabel.length>labelLimit?pageLabel.slice(0,labelLimit-1)+'…':pageLabel;

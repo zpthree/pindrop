@@ -3,6 +3,7 @@
  import { useConfirmation } from '#lib/app/ConfirmationDialog.svelte';
  import { api } from '#lib/app/api.ts';
  import FormMessages from '#lib/app/FormMessages.svelte';
+ import ConnectionStatus, { type ConnLocalState } from './ConnectionStatus.svelte';
  import {
   fileViewerUrl,
   type FolderConnectionRecord,
@@ -44,15 +45,6 @@
  export let pageFilter = '';
  export let onFilterFile: (fileId: string) => void;
  export let onRefresh: () => Promise<void>;
-
- type ConnLocalState =
-  | 'unsupported'
-  | 'disconnected'
-  | 'connecting'
-  | 'drive_disconnected'
-  | 'needs_permission'
-  | 'denied'
-  | 'connected';
 
  type ConnectionRuntime = {
   state: ConnLocalState;
@@ -588,12 +580,8 @@
         <span class="scan-text" role="status">
          Scanning{rt.scannedCount ? ` (${rt.scannedCount} ${rt.scannedCount === 1 ? 'file' : 'files'})` : '…'}
         </span>
-       {:else if state === 'drive_disconnected'}
-        <span class="conn-pill warn">Drive disconnected</span>
-       {:else if state === 'needs_permission' || state === 'denied'}
-        <span class="conn-pill warn">Permission needed</span>
-       {:else if state === 'disconnected'}
-        <span class="conn-pill">Local copy not connected</span>
+       {:else}
+        <ConnectionStatus {state} />
        {/if}
       </div>
 
@@ -760,19 +748,6 @@
   font-size: 12px;
   color: var(--fn-accent-ink);
   white-space: nowrap;
- }
- .conn-pill {
-  font-size: 11px;
-  font-weight: 600;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--fn-soft);
-  color: var(--fn-muted);
-  white-space: nowrap;
- }
- .conn-pill.warn {
-  background: color-mix(in srgb, #d97706 16%, transparent);
-  color: #b45309;
  }
  .conn-actions {
   display: flex;

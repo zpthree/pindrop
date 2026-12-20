@@ -38,7 +38,13 @@ Admins can select **Request review** from **All feedback** or a project's action
 3. Enter up to 20 reviewers’ email addresses and optional notes. Choose 1, 3, 7, or 28 days of access, or **Until revoked** for a guide with no expiration date. The default is 3 days.
 4. Preview the message, then select **Send review email**. Check the delivery results. For a link you can share with several people, use **Copy review link**.
 
-Each emailed link includes the recipient's email to prefill the form. When visitor feedback is enabled for the project, website links in review emails, review guides, proofs, and inbox reports also include the reviewer's or signed-in member's email in the URL fragment so the widget can prefill it. **Copy review link** includes the address for a single reviewer and omits it for multiple reviewers. Anyone who receives a working link can view the included files and submit feedback. For PDFs, include the page number in the note.
+Each emailed link includes the recipient's email to prefill the form. When visitor feedback is enabled for the project, website links in review emails, review guides, proofs, and inbox reports also include the reviewer's or signed-in member's email in the URL fragment so the widget can prefill it. **Copy review link** includes the address for a single reviewer and omits it for multiple reviewers. Anyone who receives a working link can view the uploaded files and submit feedback. For PDFs, include the page number in the note.
+
+For files on a shared drive, open the proof and select **Request review**. The guide automatically shows the current revision if the reviewer has already connected that file or folder to the proof in the same browser profile. The browser needs its own read access even when the drive is mounted.
+
+The guide uses the same notices as the proof. **Local copy not connected** means the browser couldn’t find a matching copy. If you see **Permission needed**, select **Grant access** to renew read access. If you see **Drive disconnected**, reconnect the drive and select **Retry**.
+
+Connected files stay on the drive. The browser sends the reviewer’s feedback, a file fingerprint and any pin coordinates without uploading the file or a screenshot.
 
 Revoke a link under **Organization settings → Review guides**. Removing a teammate does not revoke a shared link. Removing an upload from a draft or letting a guide expire leaves the stored file in MongoDB.
 
@@ -56,7 +62,7 @@ The **Feedback** sidebar defaults to **All comments**. Each thread shows its rev
 
 Choose **Current revision** to see just the threads on the file you’re viewing, even when you open an earlier revision. **Show resolved** works with either filter.
 
-Active review guides show only the latest upload for this file. Choosing a local revision removes the previous upload from those guides. Connect a local file only when the team can review it in the workspace.
+Active review guides show only the latest revision for this file. Choosing a local revision removes the previous upload from those guides. The new revision appears automatically in browsers that already have access to the connected copy.
 
 ### Update a screenshot from another revision
 
