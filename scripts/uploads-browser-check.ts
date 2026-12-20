@@ -10,6 +10,7 @@ import {Store} from '../src/lib/server/store.js';
 const {chromium}=await import(process.env.PLAYWRIGHT_PATH?pathToFileURL(process.env.PLAYWRIGHT_PATH).href:'playwright');
 process.env.AUTH_CODE_SECRET='synthetic-inbox-check-secret-at-least-32-bytes';
 const origin='http://localhost:5192';
+process.env.APP_ORIGIN=origin;
 let mongo,client,app,browser;
 const mail=createServer(async(req,res)=>{for await(const chunk of req){}res.setHeader('Content-Type','application/json');res.end(JSON.stringify({ID:'fixture'}));});
 await new Promise<void>(resolve=>mail.listen(0,'127.0.0.1',resolve));
@@ -106,6 +107,78 @@ endobj
  assert.match(await confirmation.innerText(),/Created .*Homepage concept \(Design.png\).*Brochure.pdf/);
  await page.keyboard.press('Escape');
  console.log('PASS: guide row and confirmation identify shared files and creation date');
+
+ // Only page 42 is green. Capturing the original page or another rendered canvas must fail this check.
+ const upload=async(name:string,data:Buffer)=>{
+  const result=await context.request.post(origin+'/api/uploads?'+new URLSearchParams({projectId:String(project._id),name}),{
+   headers:{Origin:origin,'Content-Type':'application/octet-stream'},data
+  });
+  assert.equal(result.status(),201);
+  return result.json();
+ };
+ const sheets=Array.from({length:64},(_,i)=>i+3);
+ const paintPage=(color:string)=>{
+  const stream=color+' rg 0 0 600 800 re f';
+  return `<</Length ${stream.length}>>stream\n${stream}\nendstream\nendobj`;
+ };
+ const longPdf=Buffer.from(`%PDF-1.4
+1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
+2 0 obj<</Type/Pages/Kids[${sheets.map(n=>n+' 0 R').join(' ')}]/Count 64>>endobj
+${sheets.map((n,i)=>`${n} 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 600 800]/Resources<<>>/Contents ${i===41?68:67} 0 R>>endobj`).join('\n')}
+67 0 obj${paintPage('1 0 0')}
+68 0 obj${paintPage('0 1 0')}
+trailer<</Root 1 0 R>>
+%%EOF`);
+ const first=await upload('Program.pdf',pdf),second=await upload('Draft.png',png),third=await upload('Final program.pdf',longPdf);
+ const projectId=String(project._id);
+ const proofId=String((await store.createProof(auth.user,{projectId,pages:[first.page]}))._id);
+ const report=await store.createReport(auth.user,{
+  projectId,proofId,title:'Check program dates',screenshot:'data:image/png;base64,'+png.toString('base64'),
+  fileFeedback:{source:'upload',fileId:first.id,pin:{pageNumber:1,x:.3,y:.4}}
+ });
+ await store.addProofFileRevision(auth.user,proofId,{currentFileId:first.id,fileId:second.id,source:'upload'});
+ await store.addProofFileRevision(auth.user,proofId,{currentFileId:second.id,fileId:third.id,source:'upload'});
+ const viewer=await context.newPage();
+ await viewer.goto(third.page+'?proofId='+proofId,{waitUntil:'networkidle'});
+ await viewer.getByRole('button',{name:/Check program dates/}).click();
+ await viewer.getByRole('button',{name:'Use page 1 from revision 3'}).waitFor();
+ const pageNumber=viewer.getByLabel('Page number',{exact:true});
+ await pageNumber.fill('42');
+ await pageNumber.press('Enter');
+ const capture=viewer.getByRole('button',{name:'Use page 42 from revision 3'});
+ await capture.click();
+ await viewer.getByRole('button',{name:'View screenshot history'}).waitFor();
+ assert.equal(await pageNumber.inputValue(),'42');
+ assert.equal(await viewer.locator('.workspace .pin').count(),0);
+ const pixel=await viewer.locator('.current-shot img').evaluate(async(img:HTMLImageElement)=>{
+  await img.decode();
+  const ctx=document.createElement('canvas').getContext('2d')!;
+  ctx.drawImage(img,0,0);
+  return Array.from(ctx.getImageData(0,0,1,1).data);
+ });
+ assert.deepEqual(pixel,[0,255,0,255]);
+ const inbox=await context.newPage();
+ await inbox.goto(origin+'/inbox/'+report._id);
+ await inbox.getByText('Revision 1 of 3',{exact:true}).waitFor();
+ await inbox.getByText(/Revision 3 · Page 42 ·/).waitFor();
+ await inbox.close();
+ await viewer.getByRole('button',{name:'View screenshot history'}).click();
+ const history=viewer.getByRole('dialog');
+ await history.getByText('Revision 3 · Page 42',{exact:true}).waitFor();
+ assert.equal(await history.getByLabel('Feedback pin').count(),0);
+ await history.getByRole('button',{name:'Older screenshot'}).click();
+ await history.getByText('Revision 1 · Page 1',{exact:true}).waitFor();
+ await history.getByLabel('Feedback pin').waitFor();
+ await history.getByRole('button',{name:'Close screenshot'}).click();
+ await viewer.getByRole('button',{name:'Undo',exact:true}).click();
+ await viewer.getByText('Previous screenshot restored.').waitFor();
+ assert.deepEqual((await store.screenshot(String(report._id)))!.bytes,png);
+ await viewer.reload({waitUntil:'networkidle'});
+ await viewer.getByRole('button',{name:/Check program dates/}).click();
+ await viewer.getByRole('button',{name:/Current screenshot Revision 1 · Page 1/}).waitFor();
+ await viewer.close();
+ console.log('PASS: capture the open page of a 64-page revision, browse screenshot history and undo');
+
  const privateFile=await context.newPage(),consent=await context.newPage();
  await privateFile.goto(origin+new URL(pdfLink,origin).pathname,{waitUntil:'networkidle'});
  await privateFile.locator('canvas').first().waitFor();

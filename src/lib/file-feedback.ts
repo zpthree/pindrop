@@ -10,6 +10,13 @@ export type FilePin = PinPosition & {
  timestamp?: number;
 };
 
+// A screenshot can come from another page or revision without moving the pin.
+export type FileScreenshotSource = {
+ fileId: string;
+ revisionNumber: number;
+ pageNumber?: number;
+};
+
 export type FileSourceKind = 'local' | 'upload';
 
 // A proof can group different files. Each connected file still has its own
