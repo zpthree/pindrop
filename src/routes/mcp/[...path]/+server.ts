@@ -33,7 +33,9 @@ const handle: RequestHandler = async event => {
   if (event.params.path) throw new Problem(404, 'MCP endpoint not found.');
   const access = await authenticateApiRequest(root, request, () => address, mcpResource());
   // A single JSON-RPC message per request keeps rate limits per operation.
-  const parsedBody = await readJsonObject(request, 65536);
+  // Keys with issues:write can attach PNG screenshots (up to 2 MiB decoded).
+  const maxBytes = access.apiKey.scopes.includes('issues:write') ? 3_100_000 : 65536;
+  const parsedBody = await readJsonObject(request, maxBytes);
   const server = createMcpServer(access, portal);
   const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   try {
@@ -48,6 +50,7 @@ const handle: RequestHandler = async event => {
  } catch (error) {
   const known = error instanceof Problem;
   const status = known ? error.status : 503;
+  if (status === 413) headers.set('Connection', 'close');
   if (status === 429) headers.set('Retry-After', String(60 - Math.floor(Date.now() / 1000) % 60));
   if (status === 401) headers.set('WWW-Authenticate', `Bearer resource_metadata="${portalOrigin()}/.well-known/oauth-protected-resource/mcp"`);
   const message = known ? error.message : 'Service unavailable';

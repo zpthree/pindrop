@@ -21,7 +21,7 @@ export function strictOrigin(value:unknown):string {
 }
 function pinDimensions({x,y,width,height}:any){
  if(width===undefined&&height===undefined)return {};
- if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0||x+width>1||y+height>1)throw new Problem(400,'Invalid selection bounds');
+ if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0||width>1-x||height>1-y)throw new Problem(400,'Invalid selection bounds');
  return {width,height};
 }
 export function pinInput(value:any) {

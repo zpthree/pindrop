@@ -9,8 +9,9 @@ export const oauthHeaders = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'n
 
 export function oauthFailure(reason: unknown) {
  const known = reason instanceof Problem;
+ const status = known ? reason.status : 503;
  return Response.json({ error: known ? reason.code || 'invalid_request' : 'server_error' },
-  { status: known ? reason.status : 503, headers: oauthHeaders });
+  { status, headers: status === 413 ? { ...oauthHeaders, Connection: 'close' } : oauthHeaders });
 }
 
 const redirectUri = z.string().max(2048).refine(raw => {

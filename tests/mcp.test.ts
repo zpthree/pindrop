@@ -2,6 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { crc32 } from 'node:zlib';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { createMcpServer } from '../src/lib/server/mcp.js';
+import { noopBillingAdapter, setBillingAdapter } from '../src/lib/server/billing-adapter.js';
+import { storageUsage } from '../src/lib/server/storage.js';
 import { MongoClient } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -26,7 +31,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const app = spawn(process.execPath, built ? ['build'] : ['node_modules/vite/bin/vite.js', 'dev', '--mode', 'test', '--host', '127.0.0.1', '--port', endpoint.port, '--strictPort'], {
   env: {
    ...process.env, APP_ENV: mode, NODE_ENV: mode, APP_ORIGIN: origin, ORIGIN: origin,
-   HOST: '127.0.0.1', PORT: endpoint.port,
+   HOST: '127.0.0.1', PORT: endpoint.port, BODY_SIZE_LIMIT: '11000000',
    MONGODB_URI: mongo.getUri(), MONGODB_DATABASE: 'mcp_test', ALLOWED_EMAIL_DOMAINS: 'example.test',
    BOOTSTRAP_ADMIN_EMAIL: email
   }, stdio: 'ignore'
@@ -87,7 +92,27 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const mixed = await post({ ...auth, 'Content-Type': 'Application/JSON; charset=utf-8' }, JSON.stringify({jsonrpc:'2.0',id:1,method:'ping'}));
  assert.equal(mixed.status, 200);
  assert.equal((await post(auth, '[]')).status, 400);
- assert.equal((await post(auth, 'x'.repeat(65537))).status, 413);
+ const tooLarge = async (response: Response, limit: number) => {
+  assert.equal(response.status, 413);
+  assert.equal(response.headers.get('connection'), 'close');
+  assert.deepEqual(await response.json(), {
+   jsonrpc: '2.0', id: null, error: { code: -32000, message: `Payload too large (${limit} bytes max)` }
+  });
+ };
+ await tooLarge(await post(auth, 'x'.repeat(65537)), 65536);
+ await tooLarge(await post({ 'X-API-Key': writer.token }, 'x'.repeat(3_100_001)), 3_100_000);
+ // A stream without Content-Length makes Node send chunked transfer encoding.
+ const chunked: RequestInit & { duplex: 'half' } = {
+  method: 'POST', headers: { ...auth, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+  duplex: 'half', body: new ReadableStream({
+   start(controller) {
+    controller.enqueue(new Uint8Array(65536));
+    controller.enqueue(new Uint8Array(1));
+    controller.close();
+   }
+  })
+ };
+ await tooLarge(await fetch(endpoint, chunked), 65536);
  if (built) assert.equal((await fetch(origin + '/auth/extension-callback?state=' + 'a'.repeat(64))).status, 404);
  assert.equal((await fetch(origin + '/files/' + projectId, { method: 'POST', headers: session })).status, 403);
  const missingType = await fetch(origin + '/oauth/register', { method:'POST' });
@@ -113,15 +138,22 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const write = await connect(writer.token);
  const all = await connect(full.token);
  assert.deepEqual((await read.listTools()).tools.map(x => x.name).sort(), ['get_issue', 'get_issue_screenshot', 'list_projects', 'search_issues']);
- assert.deepEqual((await write.listTools()).tools.map(x => x.name).sort(), ['add_comment', 'create_issue']);
+ assert.deepEqual((await write.listTools()).tools.map(x => x.name).sort(), ['add_comment', 'create_issue', 'update_issue_screenshot']);
  const call = async (client: Client, name: string, args: Record<string, unknown> = {}) => {
   const response = await client.callTool({ name, arguments: args });
   assert.ok(!response.isError, JSON.stringify(response.content));
   return response.structuredContent as Record<string, any>;
  };
- const denied = async (client: Client, name: string, args: Record<string, unknown>) => {
+ const denied = async (client: Client, name: string, args: Record<string, unknown>, expected?: RegExp | string) => {
   const response = await client.callTool({ name, arguments: args });
   assert.equal(response.isError, true);
+  if (expected !== undefined) {
+   assert.ok(Array.isArray(response.content));
+   const [error] = response.content;
+   assert.equal(error.type, 'text');
+   if (typeof expected === 'string') assert.equal(error.text, expected);
+   else assert.match(error.text, expected);
+  }
  };
  assert.deepEqual((await call(read, 'list_projects')).projects, [{ id: projectId, name: 'Alpha' }]);
  const extraProjects=await store.db.collection('projects').insertMany(Array.from({length:201},(_,i)=>({...store.scope,name:'Additional '+i,createdAt:new Date()})));
@@ -207,10 +239,263 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.ok(last.editedAt);
  assert.equal('requestedChanges' in thread, false);
  await denied(read, 'get_issue_screenshot', { issue });
- const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=';
+ const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+ const png2 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=';
  const report = await store.createReport(user, { projectId, page: 'https://alpha.test', environment: 'production', title: 'Screenshot', screenshot: 'data:image/png;base64,' + png });
  const image = await read.callTool({ name: 'get_issue_screenshot', arguments: { issue: String(report._id) } });
  assert.deepEqual(image.content, [{ type: 'image', mimeType: 'image/png', data: png }]);
+
+ // Create issues with a point pin, rectangular area marking, screenshot (including >64 KiB raw base64), and viewport.
+ const pointPin = { selector: '#checkout-btn', x: 0.5, y: 0.4, signature: 'BUTTON:Checkout' };
+ const pointShotPin = { x: 0.72, y: 0.84 };
+ const captureViewport = { width: 1280, height: 800, scrollX: 0, scrollY: 160 };
+ const usedBytes = async () => (await storageUsage(store)).usedBytes;
+ const pinnedInput = {
+  idempotencyKey: 'checkout-pin',
+  title: 'Checkout button clipped',
+  summary: 'The primary checkout CTA clips against the footer on desktop.',
+  page: 'https://alpha.test/cart#footer',
+  environment: 'staging',
+  pin: { ...pointPin, scrollContent: false },
+  screenshot: 'DATA:image/png;base64,' + png,
+  screenshotPin: pointShotPin,
+  viewport: captureViewport
+ };
+ const pinned = await call(write, 'create_issue', pinnedInput);
+ assert.equal(pinned.created, true);
+ const count = await store.reportCount();
+ const initialBytes = await usedBytes();
+ assert.deepEqual(await call(write, 'create_issue', pinnedInput), { ...pinned, created: false });
+ assert.equal(await store.reportCount(), count);
+ assert.equal(await usedBytes(), initialBytes);
+ const retry = { ...summary, idempotencyKey: pinnedInput.idempotencyKey };
+ await denied(write, 'create_issue', { ...retry, screenshotPin: pointShotPin }, /A screenshot is required/);
+ for (const page of [undefined, '   ']) {
+  await denied(write, 'create_issue', { ...retry, page, pin: pointPin }, /page URL is required/);
+ }
+ for (const page of ['', '   ']) {
+  const fallback = await call(write, 'create_issue', { title: 'Default page', summary: 'No link', page });
+  assert.equal((await store.report(fallback.id)).page, fallback.url);
+ }
+ await store.updateProject(user, projectId, { visitorFeedback: true });
+ const [cart] = await store.widgetIssues(projectId, 'https://alpha.test/cart');
+ assert.deepEqual(cart.issues.find(item => item.id === pinned.id)?.pin, pointPin);
+ const pinnedDetail = await call(read, 'get_issue', { issue: pinned.url });
+ assert.equal(pinnedDetail.issue.page, 'https://alpha.test/cart');
+ assert.equal(pinnedDetail.issue.environment, 'staging');
+ assert.deepEqual(pinnedDetail.issue.pin, pointPin);
+ assert.deepEqual(pinnedDetail.issue.screenshotPin, pointShotPin);
+ assert.deepEqual(pinnedDetail.issue.viewport, captureViewport);
+ assert.equal(pinnedDetail.issue.hasScreenshot, true);
+ const pinnedImage = await read.callTool({ name: 'get_issue_screenshot', arguments: { issue: pinned.id, version: 1 } });
+ assert.deepEqual(pinnedImage.content, [{ type: 'image', mimeType: 'image/png', data: png }]);
+ const pinnedHtml = await (await fetch(pinned.url, { headers: session })).text();
+ assert.ok(pinnedHtml.includes('Open issue on page'));
+ assert.ok(pinnedHtml.includes('#fieldnotes-pin='));
+ assert.ok(pinnedHtml.includes('screenshot-pin'));
+
+ // Build a >70 KiB valid PNG (>64 KiB read-only payload cap) and pass as wrapped raw base64 with an area marking.
+ const bytes = Buffer.from(png, 'base64');
+ const text = Buffer.from('tEXtComment\0' + 'a'.repeat(75_000));
+ const length = Buffer.alloc(4);
+ length.writeUInt32BE(text.length - 4);
+ const crc = Buffer.alloc(4);
+ crc.writeUInt32BE(crc32(text));
+ const largePng = Buffer.concat([bytes.subarray(0, -12), length, text, crc, bytes.subarray(-12)]).toString('base64');
+ const wrappedLargePng = largePng.match(/.{1,76}/g)!.join('\n');
+ const areaPin = { selector: '.pricing-grid', x: 0.1, y: 0.2, width: 0.45, height: 0.35, signature: 'SECTION:Pricing', scrollContent: true as const };
+ const areaShotPin = { x: 0.15, y: 0.25, width: 0.4, height: 0.3 };
+ const marked = await call(write, 'create_issue', {
+  title: 'Pricing cards overlap',
+  summary: 'Columns collide inside the highlighted region.',
+  page: 'https://alpha.test/pricing',
+  pin: areaPin,
+  screenshot: wrappedLargePng,
+  screenshotPin: areaShotPin,
+  viewport: { width: 1440, height: 900 }
+ });
+ const markedDetail = await call(read, 'get_issue', { issue: marked.id });
+ assert.deepEqual(markedDetail.issue.pin, areaPin);
+ assert.deepEqual(markedDetail.issue.screenshotPin, areaShotPin);
+ assert.deepEqual(markedDetail.issue.viewport, { width: 1440, height: 900 });
+ const markedImage = await read.callTool({ name: 'get_issue_screenshot', arguments: { issue: marked.url } });
+ assert.deepEqual(markedImage.content, [{ type: 'image', mimeType: 'image/png', data: largePng }]);
+ const markedHtml = await (await fetch(marked.url, { headers: session })).text();
+ assert.ok(markedHtml.includes('pin-selection'));
+
+ // Screenshot + screenshotPin without a DOM pin, and DOM pin without a screenshot both work.
+ const shotOnly = await call(write, 'create_issue', {
+  title: 'Mobile spacing',
+  summary: 'Padding looks cramped in this capture.',
+  screenshot: png2,
+  screenshotPin: { x: 0.2, y: 0.3, width: 0.5, height: 0.2 }
+ });
+ const shotOnlyDetail = await call(read, 'get_issue', { issue: shotOnly.id });
+ assert.equal(shotOnlyDetail.issue.pin, null);
+ assert.deepEqual(shotOnlyDetail.issue.screenshotPin, { x: 0.2, y: 0.3, width: 0.5, height: 0.2 });
+ assert.equal(shotOnlyDetail.issue.hasScreenshot, true);
+
+ const pinOnly = await call(write, 'create_issue', {
+  title: 'Header link wraps',
+  summary: 'Add a screenshot after verifying.',
+  page: 'https://alpha.test/about',
+  pin: { selector: 'header nav a', x: 0.3, y: 0.5 }
+ });
+ const pinOnlyDetail = await call(read, 'get_issue', { issue: pinOnly.id });
+ assert.deepEqual(pinOnlyDetail.issue.pin, { selector: 'header nav a', x: 0.3, y: 0.5 });
+ assert.equal(pinOnlyDetail.issue.hasScreenshot, false);
+
+ // Add and update screenshots on existing issues while preserving screenshot version history.
+ await denied(read, 'update_issue_screenshot', { issue: pinOnly.id, screenshot: png });
+ await denied(write, 'update_issue_screenshot', { issue: beta.id, screenshot: png });
+ const v1 = await call(write, 'update_issue_screenshot', {
+  issue: pinOnly.url,
+  screenshot: 'data:image/png;base64,' + png,
+  screenshotPin: { x: 0.25, y: 0.1, width: 0.2, height: 0.08 },
+  viewport: { width: 1024, height: 768 }
+ });
+ assert.deepEqual(v1, { created: true, issueId: pinOnly.id, version: 1, appUrl: pinOnly.url, url: pinOnly.url });
+ const v2 = await call(write, 'update_issue_screenshot', {
+  issue: pinOnly.id,
+  screenshot: png2,
+  screenshotPin: { x: 0.3, y: 0.12 },
+  viewport: { width: 1280, height: 720, scrollX: 0, scrollY: 40 }
+ });
+ assert.deepEqual(v2, { ...v1, version: 2 });
+ const latestShot = await read.callTool({ name: 'get_issue_screenshot', arguments: { issue: pinOnly.id } });
+ assert.deepEqual(latestShot.content, [{ type: 'image', mimeType: 'image/png', data: png2 }]);
+ const firstShot = await read.callTool({ name: 'get_issue_screenshot', arguments: { issue: pinOnly.id, version: 1 } });
+ assert.deepEqual(firstShot.content, [{ type: 'image', mimeType: 'image/png', data: png }]);
+ await denied(read, 'get_issue_screenshot', { issue: pinOnly.id, version: 99 });
+ const updatedDetail = await call(read, 'get_issue', { issue: pinOnly.id });
+ assert.deepEqual(updatedDetail.issue.screenshotPin, { x: 0.3, y: 0.12 });
+ assert.deepEqual(updatedDetail.issue.viewport, { width: 1280, height: 720, scrollX: 0, scrollY: 40 });
+ assert.deepEqual((await store.screenshotHistory(await store.report(pinOnly.id))).map(s => s.version), [2, 1]);
+
+ await t.test('screenshot retries preserve versions, activity and storage even after archival', async () => {
+  const issue = pinned.id;
+  const original = await store.report(issue);
+  assert.equal(original.screenshotVersion, undefined);
+  const authorId = String(user._id);
+  const first = { version: 1, authorId, createdAt: original.createdAt.toISOString(), screenshotPin: pointShotPin, viewport: captureViewport };
+  assert.deepEqual(pinnedDetail.screenshots, [first]);
+  for (const version of [0, -1, 1.5]) {
+   await denied(read, 'get_issue_screenshot', { issue, version }, /at version/);
+  }
+  const update = { issue, screenshot: png2, idempotencyKey: 'second-capture' };
+  const before = await usedBytes();
+  const activity = store.db.collection('reportActivity');
+  const events = () => activity.countDocuments({ ...store.scope, reportId: issue });
+  const initialEvents = await events();
+  const saved = await call(write, 'update_issue_screenshot', update);
+  assert.deepEqual(saved, { created: true, issueId: issue, version: 2, appUrl: pinned.url, url: pinned.url });
+  const event = await activity.findOne({ ...store.scope, reportId: issue, kind: 'screenshot', version: 2 });
+  assert.equal(event?.apiSubmitted, true);
+  const second = { version: 2, authorId, createdAt: event!.createdAt.toISOString(), screenshotPin: null, viewport: null };
+  const detail = await call(read, 'get_issue', { issue });
+  assert.equal(detail.issue.screenshotPin, null);
+  assert.equal(detail.issue.viewport, null);
+  assert.deepEqual(detail.screenshots, [second, first]);
+  const checkRetry = async (current: number, expectedBytes: number) => {
+   assert.deepEqual(await call(write, 'update_issue_screenshot', update), { ...saved, created: false });
+   assert.equal((await store.report(issue)).screenshotVersion, current);
+   assert.equal(await events(), initialEvents + current - 1);
+   assert.equal(await usedBytes(), expectedBytes);
+  };
+  const afterSecond = before + Buffer.byteLength(png2, 'base64');
+  await checkRetry(2, afterSecond);
+  const third = await call(write, 'update_issue_screenshot', { issue, screenshot: png });
+  assert.equal(third.version, 3);
+  await checkRetry(3, afterSecond + bytes.length);
+  for (const [version, data] of [[1, png], [2, png2], [3, png]] as const) {
+   const shot = await read.callTool({ name: 'get_issue_screenshot', arguments: { issue, version } });
+   assert.deepEqual(shot.content, [{ type: 'image', mimeType: 'image/png', data }]);
+  }
+ });
+
+ await t.test('MCP screenshot uploads respect the organization storage limit', async () => {
+  // Run the same tool in-process so the billing override stays local to this test.
+  const access = (await store.authenticateApiKey(writer.token))!;
+  const server = createMcpServer(access, origin);
+  const client = new Client({ name: 'quota-test', version: '1' });
+  const [local, remote] = InMemoryTransport.createLinkedPair();
+  const limitBytes = await usedBytes();
+  const input = { screenshot: 'data:image/png;base64,' + png };
+  try {
+   await server.connect(remote);
+   await client.connect(local);
+   setBillingAdapter({ ...noopBillingAdapter, storageAllowance: async () => ({ limitBytes, planName: 'Test' }) });
+   await assert.rejects(store.updateExternalScreenshot(access.apiKey, user, created.id, input),
+    { status: 409, code: 'STORAGE_LIMIT_EXCEEDED' });
+   await denied(client, 'update_issue_screenshot', { issue: created.id, ...input }, /exceed your organization’s storage limit/);
+   assert.equal(await usedBytes(), limitBytes);
+   assert.equal((await store.report(created.id)).hasScreenshot, false);
+  } finally {
+   setBillingAdapter(null);
+   await client.close();
+   await server.close();
+  }
+ });
+
+ await t.test('MCP rejects malformed PNGs and excessive image dimensions', async () => {
+  const header = (offset: number, value: number, height?: number) => {
+   const copy = Buffer.from(bytes);
+   copy.writeUInt32BE(value, offset);
+   if (height !== undefined) copy.writeUInt32BE(height, 20);
+   copy.writeUInt32BE(crc32(copy.subarray(12, 29)), 29);
+   return copy.toString('base64');
+  };
+  for (const screenshot of [
+   png.slice(0, -1), bytes.subarray(0, 24).toString('base64'),
+   header(8, 12), header(12, 0x49444154), // IDAT instead of IHDR
+   header(16, 0), header(20, 0), header(16, 20001), header(20, 20001), header(16, 10000, 10000)
+  ]) {
+   await denied(write, 'create_issue', { title: 'Invalid image', summary: 'Bad PNG', screenshot }, 'Invalid PNG');
+  }
+ });
+
+ await t.test('MCP rejects zero remaining space and clamps DOMRect rounding at page and image edges', async () => {
+  const base = { title: 'Edge pin', summary: 'Bottom right', page: 'https://alpha.test/edge', screenshot: png };
+  const edge = { x: 1, y: 1, width: 1e-17, height: 1e-17 };
+  await denied(write, 'create_issue', { ...base, pin: { selector: '#x', ...edge } }, /within element bounds/);
+  await denied(write, 'create_issue', { ...base, screenshotPin: edge }, /within screenshot bounds/);
+  const area = { x: 0.2, y: 0.3, width: 0.8 + 5e-7, height: 0.7 + 5e-7 };
+  const clamped = { ...area, width: 1 - area.x, height: 1 - area.y };
+  const result = await call(write, 'create_issue', { ...base, pin: { selector: '#x', ...area }, screenshotPin: area });
+  const stored = await store.report(result.id);
+  assert.deepEqual(stored.pin, { selector: '#x', ...clamped });
+  assert.deepEqual(stored.screenshotPin, clamped);
+ });
+
+ await t.test('screenshot updates validate capture metadata, origin and file ownership', async () => {
+  const update = { issue: pinOnly.id, screenshot: png };
+  await denied(write, 'update_issue_screenshot', { ...update, screenshot: 'AAAA' }, 'Invalid PNG');
+  await denied(write, 'update_issue_screenshot', { ...update, screenshotPin: { x: 0.8, y: 0, width: 0.3, height: 0.1 } }, /within screenshot bounds/);
+  await denied(write, 'update_issue_screenshot', { ...update, viewport: { width: 800, height: 600, scrollY: 1 } }, /both scrollX and scrollY/);
+  await denied(write, 'update_issue_screenshot', { ...update, issue: 'https://other.test/inbox/' + pinOnly.id }, /Provide a pindrop issue ID/);
+  const file = await store.db.collection('reports').insertOne({
+   ...store.scope, projectId, fileFeedback: { fileId: '0123456789abcdef01234567' }, title: 'File feedback'
+  });
+  await denied(write, 'update_issue_screenshot', { ...update, issue: String(file.insertedId) }, /updated from the file viewer/);
+ });
+
+ // Reject invalid pin, marking, viewport, and screenshot combinations.
+ const oversizedPng = Buffer.concat([Buffer.from(png, 'base64')], 2 * 1024 * 1024 + 1).toString('base64');
+ for (const [invalid, expected] of [
+  [{ title: 'Pin without page', summary: 'Missing URL.', pin: { selector: '#x', x: 0.5, y: 0.5 } }, /page URL is required/],
+  [{ title: 'Pin on file URL', summary: 'Local file.', page: 'file:///tmp/a.pdf', pin: { selector: '#x', x: 0.5, y: 0.5 } }, /page URL is required/],
+  [{ title: 'Half area pin', summary: 'Missing height.', page: 'https://alpha.test', pin: { selector: '#x', x: 0.5, y: 0.5, width: 0.2 } }, /both width and height/],
+  [{ title: 'Overflow area pin', summary: 'Out of bounds.', page: 'https://alpha.test', pin: { selector: '#x', x: 0.8, y: 0.2, width: 0.3, height: 0.2 } }, /within element bounds/],
+  [{ title: 'ScrollContent point', summary: 'Not an area.', page: 'https://alpha.test', pin: { selector: '#x', x: 0.5, y: 0.5, scrollContent: true } }, /scrollContent is only valid/],
+  [{ title: 'Pin without shot', summary: 'No screenshot.', screenshotPin: { x: 0.5, y: 0.5 } }, /screenshot is required/],
+  [{ title: 'Overflow shot mark', summary: 'Out of bounds.', screenshot: png, screenshotPin: { x: 0.7, y: 0.7, width: 0.4, height: 0.2 } }, /within screenshot bounds/],
+  [{ title: 'Half scroll', summary: 'Missing scrollY.', viewport: { width: 800, height: 600, scrollX: 10 } }, /both scrollX and scrollY/],
+  [{ title: 'JPEG shot', summary: 'Wrong MIME.', screenshot: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==' }, /PNG screenshot too large or invalid/],
+  [{ title: 'Truncated PNG', summary: 'Too short.', screenshot: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64') }, /Invalid PNG/],
+  [{ title: 'Too big PNG', summary: 'Over 2 MiB.', screenshot: oversizedPng }, /Invalid PNG/],
+ ] as const) {
+  await denied(write, 'create_issue', invalid, expected);
+ }
 
  await store.revokeApiKey(user, String(reader.key._id));
  assert.equal((await post(auth)).status, 401);
@@ -363,6 +648,8 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   assert.deepEqual(await list(session), []);
   await approveCreator(store, 'other@example.test');
   const separate = store.forOrganization(await store.organizations.create('other@example.test', 'Other team'));
+  const outside = await separate.db.collection('reports').insertOne({ ...separate.scope, title: 'Private issue' });
+  await denied(all, 'update_issue_screenshot', { issue: String(outside.insertedId), screenshot: png }, 'Report not found');
   assert.deepEqual(await separate.listMcpKeys(member.user), []);
   await assert.rejects(separate.createApiKey(member.user, { name: 'Outside team' }, 'personal'), /membership required/);
   await assert.rejects(separate.revokeMcpKey(member.user, key._id), /not found/);

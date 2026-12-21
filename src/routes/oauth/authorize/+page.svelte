@@ -36,7 +36,7 @@
    <label class="visitor-toggle"><input type="checkbox" name="issues:read" bind:checked={read} /> Read issues, comments and screenshots</label>
   {/if}
   {#if data.scopes.includes('issues:write')}
-   <label class="visitor-toggle"><input type="checkbox" name="issues:write" bind:checked={write} /> Create issues and post comments as you</label>
+   <label class="visitor-toggle"><input type="checkbox" name="issues:write" bind:checked={write} /> Create issues, update screenshots, and post comments as you</label>
   {/if}
   <p>Access lasts 30 days. Disconnect the app anytime in Settings → MCP access.</p>
   {#if !data.projects.length}<p>Create a project in pindrop before connecting.</p>{/if}
