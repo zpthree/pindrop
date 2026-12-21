@@ -35,10 +35,14 @@
   <h1>Access requests</h1>
   <button class="secondary" disabled={$action.busy} onclick={() => invalidate('app:access-requests')}>Refresh</button>
  </div>
- <p class="section-lead">Only you can approve new organizations. Each address must be verified at sign-in. Unused approvals can be revoked here.</p>
+ {#if data.signup}
+  <p class="section-lead">New teams can subscribe directly. They no longer need your approval.</p>
+ {:else}
+  <p class="section-lead">Only you can approve new organizations. Each address must be verified at sign-in. Unused approvals can be revoked here.</p>
+ {/if}
  <p class="usage"><strong>{data.organizations}</strong> {data.organizations === 1 ? 'organization' : 'organizations'} · <strong>{data.members}</strong> {data.members === 1 ? 'member' : 'members'} across the site</p>
  <FormMessages error={$action.error} notice={$action.notice} />
- {#if data.requests.length}
+ {#if !data.signup && data.requests.length}
   <div class="settings-list">
    {#each data.requests as request (request._id)}
     <div class="settings-list-row">
@@ -58,7 +62,7 @@
    {/each}
   </div>
   <Pagination label="Access requests" current={data.pageNumber} total={data.total} pageSize={data.limit} />
- {:else}
+ {:else if !data.signup}
   <p class="muted">No pending requests or unused approvals.</p>
  {/if}
 </section>

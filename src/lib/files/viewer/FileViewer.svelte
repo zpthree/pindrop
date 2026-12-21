@@ -59,6 +59,7 @@
  export let mediaSource: ViewerMediaSource;
  export let user: ({ _id: string; email: string; name?: string; role?: string; username?: string; avatarUrl?: string | null; guest?: boolean } & Record<string, any>) | null = null;
  export let siteOwner = false;
+ export let showBilling = false;
  export let backHref = '';
  export let backLabel = '';
  export let breadcrumbs: { label: string; href?: string; title?: string }[] = [];
@@ -1234,7 +1235,7 @@
   <div class="header-right">
    {@render headerActions?.()}
    {#if user}
-    <ProfileMenu {user} {siteOwner} />
+    <ProfileMenu {user} {siteOwner} {showBilling} />
    {/if}
   </div>
  </header>

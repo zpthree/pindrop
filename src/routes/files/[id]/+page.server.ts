@@ -2,7 +2,7 @@ import { error, fail } from '@sveltejs/kit';
 import { DEFAULT_BRANDING } from '#lib/branding.ts';
 import type { ProofFileRevision } from '#lib/file-feedback.ts';
 import { classifyFile } from '#lib/files/registry.ts';
-import { isSiteOwner } from '#lib/server/organizations.ts';
+import { isSiteOwner, requiresSubscription } from '#lib/server/organizations.ts';
 import { filePinInput, Problem, reviewEmailHint, textInput } from '#lib/server/policy.ts';
 import { presentUser } from '#lib/server/store.ts';
 import { readUpload, uploadPageUrl } from '#lib/server/uploads.ts';
@@ -38,6 +38,7 @@ export const load: PageServerLoad = async (event) => {
    branding,
    user: presentUser(user),
    siteOwner,
+   showBilling: organization.role === 'admin' && requiresSubscription(organization.id),
    organization,
    file: detail.file,
    history: detail.history,
@@ -74,6 +75,7 @@ export const load: PageServerLoad = async (event) => {
   branding,
   user: null as (ReturnType<typeof presentUser> & { _id: string }) | null,
   siteOwner: false,
+  showBilling: false,
   organization: null as { id: string; name?: string; role?: string } | null,
   file: {
    _id: id,

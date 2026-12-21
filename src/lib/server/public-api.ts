@@ -357,7 +357,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       '400':{description:'Validation error'},
       '401':{description:'Invalid or missing API key'},
       '403':{description:'Missing issues:write scope or project restriction'},
-      '409':{description:'Missing required approvals to resolve'}
+      '409':{description:'Missing required approvals to resolve, or the screenshot would exceed organization storage (STORAGE_LIMIT_EXCEEDED)'}
      }
     }
    },

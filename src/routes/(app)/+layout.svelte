@@ -64,6 +64,10 @@
    const startedWith = loadedCount;
    try {
     const response = await fetch('/api/notifications/unread-count');
+    if (response.status === 402) {
+     location.replace('/billing?next=' + encodeURIComponent(location.pathname + location.search));
+     return;
+    }
     if (!response.ok) return;
     const payload = await response.json();
     if (startedWith !== loadedCount) return;
@@ -123,7 +127,7 @@
     {/if}
    </svelte:fragment>
    <NotificationBell unreadCount={unreadNotifications} active={view === 'notifications'} />
-   <ProfileMenu {user} siteOwner={data.siteOwner} active={view === 'settings'} />
+   <ProfileMenu {user} showBilling={data.showBilling} siteOwner={data.siteOwner} active={view === 'settings'} />
   </AppHeader>
 
   <main class="content" class:list-content={isFeedbackList || isProofsList || view === 'projects' || view === 'folders'} class:settings-content={view === 'settings'}>

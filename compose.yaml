@@ -12,6 +12,8 @@ services:
       AUTH_CODE_SECRET: ${AUTH_CODE_SECRET:?Set a private auth code pepper of at least 32 bytes}
       APP_ORIGIN: ${APP_ORIGIN:?Set canonical HTTPS origin}
       ORIGIN: ${APP_ORIGIN:?Set canonical HTTPS origin}
+      SITE_ORIGIN: ${SITE_ORIGIN:-}
+      BILLING_ADAPTER: ${BILLING_ADAPTER:-}
       MONGODB_URI: ${MONGODB_URI:-mongodb://pindrop:${MONGO_APP_PASSWORD}@mongo:27017/${MONGODB_DATABASE:-internal_feedback}}
       MONGODB_DATABASE: ${MONGODB_DATABASE:-internal_feedback}
       # Only used when migrating a database that predates organizations.

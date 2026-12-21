@@ -1,26 +1,8 @@
-import { json } from '@sveltejs/kit';
+import { binaryAssetResponse, handleAssetError } from '#lib/server/asset-http.ts';
 import type { RequestHandler } from './$types';
 import { workspaceUser } from '#lib/server/uploads.ts';
 import { requestGate } from '#lib/server/security.ts';
 import { Problem } from '#lib/server/policy.ts';
-
-const BASE_HEADERS: Record<string, string> = {
- 'Cache-Control': 'no-store',
- 'X-Content-Type-Options': 'nosniff',
- 'Referrer-Policy': 'no-referrer'
-};
-
-function handleError(cause: unknown): Response {
- if (cause instanceof Problem) {
-  return json({ error: cause.message }, { status: cause.status, headers: BASE_HEADERS });
- }
- if (cause && typeof cause === 'object' && 'status' in cause && 'body' in cause) {
-  const status = Number((cause as { status: number }).status) || 500;
-  const body = (cause as { body?: { message?: string } }).body;
-  return json({ error: body?.message || 'Request failed' }, { status, headers: BASE_HEADERS });
- }
- return json({ error: 'Service unavailable; check private server configuration' }, { status: 503, headers: BASE_HEADERS });
-}
 
 export const GET: RequestHandler = async (event) => {
  try {
@@ -31,18 +13,8 @@ export const GET: RequestHandler = async (event) => {
   if (!/^[a-f0-9]{24}$/.test(id)) throw new Problem(404, 'Avatar not found');
   const avatar = await store.getUserAvatar(id);
   if (!avatar) throw new Problem(404, 'Avatar not found');
-  return new Response(new Uint8Array(avatar.bytes), {
-   status: 200,
-   headers: {
-    'Content-Type': avatar.type,
-    'Content-Disposition': 'inline',
-    'Content-Security-Policy': "default-src 'none'; sandbox",
-    'X-Content-Type-Options': 'nosniff',
-    'Referrer-Policy': 'no-referrer',
-    'Cache-Control': 'private, no-store'
-   }
-  });
+  return binaryAssetResponse(avatar);
  } catch (cause) {
-  return handleError(cause);
+  return handleAssetError(cause);
  }
 };

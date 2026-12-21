@@ -539,6 +539,7 @@
  {mediaSource}
  user={data.user}
  siteOwner={data.siteOwner}
+ showBilling={data.showBilling}
  {breadcrumbs}
  {reports}
  history={data.history}
