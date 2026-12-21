@@ -1391,6 +1391,11 @@ export class Store {
   }
   return this.addComment(author,id,body,{apiSubmitted:true,unverifiedAuthor:input.author!=null});
  }
+ async updateExternalScreenshot(apiKey:ApiKey,creator:User,id:string,input:Record<string,unknown>){
+  await this.externalIssue(apiKey,id);
+  const saved=await this.updateScreenshot(creator,id,input,'mcp');
+  return 'created' in saved?saved:{...saved,created:true};
+ }
  async createReport(user:User|(()=>Promise<User>),input:any) {
   const projectId=textInput(input.projectId,'project ID',24);await this.project(projectId);
   let fileFeedback:Record<string,unknown>|undefined;
@@ -2352,7 +2357,7 @@ export class Store {
   if(pageNumber!==undefined||!['image','video'].includes(kind))throw new Problem(400,'Invalid file screenshot source');
   return source;
  }
- async updateScreenshot(user:User,id:string,input:Record<string,unknown>,source:'extension'|'widget'|'files') {
+ async updateScreenshot(user:User,id:string,input:Record<string,unknown>,source:'extension'|'widget'|'files'|'mcp') {
   if(user.guest)throw new Problem(403,'Account required');
   if(source==='widget'){
    const report=await this.report(id);
@@ -2363,6 +2368,7 @@ export class Store {
     await this.visitorProject(report.projectId);
    }
   }
+  const externalId=source==='mcp'&&input.externalId!==undefined?textInput(input.externalId,'externalId',200):undefined;
   const {undoVersion}=input;
   const undo=undoVersion!==undefined;
   const capture=screenshotInput(input);
@@ -2379,10 +2385,19 @@ export class Store {
   for(;;){
    const report=await reports.findOne(filter);
    if(!report)throw new Problem(404,'Report not found');
-   if((undo||input.screenshotSource!==undefined)&&(source==='extension'||!report.fileFeedback)){
+   if(source==='mcp'&&report.fileFeedback)throw new Problem(400,'File feedback screenshots must be updated from the file viewer.');
+   if(externalId){
+    if(report.screenshotExternalId===externalId)return {...currentScreenshot(report),created:false};
+    const priorMatch=await history.findOne<ReturnType<typeof currentScreenshot>>(
+     {...this.scope,reportId:id,externalId},
+     {projection:{_id:0,version:1,authorId:1,createdAt:1,screenshotPin:1,screenshotSource:1,viewport:1}}
+    );
+    if(priorMatch)return {...priorMatch,created:false};
+   }
+   if((undo||input.screenshotSource!==undefined)&&(source==='extension'||source==='mcp'||!report.fileFeedback)){
     throw new Problem(403,'File feedback required');
    }
-   checkRecapture(report,capture);
+   checkRecapture(report,capture,source);
    const screenshotSource=input.screenshotSource===undefined?null:await this.screenshotSource(report,input.screenshotSource);
    const original=report.fileFeedback;
    const samePage=!screenshotSource||(screenshotSource.fileId===original.fileId&&
@@ -2403,19 +2418,21 @@ export class Store {
    const version=(previous?.version??0)+1;
    const createdAt=new Date();
    const update={
-    ...image,screenshotVersion:version,screenshotCreatedAt:createdAt,screenshotAuthorId:authorId
+    ...image,screenshotExternalId:externalId??null,screenshotVersion:version,screenshotCreatedAt:createdAt,screenshotAuthorId:authorId
    };
    const result=await withStorage(this,image.screenshot?.length()??0,async()=>{
     if(previous){
      const key={...this.scope,reportId:id,version:previous.version};
-     await retryUpsert(()=>history.updateOne(key,{$setOnInsert:{...previous,screenshot:report.screenshot}},{upsert:true}));
+     await retryUpsert(()=>history.updateOne(key,{$setOnInsert:{
+      ...previous,screenshot:report.screenshot,...(report.screenshotExternalId?{externalId:report.screenshotExternalId}:{})
+     }},{upsert:true}));
     }
     const updated=await reports.updateOne({...filter,screenshotVersion:report.screenshotVersion??null},
      {$set:update,$max:{updatedAt:createdAt}});
     return updated.matchedCount?updated:null;
    });
    if(!result)continue;
-   await this.db.collection('reportActivity').insertOne({...this.scope,reportId:id,kind:'screenshot',version,authorId,createdAt});
+   await this.db.collection('reportActivity').insertOne({...this.scope,reportId:id,kind:'screenshot',version,authorId,createdAt,...(source==='mcp'?{apiSubmitted:true}:{})});
    return currentScreenshot(update);
   }
  }

@@ -49,17 +49,28 @@ export async function authenticateApiRequest(root:Store,request:Request,getClien
 }
 
 export async function readBoundedText(request:Request,maxBytes:number){
+ const tooLarge=()=>new Problem(413,`Payload too large (${maxBytes} bytes max)`,'PAYLOAD_TOO_LARGE');
+ const contentLength=Number(request.headers.get('content-length'));
+ if(Number.isFinite(contentLength)&&contentLength>maxBytes)throw tooLarge();
  const reader=request.body?.getReader();
  let total=0;
  const chunks:Uint8Array[]=[];
  if(reader){
-  while(true){
-   const {done,value}=await reader.read();
-   if(done)break;
-   total+=value.length;
-   if(total>maxBytes){await reader.cancel().catch(()=>{});throw new Problem(413,`Payload too large (${maxBytes} bytes max)`,'PAYLOAD_TOO_LARGE');}
-   chunks.push(value);
+  try{
+   while(true){
+    const {done,value}=await reader.read();
+    if(done)break;
+    total+=value.length;
+    if(total>maxBytes)break;
+    chunks.push(value);
+   }
+  }catch(error){
+   if(typeof error==='object'&&error!==null&&'status' in error&&error.status===413)throw tooLarge();
+   throw error;
+  }finally{
+   reader.releaseLock();
   }
+  if(total>maxBytes)throw tooLarge();
  }
  return Buffer.concat(chunks).toString();
 }

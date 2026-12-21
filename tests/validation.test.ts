@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {pdfPinInput, canonicalPage, strictOrigin, pinInput, requireAdmin, reportFilter, reviewEmailHint, visitorEnvironment, feedbackViewInput} from '../src/lib/server/policy.js';
+import {pdfPinInput, canonicalPage, strictOrigin, pinInput, screenshotPinInput, requireAdmin, reportFilter, reviewEmailHint, visitorEnvironment, feedbackViewInput} from '../src/lib/server/policy.js';
 test('strict origins and canonical page identity preserve query and drop hash; pins bounded; roles and filters',()=>{
  assert.equal(canonicalPage('https://EXAMPLE.test:443/path?x=1#pin'),'https://example.test/path?x=1');
  assert.equal(strictOrigin('https://example.test'),'https://example.test');
@@ -69,4 +69,10 @@ test('reviewEmailHint preserves unencoded plus signs and rejects invalid emails'
  assert.equal(reviewEmailHint(new URL('https://example.test/join/abc?email=not-an-email')),'');
  assert.equal(reviewEmailHint(new URL('https://example.test/join/abc?email=%ZZ')),'');
  assert.equal(reviewEmailHint(new URL('https://example.test/join/abc')),'');
+});
+
+test('selection bounds reject positive sizes at the edge even when addition rounds to one', () => {
+ const area = { x: 1, y: 1, width: 1e-17, height: 1e-17 };
+ assert.throws(() => pinInput({ selector: '#target', ...area }), /Invalid selection bounds/);
+ assert.throws(() => screenshotPinInput(area), /Invalid selection bounds/);
 });
