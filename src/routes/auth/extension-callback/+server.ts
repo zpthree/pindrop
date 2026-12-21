@@ -28,6 +28,10 @@ async function authorize({url,cookies,setHeaders,request}:RequestEvent){
   if(request.method==='POST')error(401);
   redirect(303,identity?sessionDestination(next,true):'/login?next='+encodeURIComponent(next));
  }
+ if(!await root.organizations.hasAccess(identity.active.id)){
+  if(request.method==='POST')error(402,'An active subscription is required.');
+  redirect(303,'/billing?next='+encodeURIComponent(next));
+ }
  return {root,user:identity.user,organizationId:identity.active.id,workspace:identity.active.name};
 }
 

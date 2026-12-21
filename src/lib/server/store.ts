@@ -11,6 +11,8 @@ import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {commentImageUrlFor,validateCommentImage} from './comment-images.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
 import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAccess} from './extension-access.js';
+import { withStorage } from './storage.js';
+import { isDuplicateKey, retryUpsert } from './mongo.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
 import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, filePinInput, fileMetaInput, fileSyncEntriesInput, requireAdmin, reportFilter, isStatus, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, feedbackViewInput, type ApiKeyScope, type FeedbackView } from './policy.js';
 import { proofFileHistory, indexProofRevisions, type ProofFileRevision, type FileScreenshotSource, type FileSourceKind, fileNameOf, parentFolderOf, projectFilePageUrl, SHA256_RE, type FileRevisionRecord, type SyncSummary } from '../file-feedback.js';
@@ -19,15 +21,6 @@ import { connectionKey } from '../files/handles-db.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
 import { type Db, ObjectId, Binary } from 'mongodb';
 import { checkRecapture, currentScreenshot, screenshotInput } from './screenshots.js';
-// A competing insert may win the first upsert on a unique key. Only retry
-// duplicate-key errors, so an ambiguous write can never double-charge a rate.
-async function retryUpsert<T>(write:()=>Promise<T>):Promise<T>{
- try{return await write();}
- catch(cause){
-  if((cause as {code?:number})?.code!==11000)throw cause;
-  return write();
- }
-}
 
 export const hash = (value:string) => createHash('sha256').update(value).digest('hex');
 export const secret = () => randomBytes(32).toString('base64url');
@@ -174,6 +167,7 @@ export class Store {
    this.db.collection('proofComments').createIndex({organizationId:1,proofId:1,parentId:1,createdAt:-1,_id:-1}),
    this.db.collection('proofComments').createIndex({organizationId:1,proofId:1,changeRequired:1,changeResolvedAt:1},{partialFilterExpression:{changeRequired:true,deletedAt:null}}),
    this.db.collection('proofActivity').createIndex({organizationId:1,proofId:1,createdAt:-1,_id:-1}),
+   this.db.collection('uploads').createIndex({organizationId:1}),
    this.db.collection('commentImages').createIndex({organizationId:1,createdAt:-1,_id:-1}),
    this.db.collection('folderConnections').createIndex({organizationId:1,projectId:1,proofId:1,createdAt:-1}),
    this.db.collection('folderConnections').createIndex({organizationId:1,createdAt:-1}),
@@ -344,7 +338,7 @@ export class Store {
   const {type,width,height}=validateCommentImage(bytes);
   const name=(rawName||'').replace(/[\x00-\x1f\x7f]/g,'').trim().slice(0,200);
   const _id=new ObjectId();
-  await this.db.collection('commentImages').insertOne({
+  await withStorage(this,bytes.length,()=>this.db.collection('commentImages').insertOne({
    ...this.scope,
    _id,
    bytes:new Binary(bytes),
@@ -355,7 +349,7 @@ export class Store {
    ...(name?{name}:{}),
    createdBy:String(user._id),
    createdAt:new Date()
-  });
+  }));
   const id=String(_id);
   return {id,url:commentImageUrlFor(id),type,size:bytes.length,width,height};
  }
@@ -691,10 +685,12 @@ export class Store {
   await this.db.collection('invitations').updateOne({...this.scope,_id:oid(id)},{$push:{deliveries:{email,status,at:new Date()}}} as any);
  }
  async invitation(token:string) {
-  return this.db.collection('invitations').findOne({
+  const invite=await this.db.collection('invitations').findOne({
    hash:hash(token),revokedAt:{$exists:false},
    $or:[{expiresAt:{$gt:new Date()}},{kind:'review',reviewMode:{$in:['guide','files']},expiresAt:{$type:'null'}}]
   });
+  if(!invite||!await this.organizations.hasAccess(invite.organizationId))return null;
+  return invite;
  }
  private async visitorUser(email:string,name:unknown){
   if(email.endsWith('@guest.invalid'))throw new Problem(400,'Invalid email');
@@ -740,7 +736,7 @@ export class Store {
  }
  async visitorProject(id:string){
   const project=await this.db.collection('projects').findOne({_id:oid(id),visitorFeedback:true});
-  if(!project)throw new Problem(404,'Visitor feedback is not available for this project');return project;
+  if(!project||!await this.organizations.hasAccess(project.organizationId))throw new Problem(404,'Visitor feedback is not available for this project');return project;
  }
  async widgetIssues(id:string,currentPage:string){
   const project=await this.visitorProject(id);
@@ -948,6 +944,7 @@ export class Store {
  }
  async portalExtensionCode(user:User,projectId:string) {
   if(user.guest||!await this.organizations.role(this.organizationId,user.email))throw new Problem(403,'Workspace sign-in required');
+  if(!await this.organizations.hasAccess(this.organizationId))throw new Problem(402,'An active subscription is required.','SUBSCRIPTION_REQUIRED');
   await this.project(projectId);
   const token=secret(),expiresAt=new Date(Date.now()+7*86400e3);
   const invitation=await this.db.collection('invitations').insertOne({...this.scope,kind:'portal',hash:hash(token),projectId,rules:[user.email],createdBy:String(user._id),createdAt:new Date(),expiresAt});
@@ -973,6 +970,7 @@ export class Store {
   if(!challenge)return null;
   const invite=await this.db.collection('invitations').findOne({_id:challenge.invitationId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
   if(!invite||!grantsExtensionAccess(invite)||!approvedExtensionEmail(email,invite.rules))return null;
+  if(!await this.organizations.hasAccess(invite.organizationId))return null;
   if(invite.kind==='portal'&&!await this.organizations.role(invite.organizationId,email))return null;
   const user=await this.verifiedUser(email,'member');
   const token=secret(),id=new ObjectId();
@@ -991,6 +989,7 @@ export class Store {
   if(!device?.invitationId)return null;
   const invite=await this.db.collection('invitations').findOne({_id:device.invitationId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
   if(!invite||invite.organizationId!==device.organizationId)return null;
+  if(!await this.organizations.hasAccess(device.organizationId))return null;
   if(invite.kind==='portal'&&!await this.organizations.role(device.organizationId,device.email))return null;
   return invite.projectId===device.projectId&&grantsExtensionAccess(invite)&&approvedExtensionEmail(device.email,invite.rules)?device:null;
  }
@@ -1137,6 +1136,7 @@ export class Store {
   if(!creator||creator.guest||creator.mergedInto)return null;
   const role=await this.organizations.role(apiKey.organizationId,creator.email);
   if(!role||(!personal&&!oauth&&role!=='admin'))return null;
+  if(!await this.organizations.hasAccess(apiKey.organizationId))throw new Problem(402,'An active subscription is required.','SUBSCRIPTION_REQUIRED');
   const user={...await this.ensureProfile(creator),role};
   apiKey.lastUsedAt=now;
   const touch=keys.updateOne({_id:apiKey._id},{$max:{lastUsedAt:now}});
@@ -1309,9 +1309,9 @@ export class Store {
   report.reporterId=String(reporterUser._id);
   report.feedbackNumber=await this.nextFeedbackNumber(projectId,page);
   try{
-   await this.db.collection('reports').insertOne({...report,...(screenshot?{screenshot}:{})});
+   await withStorage(this,screenshot?.length()??0,()=>this.db.collection('reports').insertOne({...report,...(screenshot?{screenshot}:{})}));
   }catch(error){
-   if((error as {code?:number}).code===11000&&externalId){
+   if(isDuplicateKey(error)&&externalId){
     const existing=await this.db.collection('reports').findOne({...this.scope,projectId,externalId},{projection:{screenshot:0}});
     if(existing)return {report:presentReport(existing),created:false};
    }
@@ -1492,9 +1492,9 @@ export class Store {
    :await this.nextFeedbackNumber(projectId,page);
   // Binary is embedded in the same bounded document: report and screenshot are atomic.
   try{
-   await this.db.collection('reports').insertOne({...report,...(clientMutationId?{clientMutationId}:{}),...(screenshot?{screenshot}:{})});
+   await withStorage(this,screenshot?.length()??0,()=>this.db.collection('reports').insertOne({...report,...(clientMutationId?{clientMutationId}:{}),...(screenshot?{screenshot}:{})}));
   }catch(error){
-   if((error as {code?:number}).code===11000&&clientMutationId){
+   if(isDuplicateKey(error)&&clientMutationId){
     const existing=await this.db.collection('reports').findOne({...this.scope,projectId,clientMutationId},{projection:{screenshot:0}});
     if(existing)return presentReport(existing);
    }
@@ -2400,18 +2400,21 @@ export class Store {
      screenshotPin:prior.screenshotPin??null,viewport:prior.viewport??null};
    }
    const previous=report.screenshot ? currentScreenshot(report) : null;
-   if(previous){
-    const key={...this.scope,reportId:id,version:previous.version};
-    await retryUpsert(()=>history.updateOne(key,{$setOnInsert:{...previous,screenshot:report.screenshot}},{upsert:true}));
-   }
    const version=(previous?.version??0)+1;
    const createdAt=new Date();
    const update={
     ...image,screenshotVersion:version,screenshotCreatedAt:createdAt,screenshotAuthorId:authorId
    };
-   const result=await reports.updateOne({...filter,screenshotVersion:report.screenshotVersion??null},
-    {$set:update,$max:{updatedAt:createdAt}});
-   if(!result.matchedCount)continue;
+   const result=await withStorage(this,image.screenshot?.length()??0,async()=>{
+    if(previous){
+     const key={...this.scope,reportId:id,version:previous.version};
+     await retryUpsert(()=>history.updateOne(key,{$setOnInsert:{...previous,screenshot:report.screenshot}},{upsert:true}));
+    }
+    const updated=await reports.updateOne({...filter,screenshotVersion:report.screenshotVersion??null},
+     {$set:update,$max:{updatedAt:createdAt}});
+    return updated.matchedCount?updated:null;
+   });
+   if(!result)continue;
    await this.db.collection('reportActivity').insertOne({...this.scope,reportId:id,kind:'screenshot',version,authorId,createdAt});
    return currentScreenshot(update);
   }

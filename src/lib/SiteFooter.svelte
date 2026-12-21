@@ -1,28 +1,33 @@
 <script lang="ts">
  import './marketing.css';
+ import { page } from '$app/state';
  import BrandMark from './BrandMark.svelte';
  import type { PublicBranding } from './branding';
 
  export let branding: PublicBranding | undefined = undefined;
- export let marketing = false;
  export let embedded = false;
+ export let siteOrigin: string | null | undefined = undefined;
+
+ $: resolvedSiteOrigin = siteOrigin !== undefined ? siteOrigin : (page.data.siteOrigin as string | null | undefined) ?? null;
 </script>
 
-<footer class="marketing-bar dashed-divider" class:compact={!marketing} class:embedded>
+<footer class="marketing-bar dashed-divider compact" class:embedded>
  <div class="bar-inner">
-  {#if !embedded || marketing || branding}
+  {#if !embedded || branding}
    <div class="identity">
-    {#if marketing || branding}
-     <a class="footer-brand" href={marketing ? '/' : '/inbox'}><BrandMark {branding} size="sm" /></a>
+    {#if branding}
+     <a class="footer-brand" href="/inbox"><BrandMark {branding} size="sm" /></a>
     {/if}
     {#if !embedded}<span>Created by <a href="https://zachpatrick.com/" target="_blank" rel="noopener noreferrer">Zach Patrick</a></span>{/if}
    </div>
   {/if}
   <nav aria-label="Footer">
-   <div class="legal">
-    <a href="/privacy" target={embedded ? '_blank' : undefined} rel="noreferrer">Privacy Policy</a>
-    <a href="/terms" target={embedded ? '_blank' : undefined} rel="noreferrer">Terms and Conditions</a>
-   </div>
+   {#if resolvedSiteOrigin}
+    <div class="legal">
+     <a href={resolvedSiteOrigin + '/privacy'} target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+     <a href={resolvedSiteOrigin + '/terms'} target="_blank" rel="noopener noreferrer">Terms and Conditions</a>
+    </div>
+   {/if}
    <slot />
   </nav>
  </div>
@@ -42,11 +47,6 @@
  .footer-brand {max-width:100%}
  .compact .footer-brand {color:var(--fn-ink);font-size:15px}
  .embedded {background:white}
- :global(.landing) footer {padding-block:clamp(30px,3.6vw,49px);font:520 clamp(13px,1.21vw,16px)/1.35 'DM Sans Variable',sans-serif}
- :global(.landing) footer::after {content:none}
- :global(.landing) .footer-brand {font-size:clamp(17px,1.7vw,23px)}
- :global(.landing) .identity span {font-size:.93em;font-weight:430}
- :global(.landing) .identity span a {font-weight:inherit}
  @media(max-width:860px) {
   .bar-inner {flex-direction:column}
   .identity, nav {justify-content:center}
@@ -55,6 +55,5 @@
   .identity {flex-direction:column}
   nav {font-size:13px;column-gap:16px}
   .legal {width:100%}
-  :global(.landing) .identity {flex-direction:row;justify-content:space-between;width:100%}
  }
 </style>

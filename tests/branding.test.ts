@@ -218,8 +218,8 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
   assert.equal(servedFavicon.headers.get('content-type'), 'image/svg+xml');
   assert.match(servedFavicon.headers.get('content-security-policy') || '', /default-src 'none'; sandbox/);
 
-  // Shared sign-in and marketing pages must not inherit any organization branding.
-  for (const path of ['/', '/login?login=inert', '/style-guide', '/privacy', '/chrome-extension-privacy', '/terms']) {
+  // Shared sign-in and request-access pages must not inherit any organization branding.
+  for (const path of ['/login?login=inert', '/request-access']) {
    const html = await (await fetch(origin + path, { headers: adminJson })).text();
    assert.ok(html.includes('pindrop'));
    for (const value of ['Acme', '--fn-accent:#2563eb', withLogo.logoUrl, withFavicon.faviconUrl]) assert.ok(!html.includes(value));

@@ -221,16 +221,17 @@ test('church team only sees its website, including direct URLs, API keys and fil
    method:'POST', headers: { ...owner, Origin: origin, 'Content-Type':'application/octet-stream' }, body: Buffer.from(png,'base64')
   })).json();
   assert.ok(file.id, file.error || file.message);
-  for (const headers of [{}, owner]) {
-   const home = await request(headers, '/');
-   assert.equal(home.status, 200);
-   const html = await home.text();
-   assert.match(html, /pindrop/);
-   assert.match(html, /href="\/login"/);
-   assert.match(html, /aria-label="Read note 1 about the grocery basket illustration"/);
-   assert.match(html, /aria-label="Read note 2 about the Shop now button"/);
-   assert.doesNotMatch(html, /Office secrets|Confidential issue|Private Office Brand|owner@shared.test|Original workspace/);
-  }
+  const guestHome = await request({}, '/');
+  assert.equal(guestHome.status, 303);
+  assert.equal(guestHome.headers.get('location'), '/login');
+  const ownerHome = await request(owner, '/');
+  assert.equal(ownerHome.status, 303);
+  assert.equal(ownerHome.headers.get('location'), '/inbox');
+  const accessPage = await request({}, '/request-access');
+  assert.equal(accessPage.status, 200);
+  const accessHtml = await accessPage.text();
+  assert.match(accessHtml, /Request/);
+  assert.doesNotMatch(accessHtml, /Office secrets|Confidential issue|Private Office Brand|owner@shared.test|Original workspace/);
 
   const createRequest = async (email: string) => {
    await api({}, 'access-requests', 'POST', {email});

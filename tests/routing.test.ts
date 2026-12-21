@@ -5,15 +5,25 @@ import {MongoMemoryServer} from 'mongodb-memory-server';
 import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store} from '../src/lib/server/store.js';
-import {loginDestination} from '../src/lib/app/api.js';
+import {billingDestination,loginDestination} from '../src/lib/app/api.js';
+
+const siteOrigin='https://site.example.test';
+
+test('billing returns to the requested workspace page without looping through onboarding',()=>{
+ const path='/inbox?project=test&page=2';
+ assert.equal(billingDestination(path),path);
+ for(const raw of [null,'/billing','/billing?refresh','/organizations?next=/billing','https://outside.test/inbox']){
+  assert.equal(billingDestination(raw),'/inbox');
+ }
+});
 
 function assertFooter(html:string,embedded=false){
  const footers=html.match(/<footer\b[\s\S]*?<\/footer>/g)??[];
  assert.equal(footers.length,1);
  if(embedded)assert.doesNotMatch(html,/Created by|zachpatrick\.com|Zach Patrick/);
  else assert.match(footers[0],/Created by\s*<a[^>]*href="https:\/\/zachpatrick\.com\/"[^>]*>Zach Patrick<\/a>/);
- assert.match(footers[0],/href="\/privacy"[^>]*>Privacy Policy<\/a>/);
- assert.match(footers[0],/href="\/terms"[^>]*>Terms and Conditions<\/a>/);
+ assert.match(footers[0],new RegExp(`href="${siteOrigin.replace(/\./g,'\\.')}\\/privacy"[^>]*>Privacy Policy<\\/a>`));
+ assert.match(footers[0],new RegExp(`href="${siteOrigin.replace(/\./g,'\\.')}\\/terms"[^>]*>Terms and Conditions<\\/a>`));
  return footers[0];
 }
 
@@ -36,48 +46,26 @@ test('dashboard routes render directly, preserve login destinations, and leave p
  await store.updateReport(auth.user,String(resolvedReport._id),{status:'resolved'});
  const proof=await store.createProof(auth.user,{projectId:String(project._id),title:'Home page review',pages:['https://website.test/home']});
  const proofDetail='/proofs/'+proof._id;
- const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5182','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'routing',ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
+ const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5182','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,SITE_ORIGIN:siteOrigin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'routing',ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
  const headers={Cookie:'feedback_session='+auth.token};
  const memberHeaders={Cookie:'feedback_session='+memberAuth.token};
  const headerTotal=(html:string)=>html.match(/All feedback<\/span>\s*<b[^>]*\bnav-count\b[^>]*>(\d+)<\/b>/)?.[1];
  try{
   let ready=false;for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(resolve=>setTimeout(resolve,100));}assert.ok(ready);
-  let response=await fetch(origin+'/',{redirect:'manual'});assert.equal(response.status,200);
-  const home=await response.text();
-  assertFooter(home);
-  const header=home.match(/<header\b[\s\S]*?<\/header>/)?.[0] ?? '';
-  assert.match(header,/href="\/login"[^>]*>\s*Sign in/);
-  for (const section of ['how','file-reviews','chrome-extension','request-access']) {
-   assert.ok(home.includes('href="#'+section+'"') || home.includes('href="/#'+section+'"'), 'link to '+section);
-   assert.ok(home.includes('id="'+section+'"'), 'target for '+section);
-  }
-  assert.ok(/href="#file-reviews"[\s\S]*href="#chrome-extension"/.test(header),'File reviews precedes Chrome extension in navigation');
-  assert.ok(home.indexOf('id="file-reviews"') < home.indexOf('id="chrome-extension"'),'File reviews precedes Chrome extension on the page');
-  assert.match(home,/href="https:\/\/chromewebstore\.google\.com\/detail\/[^"]+aopnpokomijaodekmkmgiplpbpablgda/);
-  for(const [path,title] of [['/privacy','Privacy Policy'],['/chrome-extension-privacy','Chrome Extension Privacy Policy'],['/terms','Terms and Conditions']]){
-   response=await fetch(origin+path,{redirect:'manual'});assert.equal(response.status,200,path);
-   const html=await response.text();
-   assert.ok(html.includes(title+' · pindrop'));
-   assertFooter(html);
-   if(path==='/chrome-extension-privacy'){
-    assert.match(html,/Active by default/);
-    assert.match(html,/entire visible area of the tab/);
-    assert.doesNotMatch(html,/local PDF/i);
-    assert.match(html,/Limited Use requirements/);
-    assert.match(html,/href="https:\/\/zachpatrick\.com\/contact"/);
-   }else assert.doesNotMatch(html,/chrome-extension-privacy/);
-  }
-  response=await fetch(origin+'/style-guide',{redirect:'manual'});assert.equal(response.status,200);
-  const guide=await response.text();
-  assertFooter(guide);
-  assert.match(guide,/Style guide · pindrop/);
-  assert.ok(guide.includes('download="pindrop.svg"') && guide.includes('download="pindrop-horizontal.svg"'));
-  assert.doesNotMatch(guide,/extension icons/i);
-  for(const path of ['/field-notes-extension.zip','/pindrop-extension.zip','/devices','/settings/devices','/settings/invitations']){
+  let response=await fetch(origin+'/',{redirect:'manual'});
+  assert.equal(response.status,303);
+  assert.equal(response.headers.get('location'),'/login');
+  response=await fetch(origin+'/',{headers,redirect:'manual'});
+  assert.equal(response.status,303);
+  assert.equal(response.headers.get('location'),'/inbox');
+  response=await fetch(origin+'/request-access',{redirect:'manual'});
+  assert.equal(response.status,200);
+  const accessHtml=await response.text();
+  assertFooter(accessHtml);
+  assert.match(accessHtml,/Request access/);
+  for(const path of ['/privacy','/chrome-extension-privacy','/terms','/style-guide','/field-notes-extension.zip','/pindrop-extension.zip','/devices','/settings/devices','/settings/invitations']){
    assert.equal((await fetch(origin+path,{headers,redirect:'manual'})).status,404,path);
   }
-  assert.ok(guide.includes('Typography') && guide.includes('--fn-accent'));
-  assert.ok(!guide.includes('Routing website') && !guide.includes('A linked observation'));
   response=await fetch(origin+'/?login=inert',{redirect:'manual'});assert.equal(response.headers.get('location'),'/login?login=inert');
   const detail='/inbox/'+report._id+'?projectId='+project._id+'&status=open';
   const reportId=String(report._id);

@@ -9,7 +9,9 @@ import {bundledExtensionOrigin} from '#lib/server/bundled-extension.ts';
 import {allowDeviceRoute,allowedExtensionOrigins,deviceIdentity,revokeDevice} from '#lib/server/extension-api.ts';
 import {requestGate} from '#lib/server/security.ts';
 import {sendAccessRequest,sendAccessApproval,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
-import {isSiteOwner} from '#lib/server/organizations.ts';
+import {isSiteOwner,requiresSubscription} from '#lib/server/organizations.ts';
+import {asProblem,loadBillingAdapter} from '#lib/server/billing-adapter.ts';
+import {storageUsage} from '#lib/server/storage.ts';
 import {oid,presentUser,reviewUploadId} from '#lib/server/store.ts';
 import {reviewPageHref} from '#lib/review-email.ts';
 import {sessionCookieMaxAge} from '#lib/session-duration.ts';
@@ -46,12 +48,14 @@ const handler:RequestHandler=async(event)=>{
   const session=deviceOrigin?'':cookies.get('feedback_session')||'';
   if(path==='branding'&&method==='GET'){
    const identity=await root.identity(session);
-   return reply(identity?.active?await root.forOrganization(identity.active.id).getBranding():DEFAULT_BRANDING);
+   return reply(identity?.active&&await root.organizations.hasAccess(identity.active.id)
+    ?await root.forOrganization(identity.active.id).getBranding():DEFAULT_BRANDING);
   }
   if(path==='auth/logout'&&method==='POST'){
    await root.logout(session);cookies.delete('feedback_session',{path:'/'});return reply({ok:true});
   }
   if(path==='access-requests'&&method==='POST'){
+   if((await loadBillingAdapter()).isConfigured())throw new Problem(409,'Sign in to create your organization directly.');
    await root.rate(`access-request-ip:${event.getClientAddress()}`,5,15*60e3);
    const email=normalizeEmail(body.email);
    await root.rate(`access-request-email:${email}`,2,60*60e3);
@@ -115,6 +119,21 @@ const handler:RequestHandler=async(event)=>{
   const user=identity.user;
   const organization=identity.active;
   const teams=root.organizations;
+  if(method==='POST'&&(path==='billing/checkout'||path==='billing/portal')){
+   if(!organization||organization.role!=='admin')throw new Problem(403,'Organization admin required');
+   if(body.organizationId!==organization.id||body.userId!==String(user._id))throw new Problem(409,'Account changed. Refresh and try again.');
+   const adapter=await loadBillingAdapter();
+   if(!adapter.requiresSubscription(organization.id)||!adapter.isConfigured())throw new Problem(403,'Billing is unavailable for this organization.');
+   await root.rate('billing:'+user._id,10,60e3);
+   if(path==='billing/portal')return reply(await adapter.createPortal(root.db,{organizationId:organization.id,origin:portal}));
+   return reply(await adapter.createCheckout(root.db,{
+    organizationId:organization.id,email:user.email,interval:body.interval,
+    planId:body.planId!==undefined?body.planId:body.tier,origin:portal
+   }));
+  }
+  if(organization&&!await teams.hasAccess(organization.id)){
+   return reply({error:'An active subscription is required.',code:'SUBSCRIPTION_REQUIRED'},402);
+  }
   if(path==='organizations'&&method==='GET'){
    const team=organization?.role==='admin'?await teams.team(organization.id):null;
    const members=team?.members.filter(m=>!m.expiresAt||m.expiresAt>new Date()).map(({email,role,expiresAt})=>({email,role,expiresAt}));
@@ -125,7 +144,7 @@ const handler:RequestHandler=async(event)=>{
    await root.rate('organization:'+user._id,10,3600000);
    const id=await teams.create(user.email,body.name);
    await root.bindSessions(user,id);
-   return reply({id},201);
+   return reply({id,requiresSubscription:requiresSubscription(id)},201);
   }
   const action=/^organizations\/([a-f0-9]{24})\/(accept|members|rename|session-duration)$/.exec(path);
   if(action){
@@ -164,11 +183,13 @@ const handler:RequestHandler=async(event)=>{
   if(queuedAccount&&queuedAccount!==user._id+':'+organization.id)throw new Problem(409,'Account changed. Refresh before syncing offline feedback.');
   store=root.forOrganization(organization.id);
   await store.rate(`user:${user._id}`,180);
+  if(path==='storage'&&method==='GET')return reply(await storageUsage(store));
   if(path==='me'&&method==='PATCH')return reply({user:{...await store.updateProfile(user,body),feedbackView:store.feedbackViewOf(user)}});
   if(path==='me/feedback-view'&&method==='PATCH')return reply({feedbackView:await store.updateFeedbackView(user,body)});
   if(path==='me/feedback-view'&&method==='DELETE')return reply({feedbackView:await store.updateFeedbackView(user,null)});
   const siteOwner=!deviceOrigin&&isSiteOwner(user.email,organization);
-  if(path==='me'&&method==='GET')return reply({user:{...presentUser(user),feedbackView:store.feedbackViewOf(user)},organization,siteOwner});
+  if(path==='me'&&method==='GET')return reply({user:{...presentUser(user),feedbackView:store.feedbackViewOf(user)},organization,siteOwner,
+   showBilling:!deviceOrigin&&organization.role==='admin'&&requiresSubscription(organization.id)});
   if(path==='access-requests'&&method==='GET'){
    if(!siteOwner)throw new Problem(403,'Site owner access required');
    return reply(await teams.accessOverview(Number(url.searchParams.get('page')||1)));
@@ -403,8 +424,8 @@ const handler:RequestHandler=async(event)=>{
   }
   throw new Problem(404,'Endpoint not found');
  }catch(error){
-  const known=error instanceof Problem;
+  const known=asProblem(error);
   if(!known)console.error('Portal API failure',request.method,params.path?.split('/')[0],error instanceof Error?error.name:'unknown');
-  return json({error:known?error.message:'Service unavailable; check private server configuration'},{status:known?error.status:503,headers});}
+  return json({error:known?known.message:'Service unavailable; check private server configuration',...(known?.code?{code:known.code}:{})},{status:known?known.status:503,headers});}
 };
 export const GET=handler;export const POST=handler;export const PATCH=handler;export const DELETE=handler;export const OPTIONS=handler;
