@@ -64,4 +64,5 @@ services:
 networks:
   database:
     internal: true
-  egress: {}
+  egress:
+    name: ${EDGE_NETWORK:-pindrop_edge}
