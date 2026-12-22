@@ -1,17 +1,19 @@
 # pindrop — Chrome Web Store Submission Guide
 
-Everything needed to publish the **pindrop** Chrome extension for `https://usepindrop.com/` is in this folder (`/home/zach/code/extension/chrome-web-store/`).
+Everything needed to publish the **pindrop** Chrome extension for `https://app.usepindrop.com/` is in this folder (`/home/zach/code/extension/chrome-web-store/`).
 
 ---
 
 ## 1. Upload Package
 
-- **ZIP file to upload:** `pindrop-chrome-web-store.zip`
-- **Configured origin:** `https://usepindrop.com` (`VITE_PORTAL_ORIGIN` and `host_permissions`)
-- **Manifest `"key"` field:** Removed for first-time Chrome Web Store submission (CWS rejects `"key"` on brand-new listings and assigns a new Extension ID + public key upon upload).
+- **ZIP file to upload:** `pindrop-chrome-web-store.zip` (version `0.4.1`)
+- **Configured API origin:** `https://app.usepindrop.com` (`VITE_PORTAL_ORIGIN` and `host_permissions`)
+- **Configured marketing/legal origin:** `https://usepindrop.com` (`VITE_SITE_ORIGIN`, used for the Privacy Policy link)
+- **Manifest `"key"` field:** Removed for Chrome Web Store packaging (CWS manages the extension key automatically).
+- **Rebuild command:** `APP_ORIGIN=https://app.usepindrop.com SITE_ORIGIN=https://usepindrop.com npm run build:extension && APP_ORIGIN=https://app.usepindrop.com node scripts/package-extension.mjs --store`
 
-> **Important server note for `usepindrop.com`:**
-> Once Chrome Web Store assigns your new Extension ID, make sure your `usepindrop.com` backend allows `chrome-extension://<YOUR_NEW_STORE_ID>` in its extension origin check (`src/routes/api/[...path]/+server.ts` / `bundledExtensionOrigin`) and has extension sign-in enabled for production.
+> **Important server note for `app.usepindrop.com`:**
+> Make sure your `pindrop-cloud/.env` sets `CHROME_EXTENSION_IDS=aopnpokomijaodekmkmgiplpbpablgda` so `https://app.usepindrop.com` allows requests from the published Chrome Web Store extension.
 
 ---
 
@@ -100,8 +102,8 @@ pindrop enables signed-in workspace members to place contextual feedback pins, a
 - **`tabs`**
   > Used to open and monitor the extension’s sign-in callback tab (`/auth/extension-callback`) to complete authentication safely within 15 minutes and read tab URLs to match saved feedback reports for the active project.
 
-- **Host permissions (`https://usepindrop.com/*`)**
-  > Allows the background service worker to authenticate and communicate with the pindrop API at `https://usepindrop.com/api/*` to load projects, fetch saved pins, submit new feedback reports, and post comments.
+- **Host permissions (`https://app.usepindrop.com/*`)**
+  > Allows the background service worker to authenticate and communicate with the pindrop API at `https://app.usepindrop.com/api/*` to load projects, fetch saved pins, submit new feedback reports, and post comments.
 
 - **Optional host permissions (`https://*/*`, `http://*/*`)**
   > Not requested on install. Requested only when the user explicitly turns on "Active by default" in extension settings (to automatically show saved pins on visited websites).
@@ -134,11 +136,11 @@ Check all three certification boxes:
 
 ## 5. Reviewer Testing Instructions (Optional Field in CWS Dashboard)
 
-If Chrome Web Store reviewers request test instructions for sign-in-gated features, you can paste this into the **Test instructions** box (along with a reviewer test account if you create one on `usepindrop.com`):
+If Chrome Web Store reviewers request test instructions for sign-in-gated features, you can paste this into the **Test instructions** box (along with a reviewer test account if you create one on `app.usepindrop.com`):
 
 ```
 1. Install the extension and click the pindrop toolbar icon (or right-click -> Options) to open Settings.
-2. Click "Sign in" to open https://usepindrop.com/auth/extension-callback and sign in with a pindrop account.
+2. Click "Sign in" to open https://app.usepindrop.com/auth/extension-callback and sign in with a pindrop account.
 3. Visit any webpage, click the pindrop toolbar icon (or press Ctrl+Shift+Y / Cmd+Shift+Y) to open the floating toolbar.
 4. Click "Drop pin", click any element on the page, enter a title, and click "Capture & submit" to save a feedback pin with a screenshot.
 5. Click "Show pins" to view saved pins on the page, click a pin to open its comment thread, or open Settings to adjust Appearance (Auto/Light/Dark) and optional Automatic activation.

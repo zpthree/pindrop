@@ -6,7 +6,9 @@
  import type {ThemeChoice} from '../../src/lib/theme';
  import FormMessages from '../../src/lib/app/FormMessages.svelte';
  import {onMount} from 'svelte';
- const privacyUrl=new URL('/chrome-extension-privacy',import.meta.env.VITE_PORTAL_ORIGIN).href;
+ const portalOrigin=new URL(import.meta.env.VITE_PORTAL_ORIGIN).origin;
+ const siteOrigin=import.meta.env.VITE_SITE_ORIGIN||'';
+ const privacyUrl=siteOrigin?new URL('/chrome-extension-privacy',siteOrigin).href:null;
  let ready=false,busy=false,paired=false,activeByDefault=false,permissionGranted=false,error='',notice='',projectName='',shortcut='Not assigned';
  let signingOut=false;
  async function signIn(){
@@ -24,7 +26,7 @@
    if(result.error)throw new Error(result.error);
    notice='Signed out of this browser extension.';
   }catch(cause){error=(cause as Error).message;}
-  finally{paired=!!(await chrome.storage.local.get('token')).token;signingOut=false;}
+  finally{const stored=await chrome.storage.local.get(['token','portal']);paired=!!stored.token&&stored.portal===portalOrigin;signingOut=false;}
  }
  let savingTheme=false,themeError='';
  let firstName='',lastName='',username='',profileError='',profileNotice='',profileBusy=false;
@@ -39,7 +41,7 @@
    const result=await chrome.runtime.sendMessage({type:'preferences'});if(result.error)throw new Error(result.error);
    ({paired,activeByDefault,permissionGranted,origins,patterns}=result);projectName=result.projectName||'';
    if(paired){const profile=await chrome.runtime.sendMessage({type:'profile'});if(profile.error)throw new Error(profile.error);firstName=profile.user.firstName||'';lastName=profile.user.lastName||'';username=profile.user.username||'';}
-  }catch(cause){error=(cause as Error).message;paired=!!(await chrome.storage.local.get('token')).token;}finally{ready=true;}})();
+  }catch(cause){error=(cause as Error).message;const stored=await chrome.storage.local.get(['token','portal']);paired=!!stored.token&&stored.portal===portalOrigin;}finally{ready=true;}})();
   const authChanged=(changes:Record<string,chrome.storage.StorageChange>,area:string)=>{
    if(area==='session'&&typeof changes.extensionError?.newValue==='string'){
     error=changes.extensionError.newValue;notice='';
@@ -120,7 +122,7 @@
   <p>Choose your preferred key combination in Chrome’s extension shortcut settings. For screenshot capture after an automatic start, use this shortcut or click the extension toolbar icon once.</p>
   <button class="secondary" onclick={()=>chrome.tabs.create({url:'chrome://extensions/shortcuts'})}>Change shortcut</button>
  </section>
- <footer><a href={privacyUrl} target="_blank" rel="noopener noreferrer">Chrome Extension Privacy Policy</a></footer>
+ {#if privacyUrl}<footer><a href={privacyUrl} target="_blank" rel="noopener noreferrer">Chrome Extension Privacy Policy</a></footer>{/if}
 </main>
 
 <style>

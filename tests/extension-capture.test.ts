@@ -500,3 +500,19 @@ test('a linked report must belong to the requested project on this page',async()
  assert.equal((await w.send({type:'refresh'},1)).projectId,'p1');
  assert.equal((await w.send({type:'view-project',projectId:'p2',reportId:'b'},1)).reports[0]._id,'b');
 });
+
+test('migrating to a new portal origin clears stale credentials and reuses billing/signup tabs during sign-in',async()=>{
+ const w=await worker([],{saved:{portal:'https://old-portal.test',token:'stale',projectId:'p1'}});
+ const prefs=await w.sendOptions({type:'preferences'});
+ assert.equal(prefs.paired,false);
+ assert.equal(w.saved.token,undefined);
+ assert.equal(w.saved.portal,undefined);
+
+ const started=await w.sendOptions(signIn);
+ assert.equal(started.ok,true);
+ w.tabs[3].url='https://portal.test/billing?next=%2Fauth%2Fextension-callback';
+ const reusedBilling=await w.sendOptions(signIn);
+ assert.equal(reusedBilling.ok,true);
+ assert.equal(w.tabs[3].active,true);
+ assert.equal(w.tabs[3].url,'https://portal.test/billing?next=%2Fauth%2Fextension-callback');
+});

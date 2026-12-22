@@ -23,11 +23,13 @@ function authTransition<T>(work:()=>Promise<T>){
  return result;
 }
 async function startSignIn(){
- if((await settings()).token)throw new Error('Sign out before signing in again.');
+ const s=await settings();
+ if(s.token&&s.portal===portal)throw new Error('Sign out before signing in again.');
+ if(s.token)await clearAuth(s.token);
  const previous=await pendingSignIn();
  if(previous&&previous.expires>Date.now()){
   const tab=await chrome.tabs.get(previous.tabId).catch(()=>undefined);
-  if(tab?.url&&new URL(tab.url).origin===portal&&['/login','/organizations',callbackPath].includes(new URL(tab.url).pathname)){
+  if(tab?.url&&new URL(tab.url).origin===portal&&['/login','/signup','/organizations','/billing',callbackPath].includes(new URL(tab.url).pathname)){
    await chrome.tabs.update(previous.tabId,{active:true});
    return {ok:true};
   }
@@ -343,7 +345,8 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
    return {ok:true};
   }
   if(trusted&&message.type==='preferences'){
-   const s=await settings();
+   let s=await settings();
+   if(s.token&&s.portal!==portal){await authTransition(()=>clearAuth(s.token));s={};}
    const projects=s.token?await api('projects','GET',undefined,s):[];
    const project=s.projectId?projects.find((p:any)=>p._id===s.projectId):projects[0];
    const {autoActivation,hideBubble}=await chrome.storage.local.get(['autoActivation','hideBubble']) as {autoActivation?:AutoActivation;hideBubble?:boolean};
