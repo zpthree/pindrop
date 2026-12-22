@@ -169,7 +169,7 @@
      </form>
      {#if isSignup}
       <small>
-       {#if startingPrice !== null}One plan covers your whole team, starting at ${startingPrice}/month. {/if}Already have an account? <a href="/login">Sign in</a>
+       {#if startingPrice !== null}One plan covers your whole team, starting at ${startingPrice}/month.{' '}{/if}Already have an account? <a href="/login">Sign in</a>
       </small>
      {:else if data.signup}
       <small>
