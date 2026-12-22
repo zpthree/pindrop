@@ -34,13 +34,18 @@
   const token = page.params.token!;
   checking = targets.length > 0;
   if (!targets.length) return;
-  if (renew) await requestHandlePermission(renew);
-  if (signal.aborted) return;
-  const result = await matchStoredFiles(targets, token, signal);
-  if (signal.aborted) return;
-  matches = result.matches;
-  notices = result.notices;
-  checking = false;
+  try {
+   if (renew) await requestHandlePermission(renew);
+   if (signal.aborted) return;
+   const result = await matchStoredFiles(targets, token, signal);
+   if (signal.aborted) return;
+   matches = result.matches;
+   notices = result.notices;
+  } catch {
+   if (!signal.aborted) notices = new Map([['disconnected', undefined]]);
+  } finally {
+   if (!signal.aborted) checking = false;
+  }
  }
 
  function recheckOnReturn() {
@@ -110,7 +115,7 @@
          <ConnectionStatus {state} />
          {#if state === 'needs_permission' && handle}
           <button type="button" onclick={() => checkFiles(scan.signal, handle)}>Grant access</button>
-         {:else if state === 'drive_disconnected'}
+         {:else if state === 'drive_disconnected' || state === 'disconnected'}
           <button type="button" onclick={() => checkFiles(scan.signal)}>Retry</button>
          {/if}
         {/each}

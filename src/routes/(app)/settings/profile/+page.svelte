@@ -16,12 +16,23 @@
  let avatarInput: HTMLInputElement | undefined;
  let firstName = data.user.firstName || '', lastName = data.user.lastName || '', username = data.user.username || '';
 
+ let synced = { firstName, lastName, username };
+ $: syncProfile(data.user);
+
+ function syncProfile(next: typeof data.user) {
+  if (firstName === synced.firstName) firstName = next.firstName || '';
+  if (lastName === synced.lastName) lastName = next.lastName || '';
+  if (username === synced.username) username = next.username || '';
+  synced = { firstName: next.firstName || '', lastName: next.lastName || '', username: next.username || '' };
+ }
+
  async function saveProfile() {
   await profile.run(async () => {
    const { user: saved } = await api('me', 'PATCH', { firstName, lastName, username });
    firstName = saved.firstName;
    lastName = saved.lastName;
    username = saved.username;
+   synced = { firstName, lastName, username };
    await refreshAll();
    return 'Profile saved.';
   });

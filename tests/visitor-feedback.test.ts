@@ -414,12 +414,16 @@ test('website visitors can submit only to enabled projects without access to pri
   const resolvedCurrentHtml=await (await fetch(origin+'/feedback/'+id+'?embed=1&page='+encodeURIComponent(resolvedOnlyPage))).text();
   assert.match(resolvedCurrentHtml,/No open issues on this page\./);
   assert.doesNotMatch(resolvedCurrentHtml,/Only resolved on page/);
-  // Rendered inbox & proof pages show "No email provided" for anonymous reports and carry logged-in email on review links when visitorFeedback is enabled.
+  // Only team-created targets can receive the signed-in member email.
   const anonInboxHtml=await (await fetch(origin+'/inbox/'+anonReport._id,{headers:cookie})).text();
   assert.match(anonInboxHtml,/No email provided/);
-  assert.ok(anonInboxHtml.includes(encodeURIComponent('admin@example.test')));
+  assert.doesNotMatch(anonInboxHtml, /#fieldnotes-email=|admin%40example.test/);
+  const teamHtml=await (await fetch(origin+'/inbox/'+changesReq._id,{headers:cookie})).text();
+  assert.ok(teamHtml.includes('#fieldnotes-email=admin%40example.test'));
   const emailInboxHtml=await (await fetch(origin+'/inbox/'+report._id,{headers:cookie})).text();
   assert.match(emailInboxHtml,/Email unverified/);
+  assert.match(emailInboxHtml,/#fieldnotes-pin=/);
+  assert.doesNotMatch(emailInboxHtml,/admin%40example.test/);
   const proof=await store.createProof(admin.user,{projectId:id,title:'Widget proof',pages:['https://website.test/proof-page']});
   const uploadPage=origin+'/files/'+new ObjectId();
   assert.equal((await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(uploadPage))).status,400);

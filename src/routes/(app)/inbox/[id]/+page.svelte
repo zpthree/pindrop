@@ -59,7 +59,7 @@
  $: isLegacyFile = !fileViewerHref && selected.page.startsWith('file:');
  $: isFile = Boolean(fileViewerHref || isLegacyFile);
  $: widgetEnabled = projects.find((item: Item) => item._id === selected.projectId)?.visitorFeedback === true;
- $: userEmail = !data.detail.guest && data.user?.email ? data.user.email : undefined;
+ $: userEmail = !selected.visitorSubmitted && !selected.apiSubmitted && !data.detail.guest && data.user?.email ? data.user.email : undefined;
  $: captureIssueUrl = selected.pin && !isFile
   ? issueLocationUrl(selected.page, selected.pin, selected.feedbackNumber, {projectId:selected.projectId, reportId:selected._id})
   : null;

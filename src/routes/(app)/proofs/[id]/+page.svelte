@@ -1,4 +1,5 @@
 <script lang="ts">
+ import PageLink from '#lib/PageLink.svelte';
  import { onDestroy } from 'svelte';
  import { useConfirmation } from '#lib/app/ConfirmationDialog.svelte';
  import {
@@ -580,14 +581,18 @@
           {@const activeFilter = pageFilter === key}
           {@const targetHref = uploadId ? fileViewerUrl(uploadId, { source: 'upload', proofId: selected._id }) : reviewPageHref(target, userEmail, widgetEnabled)}
           <li class:filtered={activeFilter}>
-           <a class="page-target" href={targetHref} target={isUpload ? undefined : '_blank'} rel={isUpload ? undefined : 'noreferrer'}>
-            {#if isUpload}
-             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
-            {:else}
-             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
-            {/if}
-            <span>{label}</span>
-           </a>
+           {#if target.startsWith('file:')}
+            <PageLink url={target} />
+           {:else}
+            <a class="page-target" href={targetHref} target={isUpload ? undefined : '_blank'} rel={isUpload ? undefined : 'noreferrer'}>
+             {#if isUpload}
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
+             {:else}
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
+             {/if}
+             <span>{label}</span>
+            </a>
+           {/if}
            <div class="page-row-actions">
             {#if uploadId}{@render revisions(uploadId, label)}{/if}
             <button

@@ -28,7 +28,18 @@
  let panel: HTMLDivElement;
  let expanded = false;
  let busy = false;
- let storage: Promise<StorageUsage> | null = null;
+ let storage: StorageUsage | null | undefined;
+ let storageRequest = 0;
+
+ async function loadStorage(request: number) {
+  storage = undefined;
+  try {
+   const usage = await api('storage');
+   if (request === storageRequest) storage = usage;
+  } catch {
+   if (request === storageRequest) storage = null;
+  }
+ }
  let error = '';
 
  $: displayName = user.name || user.email;
@@ -138,10 +149,11 @@
  tabindex="-1"
  onkeydown={onPanelKeydown}
  ontoggle={() => {
+  storageRequest++;
   expanded = panel.matches(':popover-open');
   if (expanded) {
    error = '';
-   storage = api('storage');
+   void loadStorage(storageRequest);
    position();
   }
  }}
@@ -159,15 +171,15 @@
   </div>
  </div>
 
- {#if expanded && storage}
+ {#if expanded}
   <div class="usage">
-   {#await storage}
+   {#if storage === undefined}
     Checking storage…
-   {:then usage}
-    <StorageIndicator storage={usage} compact />
-   {:catch}
+   {:else if storage}
+    <StorageIndicator {storage} compact />
+   {:else}
     Storage unavailable
-   {/await}
+   {/if}
   </div>
  {/if}
 

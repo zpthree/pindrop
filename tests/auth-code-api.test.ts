@@ -47,7 +47,13 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.equal(denied.status,200);
   assert.deepEqual(await denied.json(),{ok:true});
   assert.equal(await db.collection('links').countDocuments({email:'x@closed.test'}),0);
-  assert.equal((await post('access-requests',{email:'visitor@example.test'})).status,200);
+  const formPost=(email:string)=>fetch(origin+'/request-access',{
+   method:'POST',headers:{Origin:portalOrigin,Accept:'text/html'},body:new URLSearchParams({email})
+  });
+  const submitted=await formPost(' Visitor@example.test ');
+  assert.equal(submitted.status,200);
+  assert.match(await submitted.text(),/Request received/);
+  assert.equal((await formPost('invalid')).status,400);
   assert.equal((await post('access-requests',{email:'visitor@example.test'})).status,429);
   for(let i=0;i<3;i++)assert.equal((await post('auth/request',{email:'limited@closed.test'})).status,200);
   assert.equal((await post('auth/request',{email:'limited@closed.test'})).status,429);

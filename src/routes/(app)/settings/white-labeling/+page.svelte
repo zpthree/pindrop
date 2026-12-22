@@ -22,6 +22,8 @@
 
  const action = createFormAction();
  let { appName, accentColor, logoIncludesName } = data.branding ?? DEFAULT_BRANDING;
+ let synced = { appName, accentColor, logoIncludesName };
+ $: syncBrandingForm(branding, true);
  const assets = [
   { kind: 'logo', title: 'Custom logo', accept: 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml',
     hint: 'PNG, JPEG, WebP, GIF, or SVG up to 1 MB.' },
@@ -37,10 +39,11 @@
   logoIncludesName
  };
 
- function syncBrandingForm(source = branding) {
-  appName = source.appName;
-  accentColor = source.accentColor;
-  logoIncludesName = source.logoIncludesName;
+ function syncBrandingForm(source: typeof branding, preserveEdits = false) {
+  if (!preserveEdits || appName === synced.appName) appName = source.appName;
+  if (!preserveEdits || accentColor === synced.accentColor) accentColor = source.accentColor;
+  if (!preserveEdits || logoIncludesName === synced.logoIncludesName) logoIncludesName = source.logoIncludesName;
+  synced = { appName: source.appName, accentColor: source.accentColor, logoIncludesName: source.logoIncludesName };
  }
 
  async function saveBranding() {
