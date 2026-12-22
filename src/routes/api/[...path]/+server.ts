@@ -368,7 +368,7 @@ const handler:RequestHandler=async(event)=>{
   }
   if(/^invitations\/[a-f0-9]{24}$/.test(path)&&method==='DELETE'){await store.revokeInvitation(user,path.split('/')[1]);return reply({ok:true});}
   if(path==='mcp-keys'){
-   if(method==='GET')return reply(await store.listMcpKeys(user));
+   if(method==='GET')return reply(await store.listMcpKeys(user,url.searchParams.get('scope')==='organization'));
    if(method==='POST'){
     await store.rate('create-mcp-key:'+user._id,60,3600_000);
     return reply(await store.createApiKey(user,body,'personal'),201);
@@ -378,7 +378,7 @@ const handler:RequestHandler=async(event)=>{
    await store.revokeMcpKey(user,path.split('/')[1]);return reply({ok:true});
   }
   if(path==='api-keys'){
-   if(method==='GET')return reply(await store.listApiKeys(user,url.searchParams.get('kind')));
+   if(method==='GET')return reply(await store.listApiKeys(user,url.searchParams.get('kind'),url.searchParams.get('scope')==='organization'));
    requireAdmin(user);
    if(method==='POST'){await store.rate(`create-api-key:${user._id}`,20,60*60e3);return reply(await store.createApiKey(user,body),201);}
   }

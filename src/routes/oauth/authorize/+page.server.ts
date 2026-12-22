@@ -54,7 +54,12 @@ export const actions: Actions = {
    // Keep the same revocation controls as API keys. The client only receives MCP tokens.
    const name = (request.clientName.slice(0, 40) + ' · ' + callback.host).slice(0, 100);
    const { key } = await store.createApiKey(user, { name, projectId, scopes, days: 30 }, 'mcp');
-   callback.searchParams.set('code', await issueCode(store, request, String(key._id)));
+   try {
+    callback.searchParams.set('code', await issueCode(store, request, String(key._id)));
+   } catch (reason) {
+    await store.db.collection('apiKeys').deleteOne({ _id: key._id, ...store.scope });
+    throw reason;
+   }
   } catch (reason) {
    if (reason instanceof Problem) error(reason.status, reason.message);
    throw reason;

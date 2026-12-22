@@ -27,11 +27,13 @@ const registration = z.object({
  redirect_uris: z.array(redirectUri).min(1).max(10)
 });
 
+const clientExpiry = () => new Date(Date.now() + 90 * 86400e3);
+
 export async function registerClient(store: Store, body: unknown) {
  const parsed = registration.safeParse(body);
  if (!parsed.success) throw new Problem(400, 'Invalid registration', 'invalid_client_metadata');
  const client = { ...parsed.data, token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] };
- const { insertedId } = await store.db.collection('mcpClients').insertOne({ ...client, createdAt: new Date() });
+ const { insertedId } = await store.db.collection('mcpClients').insertOne({ ...client, createdAt: new Date(), expiresAt: clientExpiry() });
  return { ...client, client_id: String(insertedId) };
 }
 
@@ -51,10 +53,12 @@ export async function authorizationRequest(store: Store, params: URLSearchParams
  if (!parsed.success || params.size !== new Set(params.keys()).size) throw new Problem(400, 'Invalid authorization request.');
  const request = parsed.data;
  if (request.resource !== undefined && request.resource !== mcpResource()) throw new Problem(400, 'Invalid MCP resource.');
- const scopes = request.scope ? request.scope.split(' ') : [...apiKeyScopes];
+ const scopes = request.scope ? [...new Set(request.scope.split(' '))] : [...apiKeyScopes];
  if (scopes.some(scope => !apiKeyScopes.some(s => s === scope))) throw new Problem(400, 'Invalid permissions.');
- const client = await store.db.collection('mcpClients').findOne({ _id: oid(request.client_id) });
- if (!client?.redirect_uris.includes(request.redirect_uri)) throw new Problem(400, 'Unregistered callback URL.');
+ const client = await store.db.collection('mcpClients').findOneAndUpdate(
+  { _id: oid(request.client_id), redirect_uris: request.redirect_uri, expiresAt: { $gt: new Date() } },
+  { $max: { expiresAt: clientExpiry() } });
+ if (!client) throw new Problem(400, 'Unregistered callback URL.');
  return { ...request, scopes, clientName: client.client_name || 'MCP client' };
 }
 
@@ -74,34 +78,47 @@ export async function exchangeToken(store: Store, params: URLSearchParams) {
  if (params.has('resource') && params.get('resource') !== resource) throw new Problem(400, 'Invalid resource', 'invalid_target');
  const invalid = new Problem(400, 'Invalid grant', 'invalid_grant');
  const now = new Date();
- const filter = { clientId, resource, expiresAt: { $gt: now } };
- let proof;
- if (params.get('grant_type') === 'authorization_code') {
-  const verifier = params.get('code_verifier') || '';
-  if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier)) throw invalid;
-  proof = {
-   codeHash: hash(params.get('code') || ''), redirectUri: params.get('redirect_uri'),
-   challenge: createHash('sha256').update(verifier).digest('base64url')
-  };
- } else if (params.get('grant_type') === 'refresh_token') {
-  proof = { refreshHash: hash(params.get('refresh_token') || '') };
- } else {
+ const type = params.get('grant_type');
+ if (type !== 'authorization_code' && type !== 'refresh_token') {
   throw new Problem(400, 'Unsupported grant', 'unsupported_grant_type');
  }
-
+ const isCode = type === 'authorization_code';
+ const digest = hash(params.get(isCode ? 'code' : 'refresh_token') || '');
+ const current = isCode ? { codeHash: digest } : { refreshHash: digest };
+ const previous = isCode ? 'usedCodeHash' : 'previousRefreshHash';
  const grants = store.db.collection('mcpGrants');
- const grant = await grants.findOne({ ...filter, ...proof });
+ const grant = await grants.findOne({ clientId, resource, $or: [current, { [previous]: digest }] });
  if (!grant) throw invalid;
- const key = await store.db.collection('apiKeys').findOne({ _id: grant.keyId, revokedAt: { $exists: false }, expiresAt: { $gt: now } });
+ const keys = store.db.collection('apiKeys');
+ const invalidate = async () => {
+  await keys.updateOne({ _id: grant.keyId, revokedAt: { $exists: false } }, { $set: { revokedAt: now } });
+  await grants.deleteOne({ _id: grant._id });
+  throw invalid;
+ };
+ if (grant[previous] === digest || grant.expiresAt <= now) return invalidate();
+ if (isCode) {
+  const verifier = params.get('code_verifier') || '';
+  if (params.get('redirect_uri') !== grant.redirectUri || !/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) ||
+   createHash('sha256').update(verifier).digest('base64url') !== grant.challenge) return invalidate();
+ }
+ const key = await keys.findOne({ _id: grant.keyId, prefix: /^mcp_/, revokedAt: { $exists: false }, expiresAt: { $gt: now } });
  if (!key || !await store.organizations.hasAccess(key.organizationId)) throw invalid;
+ const creator = await store.db.collection('users').findOne({
+  _id: key.createdBy, guest: { $ne: true }, mergedInto: { $exists: false }
+ }, { projection: { email: 1 } });
+ if (!creator || !await store.organizations.role(key.organizationId, creator.email)) return invalidate();
+ const client = await store.db.collection('mcpClients').updateOne(
+  { _id: oid(clientId), expiresAt: { $gt: now } }, { $max: { expiresAt: clientExpiry() } });
+ if (!client.matchedCount) throw invalid;
  const access = 'fnm_' + secret(), refresh = secret();
  const seconds = Math.min(3600, Math.floor((key.expiresAt.getTime() - now.getTime()) / 1000));
  if (seconds < 1) throw invalid;
  // Consume each code or refresh token exactly once, even on concurrent exchanges.
- const updated = await grants.updateOne({ _id: grant._id, ...filter, ...proof }, {
+ const updated = await grants.updateOne({ _id: grant._id, ...current, expiresAt: { $gt: now } }, {
   $unset: { codeHash: '', challenge: '', redirectUri: '' },
-  $set: { accessHash: hash(access), accessUntil: new Date(now.getTime() + seconds * 1000), refreshHash: hash(refresh), expiresAt: key.expiresAt }
+  $set: { [previous]: digest, accessHash: hash(access), accessUntil: new Date(now.getTime() + seconds * 1000), refreshHash: hash(refresh), expiresAt: key.expiresAt }
  });
- if (!updated.matchedCount) throw invalid;
+ // Losing a concurrent rotation is also a replay.
+ if (!updated.matchedCount) return invalidate();
  return { token_type: 'Bearer', access_token: access, expires_in: seconds, refresh_token: refresh, scope: key.scopes.join(' ') };
 }

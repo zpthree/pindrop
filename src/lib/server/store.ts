@@ -153,8 +153,8 @@ export class Store {
    this.db.collection('apiKeys').createIndex({organizationId:1,createdBy:1,_id:-1}),
    // Unique numbered slots enforce the personal key cap across simultaneous requests.
    this.db.collection('apiKeys').createIndex({organizationId:1,createdBy:1,mcpSlot:1},{unique:true,partialFilterExpression:{mcpSlot:{$exists:true}}}),
-   ...['codeHash','refreshHash','accessHash'].map(field=>this.db.collection('mcpGrants').createIndex({[field]:1},{unique:true,sparse:true})),
-   ...['links','sessions','devices','pairings','rates','invitations','extensionCodes','mcpGrants'].map(c=>this.db.collection(c).createIndex({expiresAt:1},{expireAfterSeconds:0})),
+   ...['codeHash','usedCodeHash','refreshHash','previousRefreshHash','accessHash'].map(field=>this.db.collection('mcpGrants').createIndex({[field]:1},{unique:true,sparse:true})),
+   ...['links','sessions','devices','pairings','rates','invitations','extensionCodes','mcpGrants','mcpClients'].map(c=>this.db.collection(c).createIndex({expiresAt:1},{expireAfterSeconds:0})),
    this.db.collection('reports').createIndex({projectId:1,page:1,environment:1,createdAt:-1}),
    this.db.collection('reports').createIndex({projectId:1,externalId:1},{unique:true,partialFilterExpression:{externalId:{$type:'string'}}}),
    this.db.collection('reports').createIndex({projectId:1,clientMutationId:1},{unique:true,partialFilterExpression:{clientMutationId:{$type:'string'}}}),
@@ -178,6 +178,7 @@ export class Store {
    this.db.collection('reports').createIndex({organizationId:1,'fileFeedback.connectionId':1,status:1},{partialFilterExpression:{'fileFeedback.connectionId':{$exists:true}}}),
    this.db.collection('reports').createIndex({organizationId:1,projectId:1,'fileFeedback.fileId':1,createdAt:-1})
   ]);
+  await this.db.collection('mcpClients').updateMany({expiresAt:{$exists:false}},{$set:{expiresAt:new Date(Date.now()+90*86400e3)}});
   // Migrate single-root unique index to multi-connection unique index safely.
   await this.db.collection('projectFiles').dropIndex('organizationId_1_projectId_1_relativePath_1').catch(()=>{});
   await this.db.collection('projectFiles').createIndex(
@@ -1091,22 +1092,25 @@ export class Store {
   const {hash:_,...key}=record;
   return {key,token};
  }
- async listMcpKeys(user:User){
+ async listMcpKeys(user:User,organization=false){
+  if(organization)requireAdmin(user);
   return this.db.collection<ApiKey>('apiKeys').find(
-   {...this.scope,createdBy:user._id,mcpSlot:{$exists:true},revokedAt:{$exists:false}},
+   {...this.scope,...(organization?{}:{createdBy:user._id}),prefix:/^pdm_/,mcpSlot:{$exists:true},
+    revokedAt:{$exists:false},$or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]},
    {projection:{hash:0,mcpSlot:0}}
   ).sort({_id:-1}).toArray();
  }
  async revokeMcpKey(user:User,id:string){
   const result=await this.db.collection<ApiKey>('apiKeys').updateOne(
-   {...this.scope,createdBy:user._id,mcpSlot:{$exists:true},_id:oid(id),revokedAt:{$exists:false}},
+   {...this.scope,...(user.role==='admin'?{prefix:/^(pdm|mcp)_/}:{prefix:/^pdm_/,createdBy:user._id}),
+    _id:oid(id),revokedAt:{$exists:false}},
    {$set:{revokedAt:new Date()},$unset:{mcpSlot:''}}
   );
   if(!result.matchedCount)throw new Problem(404,'MCP key not found');
  }
- async listApiKeys(user:User,kind:string|null=null){
-  if(kind!=='mcp')requireAdmin(user);
-  const oauth={prefix:/^mcp_/,createdBy:user._id};
+ async listApiKeys(user:User,kind:string|null=null,organization=false){
+  if(organization||kind!=='mcp')requireAdmin(user);
+  const oauth={prefix:/^mcp_/,...(organization?{}:{createdBy:user._id})};
   const rest={prefix:{$not:/^(mcp|pdm)_/}};
   const filter=kind==='mcp'?oauth:kind==='api'?rest:{$or:[oauth,rest]};
   return this.managementRecords<ApiKey>('apiKeys',filter,{hash:0});
@@ -1146,9 +1150,8 @@ export class Store {
   return [...new Map([...live,...past].map(item=>[String(item._id),item])).values()];
  }
  async revokeApiKey(user:User,id:string){
-  const ownConnection={prefix:/^mcp_/,createdBy:user._id};
-  const filter=user.role==='admin'?{$or:[ownConnection,{prefix:{$not:/^(mcp|pdm)_/}}]}:ownConnection;
-  const result=await this.db.collection<ApiKey>('apiKeys').updateOne({...this.scope,...filter,_id:oid(id),revokedAt:{$exists:false}},{$set:{revokedAt:new Date()}});
+  const filter=user.role==='admin'?{}:{prefix:/^mcp_/,createdBy:user._id};
+  const result=await this.db.collection<ApiKey>('apiKeys').updateOne({...this.scope,...filter,_id:oid(id),revokedAt:{$exists:false}},{$set:{revokedAt:new Date()},$unset:{mcpSlot:''}});
   if(!result.matchedCount)throw new Problem(404,'API key not found');
  }
  async authenticateApiKey(rawToken:string,mcpResource?:string){

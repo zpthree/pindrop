@@ -525,9 +525,16 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   const clientInformation = await registerClient(origin, { metadata, clientMetadata: {
    client_name: 'Test assistant', redirect_uris: [redirectUri], token_endpoint_auth_method: 'none'
   } });
+  const registrations = store.db.collection('mcpClients');
+  const registered = { _id: oid(clientInformation.client_id) };
+  const expiry = async () => (await registrations.findOne(registered))!.expiresAt;
+  assert.ok((await expiry()).getTime() > Date.now() + 89 * 86400e3);
+  assert.ok((await registrations.indexes()).some(i => i.key.expiresAt === 1 && i.expireAfterSeconds === 0));
+  const nearExpiry = new Date(Date.now() + 60000);
+  await registrations.updateOne(registered, { $set: { expiresAt: nearExpiry } });
   const options = { metadata, clientInformation, resource: endpoint };
   const { authorizationUrl, codeVerifier } = await startAuthorization(origin, {
-   ...options, redirectUrl: redirectUri, state: 'test-state', scope: 'issues:read issues:write'
+   ...options, redirectUrl: redirectUri, state: 'test-state', scope: 'issues:read issues:read issues:read issues:write'
   });
   const invalid = new URL(authorizationUrl);
   invalid.searchParams.set('redirect_uri', 'https://other.test/callback');
@@ -543,6 +550,8 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   const consent = await approval.text();
   assert.match(consent, /name="referrer" content="strict-origin"/);
   assert.ok(consent.includes('Test assistant'));
+  assert.equal(consent.match(/name="issues:read"/g)?.length, 1);
+  assert.ok(await expiry() > nearExpiry);
   assert.ok(consent.includes('connect to pindrop'));
   const account = consent.match(/name="account" value="([^"]+)"/)?.[1];
   assert.equal(account, user._id + ':' + store.organizationId);
@@ -585,9 +594,47 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
    return callback.searchParams;
   };
   assert.equal((await decide('deny')).get('error'), 'access_denied');
+  const grants = store.db.collection('mcpGrants');
+  const keys = store.db.collection('apiKeys');
+  const count = await keys.countDocuments();
+  await store.db.command({ collMod: 'mcpGrants', validator: { codeHash: { $exists: false } } });
+  try {
+   const failure = await fetch(authorizationUrl, {
+    method: 'POST', headers: { ...session, Origin: origin, Accept: 'text/html' }, redirect: 'manual',
+    body: new URLSearchParams({ decision: 'allow', account, projectId, 'issues:read': 'on' })
+   });
+   assert.equal(failure.status, 500);
+   assert.equal(await keys.countDocuments(), count);
+  } finally {
+   await store.db.command({ collMod: 'mcpGrants', validator: {} });
+  }
+  const fresh = async () => ({ ...options, authorizationCode: (await decide('allow')).get('code')!, codeVerifier, redirectUri });
+  for (const mismatch of [{ codeVerifier: 'a'.repeat(43) }, { redirectUri: 'https://other.test/callback' }]) {
+   const request = await fresh();
+   await assert.rejects(exchangeAuthorization(origin, { ...request, ...mismatch }));
+   await assert.rejects(exchangeAuthorization(origin, request));
+   assert.equal(await grants.countDocuments({ codeHash: hash(request.authorizationCode) }), 0);
+  }
+  for (const replay of ['code', 'refresh']) {
+   const request = await fresh();
+   const grant = (await grants.findOne({ codeHash: hash(request.authorizationCode) }))!;
+   const issued = await exchangeAuthorization(origin, request);
+   const rotation = { ...options, refreshToken: issued.refresh_token! };
+   const current = await refreshAuthorization(origin, rotation);
+   if (replay === 'code') await assert.rejects(exchangeAuthorization(origin, request));
+   else await assert.rejects(refreshAuthorization(origin, rotation));
+   assert.equal(await grants.findOne({ _id: grant._id }), null);
+   assert.ok((await keys.findOne({ _id: grant.keyId }))?.revokedAt);
+   assert.equal(await store.authenticateApiKey(current.access_token, endpoint.href), null);
+   await assert.rejects(refreshAuthorization(origin, { ...options, refreshToken: current.refresh_token! }));
+  }
+  const removed = await fresh();
+  const pending = (await grants.findOne({ codeHash: hash(removed.authorizationCode) }))!;
+  await keys.updateOne({ _id: pending.keyId }, { $set: { organizationId: 'missing' } });
+  await assert.rejects(exchangeAuthorization(origin, removed));
   const authorizationCode = (await decide('allow')).get('code')!;
   const exchange = { ...options, authorizationCode, codeVerifier, redirectUri };
-  await assert.rejects(exchangeAuthorization(origin, { ...exchange, codeVerifier: 'a'.repeat(43) }));
+  await registrations.updateOne(registered, { $set: { expiresAt: nearExpiry } });
   await assert.rejects(exchangeAuthorization(origin, { ...exchange, resource: origin + '/api/v1' }));
   const tokens = await exchangeAuthorization(origin, exchange);
   const stored = await store.db.collection('mcpGrants').findOne({});
@@ -595,7 +642,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   for (const credential of [tokens.access_token, tokens.refresh_token!, authorizationCode]) {
    assert.ok(!JSON.stringify(stored).includes(credential));
   }
-  await assert.rejects(exchangeAuthorization(origin, exchange));
+  assert.ok(await expiry() > nearExpiry);
   assert.equal(tokens.scope, 'issues:read');
   const oauth = await connect(tokens.access_token);
   assert.deepEqual((await call(oauth, 'list_projects')).projects, [{ id: projectId, name: 'Alpha' }]);
@@ -603,7 +650,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   assert.equal((await fetch(origin + '/api/v1/me', { headers: { Authorization: 'Bearer ' + tokens.access_token } })).status, 401);
   const refresh = { ...options, refreshToken: tokens.refresh_token! };
   const renewed = await refreshAuthorization(origin, refresh);
-  await assert.rejects(refreshAuthorization(origin, refresh));
+  assert.equal(await store.authenticateApiKey(tokens.access_token, endpoint.href), null);
   await assert.rejects(oauth.listTools());
   const active = await connect(renewed.access_token);
   const connection = (await store.listApiKeys(user)).find(k => k.name === 'Test assistant · client.example.test')!;
@@ -690,8 +737,23 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   assert.ok(page.includes('Read and post'));
   assert.ok(!page.includes('No active connections'));
   assert.ok(!page.includes(token) && !page.includes(hash(token)));
-  assert.equal((await revoke(key._id, session)).status, 404);
-  assert.equal((await revoke(key._id, session, 'api-keys')).status, 404);
+  const personalUrl = origin + '/api/mcp-keys?scope=organization';
+  const oauthUrl = origin + '/api/api-keys?kind=mcp&scope=organization';
+  for (const url of [personalUrl, oauthUrl]) assert.equal((await fetch(url, { headers: account })).status, 403);
+  assert.deepEqual(await (await fetch(personalUrl, { headers: session })).json(), [key]);
+  for (const path of ['mcp-keys', 'api-keys']) {
+   const personalKey = await (await issueKey({ name: 'Retire' })).json();
+   const oauthKey = await store.createApiKey(member.user, { name: 'Retire connection', days: 30 }, 'mcp');
+   const connections = await (await fetch(oauthUrl, { headers: session })).json();
+   assert.ok(connections.some((item:any) => item._id === String(oauthKey.key._id) && !item.hash));
+   assert.ok(connections.every((item:any) => item.prefix.startsWith('mcp_')));
+   await assert.rejects(separate.revokeMcpKey(user, personalKey.key._id), /not found/);
+   await assert.rejects(separate.revokeApiKey(user, String(oauthKey.key._id)), /not found/);
+   assert.equal((await revoke(personalKey.key._id, session, path)).status, 200);
+   assert.equal((await revoke(String(oauthKey.key._id), session, path)).status, 200);
+   assert.equal(await store.authenticateApiKey(personalKey.token, endpoint.href), null);
+   assert.deepEqual(await list(), [key]);
+  }
   assert.equal((await revoke(String(full.key._id), session)).status, 404);
   const bearer = { Authorization: 'Bearer ' + token };
   assert.equal((await fetch(origin + '/api/v1/me', { headers: bearer })).status, 401);
