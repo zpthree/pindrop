@@ -283,6 +283,16 @@ export class Organizations {
   const days = sessionDaysInput(value);
   const result = await this.teams.updateOne({ _id: id, members: { $elemMatch: adminSeat(actor) } }, { $set: { sessionDays: days } });
   if (!result.matchedCount) throw new Problem(403, 'Admin role required');
+  if (days !== null) {
+   const now = new Date();
+   const maxExpiry = { $add: [{ $ifNull: ['$createdAt', now] }, days * 86400e3] };
+   await Promise.all(['sessions', 'devices'].map(async name => {
+    const credentials = this.db.collection(name);
+    // $min ignores null (unlimited) and preserves any earlier expiry.
+    await credentials.updateMany({ organizationId: id }, [{ $set: { expiresAt: { $min: ['$expiresAt', maxExpiry] } } }]);
+    await credentials.deleteMany({ organizationId: id, expiresAt: { $lte: now } });
+   }));
+  }
   return days;
  }
 

@@ -431,9 +431,9 @@ export class Store {
   if(email===adminEmail.trim().toLowerCase())await this.organizations.bootstrap(email);
   const teams=await this.organizations.list(email);
   const active=teams.find(team=>!team.pending);
-  const session=secret();
+  const session=secret(),createdAt=new Date();
   const sessionDays=active?active.sessionDays:DEFAULT_SESSION_DAYS;
-  await this.db.collection('sessions').insertOne({hash:hash(session),userId:account._id,organizationId:active?.id??null,expiresAt:sessionExpiry(sessionDays)});
+  await this.db.collection('sessions').insertOne({hash:hash(session),userId:account._id,organizationId:active?.id??null,createdAt,expiresAt:sessionExpiry(sessionDays,createdAt.getTime())});
   return {token:session,sessionDays,user:{...account,role:active?.role??'member' as const},needsOrganization:!active};
  }
  async identity(token:string) {
@@ -446,6 +446,18 @@ export class Store {
   const active=teams.find(team=>!team.pending);
   // An old session must never follow an account into a different organization.
   if(session.organizationId && session.organizationId!==active?.id)return null;
+  if(active&&session.organizationId===null){
+   const sessions=this.db.collection('sessions');
+   const unbound={_id:session._id,organizationId:null};
+   const expiresAt=sessionExpiry(active.sessionDays,session.createdAt?.getTime()??Date.now());
+   if(expiresAt&&expiresAt<=new Date()){
+    await sessions.deleteOne(unbound);
+    return null;
+   }
+   const result=await sessions.updateOne(unbound,{$set:{organizationId:active.id,expiresAt}});
+   // A simultaneous request may have bound or revoked this session.
+   if(!result.matchedCount&&!await sessions.findOne({_id:session._id,organizationId:active.id,$or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]}))return null;
+  }
   return {user:{...account,role:active?.role??'member' as const},invitations:active?[]:teams,active};
  }
  async session(token:string) {
@@ -454,7 +466,12 @@ export class Store {
  }
  async bindSessions(user:User,organizationId:string) {
   const sessionDays=await this.organizations.sessionDays(organizationId);
-  await this.db.collection('sessions').updateMany({userId:user._id,organizationId:null},{$set:{organizationId,expiresAt:sessionExpiry(sessionDays)}});
+  const sessions=this.db.collection('sessions');
+  const now=new Date();
+  const expiresAt=sessionDays===null?null:{$add:[{$ifNull:['$createdAt',now]},sessionDays*86400e3]};
+  await sessions.updateMany({userId:user._id,organizationId:null,$or:[{expiresAt:null},{expiresAt:{$gt:now}}]},
+   [{$set:{organizationId,expiresAt}}]);
+  await sessions.deleteMany({userId:user._id,organizationId,expiresAt:{$lte:now}});
   return sessionDays;
  }
  async logout(token:string) {await this.db.collection('sessions').deleteOne({hash:hash(token)});}
