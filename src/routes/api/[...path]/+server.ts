@@ -144,11 +144,18 @@ const handler:RequestHandler=async(event)=>{
    const adapter=await loadBillingAdapter();
    if(!adapter.requiresSubscription(organization.id)||!adapter.isConfigured())throw new Problem(403,'Billing is unavailable for this organization.');
    await root.rate('billing:'+user._id,10,60e3);
-   if(path==='billing/portal')return reply(await adapter.createPortal(root.db,{organizationId:organization.id,origin:portal}));
-   return reply(await adapter.createCheckout(root.db,{
+   if(path==='billing/checkout'&&(typeof body.interval!=='string'||!body.interval.trim()))throw new Problem(400,'Choose a billing interval.');
+   const result=path==='billing/portal'
+    ?await adapter.createPortal(root.db,{organizationId:organization.id,origin:portal})
+    :await adapter.createCheckout(root.db,{
     organizationId:organization.id,email:user.email,interval:body.interval,
     planId:body.planId!==undefined?body.planId:body.tier,origin:portal
-   }));
+   });
+   const target=typeof result?.url==='string'?URL.parse(result.url):null;
+   const allowHttp=target?.protocol==='http:'&&(target.origin===portal||
+    (process.env.NODE_ENV!=='production'&&['localhost','127.0.0.1','[::1]'].includes(target.hostname)));
+   if(!target||target.username||target.password||(target.protocol!=='https:'&&!allowHttp))throw new Error('Invalid billing redirect');
+   return reply({url:target.href});
   }
   if(organization&&!await teams.hasAccess(organization.id)){
    return reply({error:'An active subscription is required.',code:'SUBSCRIPTION_REQUIRED'},402);

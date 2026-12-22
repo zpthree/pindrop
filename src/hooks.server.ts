@@ -14,7 +14,7 @@ export const handle: Handle = async ({ event, resolve }) => {
  if ((!type || formTypes.has(type)) && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {
   // Native clients can omit Origin. These handlers ignore session cookies and
   // enforce their own method, authentication and media-type requirements.
-  const nativeApi = origin === null && (route.id === '/mcp/[...path]' || route.id === '/api/v1/[...path]' || route.id === '/oauth/register');
+  const nativeApi = origin === null && (route.id === '/mcp/[...path]' || route.id === '/api/v1/[...path]' || route.id === '/oauth/register' || route.id === '/api/billing/webhook');
   const exchange = route.id === '/oauth/token' && request.method === 'POST'
    && type === 'application/x-www-form-urlencoded' && origin === null;
   if (!nativeApi && !exchange && origin !== new URL(process.env.APP_ORIGIN || url.origin).origin) {

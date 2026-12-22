@@ -11,7 +11,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { formatBytes } from '../src/lib/billing.js';
 import { loginHtml } from '../src/lib/email-html.js';
 import {
- getBillingAdapter, loadBillingAdapter, noopBillingAdapter, setBillingAdapter,
+ asProblem, getBillingAdapter, loadBillingAdapter, noopBillingAdapter, setBillingAdapter,
  type BillingAdapter
 } from '../src/lib/server/billing-adapter.js';
 import { ORIGINAL_ORG } from '../src/lib/server/organizations.js';
@@ -72,6 +72,28 @@ test('default mode uses noopBillingAdapter with unlimited storage and fails clos
  await assert.rejects(loadBillingAdapter());
  delete process.env.BILLING_ADAPTER;
  assert.equal(await loadBillingAdapter(), noopBillingAdapter);
+});
+
+test('foreign adapter errors expose only integer client statuses', () => {
+ for (const status of [400.5, 500, 599, '400']) assert.equal(asProblem(Object.assign(new Error('private'), { status })), null);
+ assert.equal(asProblem(Object.assign(new Error('bad request'), { status: 422 }))?.status, 422);
+});
+
+test('adapter loading rejects remote schemes and shares a failing validation until retry', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'billing-load-'));
+ try {
+  for (const scheme of ['DATA:', 'http:', 'HTTPS:']) {
+   process.env.BILLING_ADAPTER = scheme + '//example.test';
+   await assert.rejects(loadBillingAdapter(), /Unsupported/);
+  }
+  process.env.BILLING_ADAPTER = join(dir, 'invalid.mjs');
+  writeFileSync(process.env.BILLING_ADAPTER, "let n=0; export default { get providerName(){ throw Error('attempt '+ ++n) } }");
+  await Promise.all([1, 2].map(() => assert.rejects(loadBillingAdapter(), /attempt 1/)));
+  await assert.rejects(loadBillingAdapter(), /attempt 2/);
+ } finally {
+  delete process.env.BILLING_ADAPTER;
+  rmSync(dir, { recursive: true, force: true });
+ }
 });
 
 test('in-memory custom adapter enforces access gates and storage limits', async () => {
@@ -164,6 +186,9 @@ export default {
   };
  },
  async createCheckout(_db, ctx) {
+  if (ctx.interval === 'unsafe') return { url: 'javascript:alert(1)' };
+  if (ctx.interval === 'private') throw Object.assign(Error('secret'), {status: 502});
+  if (!ctx.interval || typeof ctx.interval !== 'string' || !ctx.interval.trim()) throw Error('missing');
   if (ctx.interval !== 'month' && ctx.interval !== 'year') {
    const err = new Error('Choose a monthly or yearly plan.');
    err.status = 400;
@@ -277,6 +302,18 @@ export default {
   assert.equal(checkoutRes.status, 200);
   assert.equal((await checkoutRes.json()).url, 'https://checkout.mockpay.test/session?org=' + orgId);
 
+  const account = { organizationId: orgId, userId: founder.userId };
+  for (const interval of [null, {}, ' ']) assert.equal((await req(founder.cookie, '/api/billing/checkout', { ...account, interval })).status, 400);
+  for (const interval of ['unsafe', 'private']) {
+   const failure = await req(founder.cookie, '/api/billing/checkout', { ...account, interval });
+   assert.equal(failure.status, 503);
+   assert.doesNotMatch(await failure.text(), /secret|javascript/);
+  }
+  assert.equal((await req(founder.cookie, '/api/billing/portal', account)).status, 200);
+  const large = await fetch(origin + '/api/billing/webhook', { method: 'POST', body: Buffer.alloc(1024 * 1024 + 1) });
+  assert.equal(large.status, 413);
+  assert.equal(large.headers.get('connection'), 'close');
+  assert.equal(large.headers.get('cache-control'), 'no-store');
   const badWebhook = await fetch(origin + '/api/billing/webhook', {
    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ organizationId: orgId, status: 'active' })
   });
@@ -284,7 +321,7 @@ export default {
 
   const goodWebhook = await fetch(origin + '/api/billing/webhook', {
    method: 'POST',
-   headers: { 'Content-Type': 'application/json', 'x-mock-signature': 'valid' },
+   headers: { 'x-mock-signature': 'valid' },
    body: JSON.stringify({ organizationId: orgId, status: 'active' })
   });
   assert.equal(goodWebhook.status, 200);
