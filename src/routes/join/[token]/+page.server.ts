@@ -1,3 +1,4 @@
+import { readBoundedForm } from '#lib/server/asset-http.ts';
 import {DEFAULT_BRANDING} from '#lib/branding.ts';
 import {error,fail} from '@sveltejs/kit';
 import {getStore} from '#lib/server/db.ts';
@@ -38,12 +39,14 @@ export const load:PageServerLoad=async({params,url,setHeaders})=>{
 };
 
 export const actions:Actions={
- default:async({params,request,getClientAddress})=>{
+ default:async({params,request,getClientAddress,setHeaders})=>{
+  if(!/^[A-Za-z0-9_-]{43}$/.test(params.token))return fail(410,{reviewKey:'',error:'This link is no longer available.'});
   const store=await getStore();
-  const form=await request.formData();
-  const reviewKey=String(form.get('reviewKey')||'');
+  let reviewKey='';
   try{
    await store.rate('file-feedback:'+getClientAddress(),20,15*60e3);
+   const form=await readBoundedForm(request,64*1024);
+   reviewKey=String(form.get('reviewKey')||'');
    const rawPin=form.get('pin');
    let pin;
    if(rawPin){
@@ -62,6 +65,7 @@ export const actions:Actions={
     fileFeedback:{fileId:reviewKey,pin:result.fileFeedback?.pin}
    }};
   }catch(cause){
+   if(cause instanceof Problem&&cause.status===413)setHeaders({Connection:'close'});
    if(cause instanceof Problem)return fail(cause.status,{reviewKey,error:cause.message});
    throw cause;
   }

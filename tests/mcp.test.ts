@@ -532,11 +532,27 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   assert.ok(consent.includes('connect to pindrop'));
   const account = consent.match(/name="account" value="([^"]+)"/)?.[1];
   assert.equal(account, user._id + ':' + store.organizationId);
+  const oversized = await fetch(authorizationUrl, {
+   method: 'POST', headers: { ...session, Origin: origin }, redirect: 'manual',
+   body: new URLSearchParams({ decision: 'deny', pad: 'x'.repeat(16384) })
+  });
+  assert.equal(oversized.status, 413);
+  assert.equal(oversized.headers.get('connection'), 'close');
   const stale = await fetch(authorizationUrl, {
    method:'POST', headers:{Cookie:'feedback_session='+member.token,Origin:origin},redirect:'manual',
    body:new URLSearchParams({decision:'allow',account,projectId,'issues:read':'on'})
   });
   assert.equal(stale.status,409);
+  const hour = Math.floor(Date.now() / 3600_000);
+  for (const bucket of [hour, hour + 1]) {
+   await store.db.collection<{ _id: string; count: number }>('rates').updateOne(
+    { _id: hash('mcp-consent:' + member.user._id + ':' + bucket) }, { $set: { count: 30 } }, { upsert: true });
+  }
+  const throttled = await fetch(authorizationUrl, {
+   method: 'POST', headers: { Cookie: 'feedback_session=' + member.token, Origin: origin }, redirect: 'manual',
+   body: new URLSearchParams({ decision: 'deny' })
+  });
+  assert.equal(throttled.status, 429);
   const deletedProject = await fetch(authorizationUrl, {
    method:'POST', headers:{...session, Origin:origin}, redirect:'manual',
    body:new URLSearchParams({decision:'allow',account,projectId:'0'.repeat(24),'issues:read':'on'})

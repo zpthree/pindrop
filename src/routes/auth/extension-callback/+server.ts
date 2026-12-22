@@ -10,6 +10,7 @@ import {error,json,redirect} from '@sveltejs/kit';
 import {isBrowserCallback,sessionDestination} from '#lib/app/api.ts';
 import {getStore} from '#lib/server/db.ts';
 import {extensionEnabled,issueDevice} from '#lib/server/extension-api.ts';
+import {readJsonObject} from '#lib/server/public-api.ts';
 import {Problem} from '#lib/server/policy.ts';
 import type {RequestEvent,RequestHandler} from './$types';
 
@@ -94,8 +95,13 @@ export const GET:RequestHandler=async event=>{
 
 export const POST:RequestHandler=async event=>{
  const {root,user,organizationId}=await authorize(event);
- const binding=await event.request.json().catch(()=>null);
- if(binding?.userId!==String(user._id)||binding?.organizationId!==organizationId)error(409,'The signed-in account changed. Start again.');
- try{return json(await issueDevice(root,user,organizationId));}
- catch(cause){if(cause instanceof Problem)error(cause.status,cause.message);throw cause;}
+ try{
+  const binding=await readJsonObject(event.request,4096);
+  if(binding.userId!==String(user._id)||binding.organizationId!==organizationId)error(409,'The signed-in account changed. Start again.');
+  return json(await issueDevice(root,user,organizationId));
+ }catch(cause){
+  if(!(cause instanceof Problem))throw cause;
+  if(cause.status===413)event.setHeaders({Connection:'close'});
+  error(cause.status,cause.message);
+ }
 };

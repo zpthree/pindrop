@@ -4,11 +4,12 @@ import {Problem,visitorEnvironment} from '#lib/server/policy.ts';
 import {DEFAULT_BRANDING,deriveBrandPalette} from '#lib/branding.ts';
 import type {RequestHandler} from './$types';
 
-export const GET:RequestHandler=async({params,url})=>{
+export const GET:RequestHandler=async({params,url,getClientAddress})=>{
  const headers={'Content-Type':'application/javascript; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
  try{
   const environment=visitorEnvironment(url.searchParams.get('environment'));
   const store=await getStore();
+  await store.rate('widget-script:'+getClientAddress(),120,60e3);
   const project=await store.visitorProject(params.id);
   const branding=await store.forOrganization(project.organizationId).getBranding();
   const palette=deriveBrandPalette(branding.accentColor);

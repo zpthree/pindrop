@@ -1,3 +1,4 @@
+import { readJsonObject } from '#lib/server/public-api.ts';
 import { mediaType } from '#lib/server/media-type.ts';
 import type {RequestHandler} from './$types';
 import {json} from '@sveltejs/kit';
@@ -14,6 +15,11 @@ import {storageUsage} from '#lib/server/storage.ts';
 import {oid,presentUser,reviewUploadId} from '#lib/server/store.ts';
 import {reviewPageHref} from '#lib/review-email.ts';
 import {sessionCookieMaxAge} from '#lib/session-duration.ts';
+function jsonLimit(method:string,path:string){
+ if(method==='POST'&&/^(?:reports|reports\/[a-f0-9]{24}\/screenshot|visitor-feedback\/[a-f0-9]{24}|projects\/[a-f0-9]{24}\/files\/sync|folder-connections\/[a-f0-9]{24}\/sync)$/.test(path))return 2900000;
+ return path.startsWith('auth/')||path==='access-requests'?64*1024:256*1024;
+}
+
 const handler:RequestHandler=async(event)=>{
  const {request,cookies,params,url}=event;
  const headers:Record<string,string>={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
@@ -28,17 +34,17 @@ const handler:RequestHandler=async(event)=>{
   }
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers});
   const root=await getStore();let store=root;const path=params.path||'';const method=request.method;
-  let body:any={};
-  if(['POST','PATCH','DELETE'].includes(method)){
+  const hasJson=['POST','PATCH','DELETE'].includes(method);
+  const limit=jsonLimit(method,path);
+  if(hasJson){
    if(mediaType(request) !== 'application/json')throw new Problem(415,'JSON required');
-   const reader=request.body?.getReader();let total=0;const chunks:Uint8Array[]=[];
-   if(reader){while(true){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>2900000){await reader.cancel().catch(()=>{});throw new Problem(413,'Payload too large');}chunks.push(value);}}
-   try{body=JSON.parse(Buffer.concat(chunks).toString()||'{}');}catch{throw new Problem(400,'Invalid JSON');}
-   if(!body||typeof body!=='object'||Array.isArray(body))throw new Problem(400,'JSON object required');
+   if(Number(request.headers.get('content-length'))>limit)throw new Problem(413,'Payload too large');
   }
+  const readBody=()=>readJsonObject(request,limit);
   const reply=(value:unknown,status=200)=>json(value,{status,headers});
   if(deviceOrigin){
    if(method==='POST'&&path==='auth/logout'){
+    await readBody();
     await revokeDevice(root,request);
     return reply({ok:true});
    }
@@ -51,11 +57,13 @@ const handler:RequestHandler=async(event)=>{
     ?await root.forOrganization(identity.active.id).getBranding():DEFAULT_BRANDING);
   }
   if(path==='auth/logout'&&method==='POST'){
+   await readBody();
    await root.logout(session);cookies.delete('feedback_session',{path:'/'});return reply({ok:true});
   }
   if(path==='access-requests'&&method==='POST'){
    if((await loadBillingAdapter()).isConfigured())throw new Problem(409,'Sign up to create your organization directly.');
    await root.rate(`access-request-ip:${event.getClientAddress()}`,5,15*60e3);
+   const body=await readBody();
    const email=normalizeEmail(body.email);
    await root.rate(`access-request-email:${email}`,2,60*60e3);
    if(await root.organizations.requestAccess(email)){
@@ -66,6 +74,7 @@ const handler:RequestHandler=async(event)=>{
   }
   if(path==='auth/request'&&method==='POST'){
    await store.rate(`login-ip:${event.getClientAddress()}`,10,15*60e3);
+   const body=await readBody();
    const email=normalizeEmail(body.email);
    await store.rate(`login-email:${email}`,3,15*60e3);
    if(!await store.organizations.canSignIn(email))return reply({ok:true});
@@ -75,6 +84,7 @@ const handler:RequestHandler=async(event)=>{
   }
   if(['auth/consume','auth/code'].includes(path)&&method==='POST'){
    await store.rate(`consume:${event.getClientAddress()}`,30,15*60e3);
+   const body=await readBody();
    const invalid=()=>reply({error:'Invalid or expired sign-in credentials',code:'INVALID_LOGIN'},401);
    let auth;
    if(path==='auth/code'){
@@ -96,6 +106,7 @@ const handler:RequestHandler=async(event)=>{
   if(feedback&&method==='POST'){
    await store.rate(`visitor-feedback:${event.getClientAddress()}`,20,15*60e3);
    await store.rate(`visitor-project:${feedback[2]}`,100,15*60e3);
+   const body=await readBody();
    const outcome:any=feedback[1]==='review'
     ?await store.submitReviewFeedback(feedback[2],body)
     :await store.submitVisitorFeedback(feedback[2],body);
@@ -111,7 +122,7 @@ const handler:RequestHandler=async(event)=>{
    if(commentsPath&&method==='POST'){
     await store.rate(`visitor-feedback:${event.getClientAddress()}`,20,15*60e3);
     await store.rate(`visitor-project:${projectId}`,100,15*60e3);
-    return reply(await store.submitWidgetComment(projectId,reportId,body,url.searchParams.get('origin')),201);
+    return reply(await store.submitWidgetComment(projectId,reportId,await readBody(),url.searchParams.get('origin')),201);
    }
   }
   const identity=deviceOrigin?await deviceIdentity(root,request):await root.identity(session);
@@ -119,6 +130,7 @@ const handler:RequestHandler=async(event)=>{
   const user=identity.user;
   const organization=identity.active;
   const teams=root.organizations;
+  const body=hasJson?await readBody():{};
   if(method==='POST'&&(path==='billing/checkout'||path==='billing/portal')){
    if(!organization||organization.role!=='admin')throw new Problem(403,'Organization admin required');
    if(body.organizationId!==organization.id||body.userId!==String(user._id))throw new Problem(409,'Account changed. Refresh and try again.');
@@ -425,6 +437,7 @@ const handler:RequestHandler=async(event)=>{
   throw new Problem(404,'Endpoint not found');
  }catch(error){
   const known=asProblem(error);
+  if(known?.status===413)headers.Connection='close';
   if(!known)console.error('Portal API failure',request.method,params.path?.split('/')[0],error instanceof Error?error.name:'unknown');
   return json({error:known?known.message:'Service unavailable; check private server configuration',...(known?.code?{code:known.code}:{})},{status:known?known.status:503,headers});}
 };

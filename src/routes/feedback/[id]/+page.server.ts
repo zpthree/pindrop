@@ -5,10 +5,11 @@ import {getStore} from '#lib/server/db.ts';
 import {canonicalPage,Problem,reviewEmailHint,visitorEnvironment} from '#lib/server/policy.ts';
 
 import type {PageServerLoad} from './$types';
-export const load:PageServerLoad=async({params,url,setHeaders,depends})=>{
+export const load:PageServerLoad=async({params,url,setHeaders,depends,getClientAddress})=>{
  setHeaders({'Cache-Control':'no-store','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow'});
  try{
   const store=await getStore();
+  await store.rate('feedback-page:'+getClientAddress(),120,60e3);
   const review=url.searchParams.get('review');
   const page=canonicalPage(url.searchParams.get('page'));
   if(review===null&&reviewUploadId(page))throw new Problem(400,'Invalid visitor page');

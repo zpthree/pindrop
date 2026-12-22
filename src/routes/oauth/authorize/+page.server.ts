@@ -1,3 +1,4 @@
+import { readBoundedForm } from '#lib/server/asset-http.ts';
 import { error, redirect } from '@sveltejs/kit';
 import type { Actions, PageServerLoad, RequestEvent } from './$types';
 import { getStore } from '#lib/server/db.ts';
@@ -31,7 +32,15 @@ export const actions: Actions = {
   const { request, user, store } = await consent(event);
   const callback = new URL(request.redirect_uri);
   if (request.state !== undefined) callback.searchParams.set('state', request.state);
-  const form = await event.request.formData();
+  let form: FormData;
+  try {
+   await store.rate('mcp-consent:' + user._id, 30, 3600_000);
+   form = await readBoundedForm(event.request, 16 * 1024);
+  } catch (reason) {
+   if (!(reason instanceof Problem)) throw reason;
+   if (reason.status === 413) event.setHeaders({ Connection: 'close' });
+   error(reason.status, reason.message);
+  }
   if (form.get('decision') !== 'allow') {
    callback.searchParams.set('error', 'access_denied');
    redirect(303, callback, { external: [callback.origin] });
@@ -42,7 +51,6 @@ export const actions: Actions = {
   const scopes = request.scopes.filter(scope => form.has(scope));
   if (!scopes.length || typeof projectId !== 'string' || !/^[a-f0-9]{24}$/.test(projectId)) error(400, 'Select a project and permission.');
   try {
-   await store.rate('mcp-consent:' + user._id, 30, 3600_000);
    // Keep the same revocation controls as API keys. The client only receives MCP tokens.
    const name = (request.clientName.slice(0, 40) + ' · ' + callback.host).slice(0, 100);
    const { key } = await store.createApiKey(user, { name, projectId, scopes, days: 30 }, 'mcp');

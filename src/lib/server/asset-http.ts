@@ -30,7 +30,10 @@ export async function readBoundedBody(request: Request, limit: number, limitLabe
  let size = 0;
  const chunks: Uint8Array[] = [];
  while (true) {
-  const { done, value } = await reader.read();
+  const { done, value } = await reader.read().catch(cause => {
+   if (cause?.status === 413) throw new Problem(413, limitLabel);
+   throw cause;
+  });
   if (done) break;
   size += value.length;
   if (size > limit) {
@@ -41,6 +44,15 @@ export async function readBoundedBody(request: Request, limit: number, limitLabe
  }
  if (!size) throw new Problem(400, emptyLabel);
  return Buffer.concat(chunks, size);
+}
+
+export async function readBoundedForm(request: Request, limit: number) {
+ const bytes = await readBoundedBody(request, limit, 'Form too large', 'Missing form data');
+ try {
+  return await new Response(bytes, { headers: request.headers }).formData();
+ } catch {
+  throw new Problem(400, 'Invalid form data');
+ }
 }
 
 export function binaryAssetResponse(asset: { bytes: Buffer; type: string }): Response {

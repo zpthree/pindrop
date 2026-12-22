@@ -17,6 +17,19 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
  async function delivery(email:string){const before=new Set(await readdir(mailDir).catch(()=>[]));const r=await post('auth/request',{email});assert.equal(r.status,200);assert.deepEqual(await r.json(),{ok:true});const file=(await readdir(mailDir)).find(f=>!before.has(f))!;assert.ok(file);return JSON.parse(await readFile(mailDir+'/'+file,'utf8'));}
  try{
   let ready=false;for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(r=>setTimeout(r,100));}assert.ok(ready,'isolated app ready');
+  const tooLarge=async(response:Response)=>{
+   assert.equal(response.status,413);
+   assert.equal(response.headers.get('connection'),'close');
+   await response.text();
+  };
+  for(const path of ['auth/request','access-requests'])await tooLarge(await post(path,{pad:'x'.repeat(65536)}));
+  await tooLarge(await post('nonexistent',{pad:'x'.repeat(256*1024)}));
+  const chunked:RequestInit & {duplex:'half'}={
+   method:'POST',headers:{Origin:portalOrigin,'Content-Type':'application/json'},duplex:'half',
+   body:new ReadableStream({start(controller){controller.enqueue(new Uint8Array(65537));controller.close();}})
+  };
+  await tooLarge(await fetch(origin+'/api/auth/code',chunked));
+  assert.equal((await post('reports',{pad:'x'.repeat(300000)})).status,401);
   const existingMail=new Set(await readdir(mailDir).catch(()=>[]));
   const access=await post('access-requests',{email:'visitor@example.test',to:'other@example.test'});
   assert.equal(access.status,200);
@@ -94,6 +107,7 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.match(page.headers.get('content-security-policy')!,/default-src 'none'/);
   assert.equal(page.headers.get('referrer-policy'),'no-referrer');
   assert.match(page.headers.get('cache-control')!,/no-store/);
+  await tooLarge(await mint(web,{...binding,userId:'x'.repeat(4096)}));
   assert.equal((await mint(web,{...binding,userId:'bad'})).status,409);
   assert.equal((await mint(web,{...binding,organizationId:'bad'})).status,409);
   assert.equal(await db.collection('devices').countDocuments(),0);
