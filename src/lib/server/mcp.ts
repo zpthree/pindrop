@@ -235,6 +235,7 @@ export function createMcpServer({ apiKey, store, user }: Access, portal: string)
    description: 'Post a summary, follow-up question or fix to an existing pindrop discussion when the user asks to share it with the team.',
    annotations: append, inputSchema: z.strictObject({ issue, body: z.string().min(1).max(5000).refine(value=>!!value.trim()).describe('Comment to post to the team.') })
   }, ({ issue, body }) => run(async () => {
+   await store.rate('mcp-write:' + apiKey._id, 120, 60e3);
    const id = issueId(issue, portal);
    const comment = await store.addExternalComment(apiKey, user, id, { body });
    const appUrl = `${portal}/inbox/${id}#conversation`;

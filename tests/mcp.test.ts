@@ -497,6 +497,20 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   await denied(write, 'create_issue', invalid, expected);
  }
 
+ await t.test('MCP limits reads by key and charges comments to the shared write budget', async () => {
+  const rates = store.db.collection<{ _id: string; count: number }>('rates');
+  const minute = Math.floor(Date.now() / 60000);
+  for (const bucket of [minute, minute + 1]) {
+   await rates.updateOne({ _id: hash('mcp-key:' + reader.key._id + ':' + bucket) }, { $set: { count: 300 } }, { upsert: true });
+   await rates.updateOne({ _id: hash('mcp-write:' + writer.key._id + ':' + bucket) }, { $set: { count: 120 } }, { upsert: true });
+  }
+  const request = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'list_projects', arguments: {} } });
+  assert.equal((await post(auth, request)).status, 429);
+  assert.equal((await post({ 'X-API-Key': full.token }, request)).status, 200);
+  assert.equal((await fetch(origin + '/api/v1/me', { headers: auth })).status, 200);
+  await denied(write, 'add_comment', { issue, body: 'Rate limited' }, /Too many requests/);
+ });
+
  await store.revokeApiKey(user, String(reader.key._id));
  assert.equal((await post(auth)).status, 401);
  await assert.rejects(read.listTools(), /revoked API key/i);

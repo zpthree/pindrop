@@ -3577,6 +3577,13 @@ export class Store {
   if(!updated)throw new Problem(404,'Project file not found');
   return updated;
  }
+ async assertNotRateLimited(key:string,max:number,windowMs=60e3){
+  const bucket=Math.floor(Date.now()/windowMs);
+  const exhausted=await this.db.collection<{_id:string;count:number}>('rates').findOne(
+   {_id:hash(`${key}:${bucket}`),count:{$gte:max}},{projection:{_id:1}}
+  );
+  if(exhausted)throw new Problem(429,'Too many requests; try again later');
+ }
  async rate(key:string,max:number,windowMs=60e3) {
   const bucket=Math.floor(Date.now()/windowMs);const id=hash(`${key}:${bucket}`);
   const result=await retryUpsert(()=>this.db.collection<{_id:string;count:number;expiresAt:Date}>('rates').findOneAndUpdate({_id:id},{$inc:{count:1},$setOnInsert:{expiresAt:new Date((bucket+1)*windowMs)}},{upsert:true,returnDocument:'after'}));

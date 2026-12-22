@@ -129,6 +129,17 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.equal((await deviceGet('projects')).status,401);
   assert.equal((await deviceGet('me','Origin',otherDevice.token)).status,200);
   assert.equal((await fetch(origin+'/api/me',{headers:web})).status,200);
+  // Missing, invalid and revoked device credentials share the logout budget.
+  await db.collection('rates').deleteMany({});
+  assert.equal((await fetch(origin+'/api/me',{headers:{Origin:testExtensionOrigin}})).status,401);
+  for(let i=0;i<28;i++)assert.equal((await deviceGet('me','X-Fieldnote-Extension','b'.repeat(43))).status,401);
+  assert.equal((await deviceGet('me','Origin',otherDevice.token)).status,200);
+  assert.equal((await post('auth/logout',{},testExtensionOrigin)).status,401);
+  assert.equal((await deviceGet('me','Origin',otherDevice.token)).status,429);
+  const blockedLogout=await fetch(origin+'/api/auth/logout',{method:'POST',headers:{...web,Origin:testExtensionOrigin,Authorization:'Bearer '+otherDevice.token},body:'{}'});
+  assert.equal(blockedLogout.status,429);
+  await db.collection('rates').deleteMany({});
+  assert.equal((await deviceGet('me','Origin',otherDevice.token)).status,200);
   await db.collection('sessions').updateMany({},{$set:{expiresAt:new Date(0)}});
   assert.equal((await fetch(origin+'/api/me',{headers:web})).status,401);
   await db.collection('devices').updateMany({},{$set:{expiresAt:new Date(0)}});

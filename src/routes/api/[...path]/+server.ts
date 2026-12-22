@@ -44,6 +44,7 @@ const handler:RequestHandler=async(event)=>{
   const reply=(value:unknown,status=200)=>json(value,{status,headers});
   if(deviceOrigin){
    if(method==='POST'&&path==='auth/logout'){
+    await root.rate('device-auth-ip:'+event.getClientAddress(),30,15*60e3);
     await readBody();
     await revokeDevice(root,request);
     return reply({ok:true});
@@ -125,7 +126,13 @@ const handler:RequestHandler=async(event)=>{
     return reply(await store.submitWidgetComment(projectId,reportId,await readBody(),url.searchParams.get('origin')),201);
    }
   }
-  const identity=deviceOrigin?await deviceIdentity(root,request):await root.identity(session);
+  let identity;
+  if(deviceOrigin){
+   const key='device-auth-ip:'+event.getClientAddress();
+   await root.assertNotRateLimited(key,30,15*60e3);
+   identity=await deviceIdentity(root,request);
+   if(!identity)await root.rate(key,30,15*60e3);
+  }else identity=await root.identity(session);
   if(!identity)throw new Problem(401,'Authentication required');
   const user=identity.user;
   const organization=identity.active;

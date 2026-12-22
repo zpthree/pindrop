@@ -6,7 +6,8 @@ import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store,oid} from '../src/lib/server/store.js';
 import {apiKeyExpiry,apiKeyScopesInput,metadataInput,optionalExternalUrl} from '../src/lib/server/policy.js';
-import {extractApiKey,serializeIssue,openApiSpec} from '../src/lib/server/public-api.js';
+import {Problem} from '../src/lib/server/policy.js';
+import {authenticateApiRequest,extractApiKey,serializeIssue,openApiSpec} from '../src/lib/server/public-api.js';
 
 test('API key policy helpers validate scopes, expiry, URLs, metadata, and auth headers',()=>{
  const pdfPin={x:.2,y:.4,pageNumber:3,documentId:'a'.repeat(64)};
@@ -344,6 +345,20 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   await store.organizations.change(store.organizationId,admin.user.email,member.user.email,'admin');
   await store.organizations.change(store.organizationId,member.user.email,admin.user.email,'member');
   assert.equal((await fetch(origin+'/api/v1/me',{headers:{'X-API-Key':fullKey.token}})).status,401);
+
+  // Subscription failures count, and the exhausted bucket stops even a well-formed key before lookup.
+  const blocked=new Store(store.db);
+  let lookups=0;
+  blocked.authenticateApiKey=async()=>{lookups++;throw new Problem(402,'Subscription required','SUBSCRIPTION_REQUIRED');};
+  const request=new Request(origin+'/api/v1/me',{headers:{'X-API-Key':fullKey.token}});
+  const authenticate=()=>authenticateApiRequest(blocked,request,()=>'blocked');
+  const window=Math.floor(Date.now()/900000);
+  const rates=store.db.collection<{_id:string;count:number}>('rates');
+  for(const n of [window,window+1])await rates.insertOne({_id:hash('api-auth-ip:blocked:'+n),count:29});
+  await assert.rejects(authenticate(),{status:402});
+  await assert.rejects(authenticate(),{status:429});
+  assert.equal(lookups,1);
+  assert.equal((await rates.findOne({_id:hash('api-auth-ip:blocked:'+window)}))?.count,30);
 
   // Brute-force invalid API key attempts hit rate limiting.
   await store.db.collection('rates').deleteMany({});

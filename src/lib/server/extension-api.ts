@@ -40,16 +40,20 @@ export async function issueDevice(root:Store,user:User,organizationId:string){
 
 function deviceFilter(request:Request){
  const bearer=request.headers.get('authorization')||'';
- if(!/^Bearer [A-Za-z0-9_-]{43}$/.test(bearer))throw new Problem(401,'Device authentication required');
+ if(!/^Bearer [A-Za-z0-9_-]{43}$/.test(bearer))return null;
  return {kind:'browser',hash:hash(bearer.slice(7))};
 }
 
 export async function revokeDevice(root:Store,request:Request){
- await root.db.collection('devices').deleteOne(deviceFilter(request));
+ const filter=deviceFilter(request);
+ if(!filter)throw new Problem(401,'Device authentication required');
+ await root.db.collection('devices').deleteOne(filter);
 }
 
 export async function deviceIdentity(root:Store,request:Request) {
- const device=await root.db.collection('devices').findOne({...deviceFilter(request),$or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]});
+ const filter=deviceFilter(request);
+ if(!filter)return null;
+ const device=await root.db.collection('devices').findOne({...filter,$or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]});
  if(!device)return null;
  const active=(await root.organizations.list(device.email)).find(team=>!team.pending&&team.id===device.organizationId);
  if(!active)return null;
