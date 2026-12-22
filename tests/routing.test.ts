@@ -63,6 +63,9 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   const accessHtml=await response.text();
   assertFooter(accessHtml);
   assert.match(accessHtml,/Request access/);
+  response=await fetch(origin+'/signup',{redirect:'manual'});
+  assert.equal(response.status,303);
+  assert.equal(response.headers.get('location'),'/request-access');
   for(const path of ['/privacy','/chrome-extension-privacy','/terms','/style-guide','/field-notes-extension.zip','/pindrop-extension.zip','/devices','/settings/devices','/settings/invitations']){
    assert.equal((await fetch(origin+path,{headers,redirect:'manual'})).status,404,path);
   }
