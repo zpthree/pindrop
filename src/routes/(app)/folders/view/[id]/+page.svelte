@@ -20,6 +20,7 @@
   pickReadOnlyFiles,
   probeConnectionAccess,
   probeDirectoryAccess,
+  resolveFileFromDirectory,
   requestConnectionPermission,
   requestHandlePermission,
   saveConnectionHandle,
@@ -63,6 +64,7 @@
  let legacyDirHandle: ReadableDirectoryHandle | null = null;
  let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
  let reconnectAttempt = 0;
+ let reconnecting = false;
 
  // Local media state (100% local, never uploaded)
  let mediaSource: ViewerMediaSource = { status: 'loading' };
@@ -156,19 +158,6 @@
   }
  }
 
- async function resolveFileFromDirectory(
-  rootDir: ReadableDirectoryHandle,
-  relativePath: string
- ): Promise<FileSystemFileHandle | null> {
-  const parts = relativePath.split('/').filter(Boolean);
-  if (!parts.length) return null;
-  let dir: FileSystemDirectoryHandle = rootDir;
-  for (let i = 0; i < parts.length - 1; i++) {
-   dir = await dir.getDirectoryHandle(parts[i]);
-  }
-  return await dir.getFileHandle(parts[parts.length - 1]);
- }
-
  async function resolveFileHandleFromStored(): Promise<FileSystemFileHandle | null> {
   if (file.connectionId && storedConn) {
    if (storedConn.kind === 'folder' && storedConn.directoryHandle) {
@@ -200,14 +189,12 @@
  function enterDriveDisconnected(reason?: string) {
   setUnavailable('drive_disconnected', reason || 'The connected folder or drive is currently unreachable.');
   clearTimeout(reconnectTimer);
+  if (document.hidden) return;
   const delays = [5000, 10000, 15000, 30000];
   const delay = delays[Math.min(reconnectAttempt, delays.length - 1)];
   reconnectTimer = setTimeout(() => {
    if (destroyed || localState !== 'drive_disconnected') return;
-   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-    enterDriveDisconnected(localReason);
-    return;
-   }
+   if (document.hidden) return;
    void retryReconnect(true);
   }, delay);
  }
@@ -312,17 +299,23 @@
     : await requestHandlePermission(legacyDirHandle!);
    if (!currentMedia(sequence)) return;
    if (permission === 'granted') await hydrateLocalHandle();
-   else setUnavailable('denied');
+   else setUnavailable(permission === 'prompt' ? 'needs_permission' : 'denied');
   } catch (cause) {
    if (currentMedia(sequence)) error = (cause as Error).message || 'Could not renew permission.';
   }
  }
 
  async function retryReconnect(silent = false) {
+  if (destroyed || reconnecting || document.hidden) return;
+  reconnecting = true;
   clearTimeout(reconnectTimer);
   reconnectAttempt++;
   if (!silent) error = '';
-  await hydrateLocalHandle(true);
+  try {
+   await hydrateLocalHandle(true);
+  } finally {
+   reconnecting = false;
+  }
  }
 
  async function connectLocalCopy() {
@@ -494,6 +487,11 @@
   }
  }
 
+ function handleVisibilityChange() {
+  if (document.hidden) clearTimeout(reconnectTimer);
+  else if (localState === 'drive_disconnected') void retryReconnect(true);
+ }
+
  function handleWindowOnline() {
   void retryPendingSync(false);
   if (localState === 'drive_disconnected') void retryReconnect(true);
@@ -501,6 +499,7 @@
 
  onMount(() => {
   mounted = true;
+  document.addEventListener('visibilitychange', handleVisibilityChange);
   window.addEventListener('online', handleWindowOnline);
   pendingTimer = setInterval(() => {
    if (pendingItems.some((i) => i.status === 'pending')) void retryPendingSync(false);
@@ -512,6 +511,7 @@
 
  onDestroy(() => {
   destroyed = true;
+  if (mounted) document.removeEventListener('visibilitychange', handleVisibilityChange);
   clearReconnectTimer();
   clearInterval(pendingTimer);
   revokeObjectUrl();

@@ -455,11 +455,15 @@ test('scanner and probeDirectoryAccess handle disconnected network drives, parti
  const picked = await scanFileHandles(copies, 'Picked');
  assert.equal(picked.handleMap.get('2_file.png'), copies[2]);
  assert.equal(picked.handleMap.size, 3);
- const probe = await probeConnectionAccess({
-  key: 'k', connectionId: 'c', label: 'Picked', organizationId: 'o', connectedAt: 0, kind: 'files',
-  fileHandles: [{ getFile: async () => { throw offlineErr; } } as unknown as FileSystemFileHandle, copies[1]]
+ const probe = (fileHandles: FileSystemFileHandle[]) => probeConnectionAccess({
+  key: 'k', connectionId: 'c', label: 'Picked', organizationId: 'o', connectedAt: 0, kind: 'files', fileHandles
  });
- assert.equal(probe.ok, true);
+ const missing = { getFile: async () => { throw offlineErr; } } as unknown as FileSystemFileHandle;
+ assert.equal((await probe(copies)).state, 'connected');
+ assert.equal((await probe([missing, copies[1]])).state, 'drive_disconnected');
+ assert.equal((await probe([copies[0], missing])).state, 'drive_disconnected');
+ const promptFile = Object.assign(makeFileHandle('locked', ''), { queryPermission: async () => 'prompt' });
+ assert.equal((await probe([copies[0], promptFile])).state, 'needs_permission');
  const healthyScan = await scanDirectory(healthyRoot);
  assert.equal(healthyScan.complete, true);
  assert.equal(healthyScan.rootInaccessible, false);
@@ -482,6 +486,24 @@ test('scanner and probeDirectoryAccess handle disconnected network drives, parti
  assert.equal(found.matches[0].file.name, 'spring.pdf');
  assert.equal(found.notices.size, 0);
  assert.equal(unrelatedReads, 0);
+ let reads = 0;
+ const duplicate = makeFileHandle('spring.pdf', 'pdf-bytes');
+ const readFile = duplicate.getFile;
+ duplicate.getFile = async () => { reads++; return readFile(); };
+ const shared = await matchReviewConnection({
+  ...connection, kind:'folder', directoryHandle:makeDirHandle('Share', [
+   ['brochures', makeDirHandle('brochures', [['spring.pdf', duplicate]])]
+  ])
+ }, [
+  { ...target, key:'short', path:target.path.slice(0, 1) },
+  { ...target, key:'long', path:[...target.path, 'deeper'] },
+  { ...target, key:'wrong-size', size:10 },
+  { ...target, key:'wrong-digest', digest:'other' },
+  target, { ...target, key:'duplicate' }
+ ], 'guide', signal);
+ assert.deepEqual(shared.matches.map(match => match.reviewKey), ['guide-file', 'duplicate']);
+ assert.ok(shared.notices.has('disconnected'));
+ assert.equal(reads, 1);
  assert.ok((await match(offlineHandle)).notices.has('drive_disconnected'));
  assert.ok((await match(promptHandle)).notices.has('needs_permission'));
  assert.equal(prompted, false);

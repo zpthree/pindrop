@@ -299,27 +299,40 @@ export async function saveCachedManifest(
  }
 }
 
+export async function resolveFileFromDirectory(
+ rootDir: ReadableDirectoryHandle,
+ relativePath: string
+): Promise<FileSystemFileHandle | null> {
+ const parts = relativePath.split('/').filter(Boolean);
+ if (!parts.length) return null;
+ let dir: FileSystemDirectoryHandle = rootDir;
+ for (let i = 0; i < parts.length - 1; i++) {
+  dir = await dir.getDirectoryHandle(parts[i]);
+ }
+ return await dir.getFileHandle(parts[parts.length - 1]);
+}
+
 export async function probeConnectionAccess(record: StoredConnectionHandleRecord): Promise<DirectoryAccessProbe> {
  if (record.kind === 'folder' && record.directoryHandle) {
   return probeDirectoryAccess(record.directoryHandle);
  }
  const handles = record.fileHandles || [];
  if (!handles.length) return { ok: false, state: 'drive_disconnected', reason: 'No local file handles stored.' };
- let failure: DirectoryAccessProbe = { ok: false, state: 'drive_disconnected', reason: 'Selected files are currently unreachable.' };
+ let failure: DirectoryAccessProbe | undefined;
  for (const handle of handles) {
   const perm = await queryHandlePermission(handle);
   if (perm !== 'granted') {
-   if (failure.state !== 'denied') failure = { ok: false, state: perm === 'prompt' ? 'needs_permission' : 'denied' };
+   if (failure?.state !== 'denied') failure = { ok: false, state: perm === 'prompt' ? 'needs_permission' : 'denied' };
    continue;
   }
   try {
    await handle.getFile();
-   return { ok: true, state: 'connected' };
   } catch (cause) {
    if (classifyDirectoryError(cause) === 'denied') failure = { ok: false, state: 'denied' };
+   else failure ??= { ok: false, state: 'drive_disconnected', reason: 'Selected files are currently unreachable.' };
   }
  }
- return failure;
+ return failure ?? { ok: true, state: 'connected' };
 }
 
 export async function requestConnectionPermission(record: StoredConnectionHandleRecord): Promise<FsPermissionState> {

@@ -26,9 +26,10 @@
   handle?: FileSystemFileHandle;
   connectionId?: string;
  };
+ let destroyed = false;
  let savedRevision: ProofFileRevision | undefined;
  let reloadFailed = false;
- $: endpoint = 'proofs/' + proofId + '/file-revisions';
+ $: endpoint = 'proofs/' + encodeURIComponent(proofId) + '/file-revisions';
  let filePicker: HTMLInputElement;
  let selection: Selection | null = null;
  let choosing = false;
@@ -68,7 +69,7 @@
  }
 
  function cleanupUnsavedConnection(target: Selection | null) {
-  if (!target?.connectionId || target.fileId || savedRevision) return;
+  if (!target?.connectionId || savedRevision) return;
   const connectionId = target.connectionId;
   target.connectionId = undefined;
   void api('folder-connections/' + encodeURIComponent(connectionId), 'DELETE', {}).catch(() => {});
@@ -76,35 +77,41 @@
  }
 
  onDestroy(() => {
+  destroyed = true;
   cancelSearch();
-  cleanupUnsavedConnection(selection);
+  // Let an in-flight revision POST settle before deciding whether to delete its connection.
+  if (!busy) cleanupUnsavedConnection(selection);
  });
 
  async function pickLocal() {
   error = '';
   try {
    const [handle] = await pickReadOnlyFiles(false);
-   if (handle) selection = { source: 'local', name: handle.name, handle };
+   if (!destroyed && handle) selection = { source: 'local', name: handle.name, handle };
   } catch (cause) {
-   if ((cause as Error).name !== 'AbortError') error = (cause as Error).message;
+   if (!destroyed && (cause as Error).name !== 'AbortError') error = (cause as Error).message;
   }
  }
 
  async function connectLocal(handle: FileSystemFileHandle, selected: Selection) {
-  const label = handle.name.slice(0, 120);
+  const cleaned = handle.name.replace(/[\\/]/g, '_').slice(0, 120).trim();
+  const label = !cleaned || cleaned === '.' || cleaned === '..' ? 'Local file' : cleaned;
   const scan = await scanFileHandles([handle], label);
+  if (destroyed) return;
   if (!scan.entries.length) throw new Error(scan.errorMessage || 'Could not read this file.');
   const connectionId = selected.connectionId ??= (await api('folder-connections', 'POST', { projectId, proofId, label, kind: 'files' }))._id;
+  if (destroyed) return;
   await saveConnectionHandle(organizationId, connectionId, { kind: 'files', label, fileHandles: [handle] });
+  if (destroyed) return;
   const { handle: _localOnly, ...entry } = scan.entries[0];
-  const result = await api('folder-connections/' + connectionId + '/sync', 'POST', { entries: [entry] });
+  const result = await api('folder-connections/' + encodeURIComponent(connectionId) + '/sync', 'POST', { entries: [entry] });
   const syncedId = result.files?.[0]?._id as string | undefined;
   if (!syncedId) throw new Error('Could not sync this file.');
   return syncedId;
  }
 
  async function save() {
-  if (busy || !selection) return;
+  if (destroyed || busy || !selection) return;
   busy = true;
   error = '';
   reloadFailed = false;
@@ -112,19 +119,24 @@
    // Reuse the selected file if attaching it to the proof needs a retry.
    if (!selection.fileId && selection.upload) selection.fileId = (await uploadProofFile(projectId, selection.upload)).id;
    if (!selection.fileId && selection.handle) selection.fileId = await connectLocal(selection.handle, selection);
+   if (destroyed) return;
    const added: ProofFileRevision = savedRevision ??= await api(endpoint, 'POST', {
     currentFileId: fileId, source: selection.source, fileId: selection.fileId
    });
+   if (destroyed) return;
    if (onSaved) {
     await onSaved();
-    onClose();
+    if (!destroyed) onClose();
    } else {
     window.location.assign(viewerUrl(added));
    }
   } catch (cause) {
+   if (destroyed) return;
    error = (cause as Error).message;
    if (savedRevision) reloadFailed = true;
    busy = false;
+  } finally {
+   if (destroyed) cleanupUnsavedConnection(selection);
   }
  }
 </script>

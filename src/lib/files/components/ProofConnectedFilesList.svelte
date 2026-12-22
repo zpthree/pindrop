@@ -60,6 +60,7 @@
   controller: AbortController | null;
   reconnectTimer?: ReturnType<typeof setTimeout>;
   reconnectAttempt: number;
+  reconnecting: boolean;
  };
 
  let mounted = false;
@@ -69,6 +70,7 @@
  function active(key: string, rt: ConnectionRuntime) {
   return !destroyed && runtimes.get(key) === rt;
  }
+ const pendingConnectionIds = new Set<string>();
  let runtimes = new Map<string, ConnectionRuntime>();
  let tickCount = 0;
  let adding = false;
@@ -93,6 +95,7 @@
     currentPath: '',
     reason: '',
     controller: null,
+    reconnecting: false,
     reconnectAttempt: 0
    };
    runtimes.set(connId, rt);
@@ -134,7 +137,7 @@
  async function syncRuntimes(list: FolderConnectionRecord[]) {
   const ids = new Set(list.map((c) => c._id));
   for (const [id, rt] of runtimes.entries()) {
-   if (!ids.has(id)) {
+   if (!ids.has(id) && !pendingConnectionIds.has(id)) {
     stopRuntime(rt);
     runtimes.delete(id);
    }
@@ -190,46 +193,51 @@
   rt.reason = reason || 'Drive is temporarily unreachable.';
   bump();
   clearTimeout(rt.reconnectTimer);
+  if (document.hidden) return;
   const delays = [5000, 10000, 15000, 30000];
   const delay = delays[Math.min(rt.reconnectAttempt, delays.length - 1)];
   rt.reconnectTimer = setTimeout(() => {
    if (!active(conn._id, rt) || rt.state !== 'drive_disconnected') return;
-   if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-    enterDriveDisconnected(conn, rt.reason);
-    return;
-   }
+   if (document.hidden) return;
    void retryReconnect(conn, true);
   }, delay);
  }
 
  async function retryReconnect(conn: FolderConnectionRecord, silent = false) {
   const rt = getRuntime(conn._id);
-  rt.reconnectAttempt += 1;
-  if (!rt.stored) {
-   rt.state = 'disconnected';
-   bump();
-   return;
-  }
-  const probe = await probeConnectionAccess(rt.stored);
-  if (!active(conn._id, rt)) return;
-  if (!probe.ok) {
-   if (probe.state === 'needs_permission' || probe.state === 'denied') {
-    clearTimeout(rt.reconnectTimer);
-    rt.state = probe.state;
-    rt.reason = probe.reason || '';
+  if (rt.reconnecting || rt.scanning || document.hidden) return;
+  rt.reconnecting = true;
+  try {
+   rt.reconnectAttempt += 1;
+   if (!rt.stored) {
+    rt.state = 'disconnected';
     bump();
     return;
    }
-   if (!silent) error = probe.reason || 'Drive is still unreachable.';
-   enterDriveDisconnected(conn, probe.reason);
-   return;
+   const stored = rt.stored;
+   const probe = await probeConnectionAccess(stored);
+   if (!active(conn._id, rt) || rt.stored !== stored) return;
+   if (!probe.ok) {
+    if (probe.state === 'needs_permission' || probe.state === 'denied') {
+     clearTimeout(rt.reconnectTimer);
+     rt.state = probe.state;
+     rt.reason = probe.reason || '';
+     bump();
+     return;
+    }
+    if (!silent) error = probe.reason || 'Drive is still unreachable.';
+    enterDriveDisconnected(conn, probe.reason);
+    return;
+   }
+   clearTimeout(rt.reconnectTimer);
+   rt.reconnectAttempt = 0;
+   rt.state = 'connected';
+   rt.reason = '';
+   bump();
+   await scanAndSync(conn, rt.stored, { autoWatch: true });
+  } finally {
+   rt.reconnecting = false;
   }
-  clearTimeout(rt.reconnectTimer);
-  rt.reconnectAttempt = 0;
-  rt.state = 'connected';
-  rt.reason = '';
-  bump();
-  await scanAndSync(conn, rt.stored, { autoWatch: true });
  }
 
  async function startWatching(conn: FolderConnectionRecord, stored: StoredConnectionHandleRecord) {
@@ -268,6 +276,8 @@
  ) {
   const rt = getRuntime(conn._id);
   if (rt.scanning) return;
+  const owner = organizationId;
+  const targetProof = proofId;
   rt.scanning = true;
   rt.scannedCount = 0;
   rt.currentPath = '';
@@ -300,7 +310,7 @@
        }
       });
 
-   if (!active(conn._id, rt)) return;
+   if (!active(conn._id, rt) || owner !== organizationId || targetProof !== proofId) return;
    if (controller.signal.aborted) {
     if (rt.state === 'connecting') rt.state = 'connected';
     return;
@@ -322,6 +332,7 @@
 
    const partial = !scanResult.complete || scanResult.directoryErrors > 0 || scanResult.fileErrors > 0;
    try {
+    pendingConnectionIds.delete(conn._id);
     await api(`folder-connections/${encodeURIComponent(conn._id)}/sync`, 'POST', {
      rootLabel: conn.label,
      partial,
@@ -370,11 +381,24 @@
   }
  }
 
+ // Once the sync POST starts, its outcome may be unknown even if we navigate away.
+ async function discardPendingConnection(id: string, owner: string) {
+  if (!pendingConnectionIds.delete(id)) return;
+  const rt = runtimes.get(id);
+  if (rt) stopRuntime(rt);
+  runtimes.delete(id);
+  await removeConnectionHandle(owner, id);
+  await api('folder-connections/' + encodeURIComponent(id), 'DELETE', {}).catch(() => {});
+  if (!destroyed && organizationId === owner) await onRefresh().catch(() => {});
+ }
+
  export async function connectFolder(existingConn?: FolderConnectionRecord) {
   if (adding || readOnly || destroyed) return;
   const targetProof = proofId;
+  const owner = organizationId;
+  let createdId: string | undefined;
   const existingRuntime = existingConn && runtimes.get(existingConn._id);
-  const stale = () => destroyed || targetProof !== proofId || (existingConn && (!existingRuntime || !active(existingConn._id, existingRuntime)));
+  const stale = () => destroyed || owner !== organizationId || targetProof !== proofId || (existingConn && (!existingRuntime || !active(existingConn._id, existingRuntime)));
   error = '';
   if (!isFileSystemAccessSupported()) {
    error = 'Connecting local folders requires Chrome, Edge, or another Chromium browser.';
@@ -396,6 +420,10 @@
    const conn: FolderConnectionRecord = existingConn
     ? existingConn
     : await api('folder-connections', 'POST', { projectId, proofId, label, kind: 'folder' });
+   if (!existingConn) {
+    createdId = conn._id;
+    pendingConnectionIds.add(createdId);
+   }
    if (stale()) return;
    const rt = getRuntime(conn._id);
    const stored = await saveConnectionHandle(organizationId, conn._id, {
@@ -403,28 +431,30 @@
     label: conn.label,
     directoryHandle: dirHandle
    });
-   if (!active(conn._id, rt)) return;
+   if (stale() || !active(conn._id, rt)) return;
    rt.stored = stored;
    rt.state = 'connecting';
    bump();
 
    const perm = await queryHandlePermission(dirHandle);
-   if (!active(conn._id, rt)) return;
+   if (stale() || !active(conn._id, rt)) return;
    const granted = perm === 'granted' ? 'granted' : await requestHandlePermission(dirHandle);
-   if (!active(conn._id, rt)) return;
+   if (stale() || !active(conn._id, rt)) return;
    if (granted !== 'granted') {
     rt.state = granted === 'prompt' ? 'needs_permission' : 'denied';
     bump();
     await onRefresh();
+    if (!stale() && active(conn._id, rt)) pendingConnectionIds.delete(conn._id);
     return;
    }
    await onRefresh();
-   if (!active(conn._id, rt)) return;
+   if (stale() || !active(conn._id, rt)) return;
    await scanAndSync(conn, stored, { autoWatch: true });
   } catch (cause) {
    if (stale()) return;
    error = (cause as Error).message || 'Could not connect folder.';
   } finally {
+   if (createdId) await discardPendingConnection(createdId, owner);
    adding = false;
   }
  }
@@ -432,8 +462,10 @@
  export async function connectFiles(existingConn?: FolderConnectionRecord) {
   if (adding || readOnly || destroyed) return;
   const targetProof = proofId;
+  const owner = organizationId;
+  let createdId: string | undefined;
   const existingRuntime = existingConn && runtimes.get(existingConn._id);
-  const stale = () => destroyed || targetProof !== proofId || (existingConn && (!existingRuntime || !active(existingConn._id, existingRuntime)));
+  const stale = () => destroyed || owner !== organizationId || targetProof !== proofId || (existingConn && (!existingRuntime || !active(existingConn._id, existingRuntime)));
   error = '';
   if (!isFilePickerSupported()) {
    error = 'Connecting local files requires Chrome, Edge, or another Chromium browser.';
@@ -456,6 +488,10 @@
    const conn: FolderConnectionRecord = existingConn
     ? existingConn
     : await api('folder-connections', 'POST', { projectId, proofId, label, kind: 'files' });
+   if (!existingConn) {
+    createdId = conn._id;
+    pendingConnectionIds.add(createdId);
+   }
    if (stale()) return;
    const rt = getRuntime(conn._id);
    const stored = await saveConnectionHandle(organizationId, conn._id, {
@@ -463,28 +499,30 @@
     label: conn.label,
     fileHandles: handles
    });
-   if (!active(conn._id, rt)) return;
+   if (stale() || !active(conn._id, rt)) return;
    rt.stored = stored;
    rt.state = 'connecting';
    bump();
 
    const perm = await queryHandlePermission(handles[0]);
-   if (!active(conn._id, rt)) return;
+   if (stale() || !active(conn._id, rt)) return;
    const granted = perm === 'granted' ? 'granted' : await requestConnectionPermission(stored);
-   if (!active(conn._id, rt)) return;
+   if (stale() || !active(conn._id, rt)) return;
    if (granted !== 'granted') {
     rt.state = granted === 'prompt' ? 'needs_permission' : 'denied';
     bump();
     await onRefresh();
+    if (!stale() && active(conn._id, rt)) pendingConnectionIds.delete(conn._id);
     return;
    }
    await onRefresh();
-   if (!active(conn._id, rt)) return;
+   if (stale() || !active(conn._id, rt)) return;
    await scanAndSync(conn, stored, { autoWatch: false });
   } catch (cause) {
    if (stale()) return;
    error = (cause as Error).message || 'Could not connect files.';
   } finally {
+   if (createdId) await discardPendingConnection(createdId, owner);
    adding = false;
   }
  }
@@ -501,7 +539,7 @@
   if (perm === 'granted') {
    await scanAndSync(conn, rt.stored, { autoWatch: true });
   } else {
-   rt.state = 'denied';
+   rt.state = perm === 'prompt' ? 'needs_permission' : 'denied';
    bump();
   }
  }
@@ -542,8 +580,19 @@
   rt?.controller?.abort();
  }
 
+ function handleVisibilityChange() {
+  if (document.hidden) {
+   for (const rt of runtimes.values()) clearTimeout(rt.reconnectTimer);
+   return;
+  }
+  for (const conn of connections) {
+   if (runtimes.get(conn._id)?.state === 'drive_disconnected') void retryReconnect(conn, true);
+  }
+ }
+
  onMount(() => {
   mounted = true;
+  document.addEventListener('visibilitychange', handleVisibilityChange);
   if (organizationId && connections.length) {
    void syncRuntimes(connections);
   }
@@ -551,6 +600,7 @@
 
  onDestroy(() => {
   destroyed = true;
+  if (mounted) document.removeEventListener('visibilitychange', handleVisibilityChange);
   for (const rt of runtimes.values()) stopRuntime(rt);
   runtimes.clear();
  });

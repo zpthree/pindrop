@@ -29,14 +29,6 @@ function groupBy(targets: ReviewTarget[], key: (target: ReviewTarget) => string)
  return groups;
 }
 
-async function matchFile(handle: FileSystemFileHandle, target: ReviewTarget, token: string): Promise<ReviewMatch | null> {
- const file = await handle.getFile();
- if (file.size !== target.size) return null;
- const fingerprint = await computeFileFingerprint(file);
- if (await reviewDigest(token, fingerprint) !== target.digest) return null;
- return { reviewKey: target.key, fingerprint, file };
-}
-
 export async function matchReviewConnection(
  record: StoredConnectionHandleRecord, targets: ReviewTarget[], token: string, signal: AbortSignal
 ) {
@@ -51,9 +43,16 @@ export async function matchReviewConnection(
     return;
    }
    if (handle?.kind === 'file') {
-    const match = await matchFile(handle, group[0], token);
-    if (match) matches.push(match);
-    else notices.set('disconnected', undefined);
+    const file = await handle.getFile();
+    const candidates = group.filter(target => target.size === file.size);
+    if (candidates.length !== group.length) notices.set('disconnected', undefined);
+    if (!candidates.length || signal.aborted) return;
+    const fingerprint = await computeFileFingerprint(file);
+    const digest = await reviewDigest(token, fingerprint);
+    for (const target of candidates) {
+     if (digest === target.digest) matches.push({ reviewKey: target.key, fingerprint, file });
+     else notices.set('disconnected', undefined);
+    }
     return;
    }
 
@@ -65,9 +64,9 @@ export async function matchReviewConnection(
     const part = await reviewDigest(token, record.key + ':' + name);
     const children = pending.get(part);
     if (!children) continue;
-    const expectingFile = children[0].path.length === depth + 1;
-    if (expectingFile !== (child.kind === 'file')) notices.set('disconnected', undefined);
-    else await visit(child, children, depth + 1);
+    const matching = children.filter(target => (target.path.length === depth + 1) === (child.kind === 'file'));
+    if (matching.length !== children.length) notices.set('disconnected', undefined);
+    if (matching.length) await visit(child, matching, depth + 1);
     pending.delete(part);
     if (!pending.size) return;
    }
