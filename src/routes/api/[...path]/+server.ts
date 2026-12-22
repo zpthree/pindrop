@@ -55,7 +55,7 @@ const handler:RequestHandler=async(event)=>{
    await root.logout(session);cookies.delete('feedback_session',{path:'/'});return reply({ok:true});
   }
   if(path==='access-requests'&&method==='POST'){
-   if((await loadBillingAdapter()).isConfigured())throw new Problem(409,'Sign in to create your organization directly.');
+   if((await loadBillingAdapter()).isConfigured())throw new Problem(409,'Sign up to create your organization directly.');
    await root.rate(`access-request-ip:${event.getClientAddress()}`,5,15*60e3);
    const email=normalizeEmail(body.email);
    await root.rate(`access-request-email:${email}`,2,60*60e3);
@@ -71,7 +71,8 @@ const handler:RequestHandler=async(event)=>{
    await store.rate(`login-email:${email}`,3,15*60e3);
    if(!await store.organizations.canSignIn(email))return reply({ok:true});
    const challenge=await store.issueChallenge(email);
-   await sendLogin(email,challenge.token,portal,challenge.code,DEFAULT_BRANDING.appName,body.next?loginDestination(body.next):undefined);return reply({ok:true});
+   const signupIntent=body.intent==='signup'&&(await loadBillingAdapter()).isConfigured();
+   await sendLogin(email,challenge.token,portal,challenge.code,DEFAULT_BRANDING.appName,body.next?loginDestination(body.next):undefined,signupIntent);return reply({ok:true});
   }
   if(['auth/consume','auth/code'].includes(path)&&method==='POST'){
    await store.rate(`consume:${event.getClientAddress()}`,30,15*60e3);

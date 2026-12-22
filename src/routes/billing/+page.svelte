@@ -2,6 +2,7 @@
  import '#lib/app/dashboard.css';
  import { onMount } from 'svelte';
  import AppHeader from '#lib/app/AppHeader.svelte';
+ import OnboardingSteps from '#lib/app/OnboardingSteps.svelte';
  import SiteFooter from '#lib/SiteFooter.svelte';
  import FormMessages from '#lib/app/FormMessages.svelte';
  import StorageIndicator from '#lib/app/StorageIndicator.svelte';
@@ -55,6 +56,9 @@
   <button class="secondary" disabled={$action.busy} onclick={() => action.run(signOut)}>Log out</button>
  </AppHeader>
  <main>
+  {#if choosing && billing.status === 'none'}
+   <OnboardingSteps current={3} align="start" />
+  {/if}
   <h1>{choosing ? 'Choose a plan' : 'Organization billing'}</h1>
   <p class="identity"><strong>{data.organization.name}</strong> · {data.email}</p>
   {#if data.notice}<p class="info" role="status">{data.notice}</p>{/if}
