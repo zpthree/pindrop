@@ -22,8 +22,12 @@ function assertFooter(html:string,embedded=false){
  assert.equal(footers.length,1);
  if(embedded)assert.doesNotMatch(html,/Created by|zachpatrick\.com|Zach Patrick/);
  else assert.match(footers[0],/Created by\s*<a[^>]*href="https:\/\/zachpatrick\.com\/"[^>]*>Zach Patrick<\/a>/);
- assert.match(footers[0],new RegExp(`href="${siteOrigin.replace(/\./g,'\\.')}\\/privacy"[^>]*>Privacy Policy<\\/a>`));
- assert.match(footers[0],new RegExp(`href="${siteOrigin.replace(/\./g,'\\.')}\\/terms"[^>]*>Terms and Conditions<\\/a>`));
+ for(const [path,label] of [['/privacy','Privacy Policy'],['/terms','Terms and Conditions']]){
+  const match=footers[0].match(new RegExp(`<a[^>]*href="${siteOrigin.replace(/\./g,'\\.')}${path}"[^>]*>${label}<\\/a>`));
+  assert.ok(match,`${label} link missing from footer`);
+  if(embedded)assert.match(match[0],/target="_blank"/);
+  else assert.doesNotMatch(match[0],/target=/);
+ }
  return footers[0];
 }
 
