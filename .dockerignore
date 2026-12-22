@@ -10,3 +10,6 @@ mongo_data
 .codex
 build
 .svelte-kit
+tests/
+docs/
+scripts/

@@ -1,11 +1,13 @@
 services:
   portal:
     build: .
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     ports:
       - "127.0.0.1:${APP_PORT:-3000}:3000"
     environment:
       NODE_ENV: production
-      ADDRESS_HEADER: x-forwarded-for
+      ADDRESS_HEADER: ${ADDRESS_HEADER:-x-forwarded-for}
       XFF_DEPTH: ${XFF_DEPTH:-1}
       APP_ENV: ${APP_ENV:-production}
       MAILPIT_API_URL: ${MAILPIT_API_URL:-}
@@ -27,6 +29,16 @@ services:
     depends_on:
       mongo:
         condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/login').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks: [database, egress]
     restart: unless-stopped
   cloudflared:
@@ -36,7 +48,11 @@ services:
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
-    depends_on: [portal]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    depends_on:
+      portal:
+        condition: service_healthy
     networks: [egress]
     restart: unless-stopped
   mongo:
