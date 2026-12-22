@@ -172,6 +172,7 @@ export class Store {
    this.db.collection('proofComments').createIndex({organizationId:1,proofId:1,changeRequired:1,changeResolvedAt:1},{partialFilterExpression:{changeRequired:true,deletedAt:null}}),
    this.db.collection('proofActivity').createIndex({organizationId:1,proofId:1,createdAt:-1,_id:-1}),
    this.db.collection('uploads').createIndex({organizationId:1,projectId:1}),
+   this.db.collection('uploadFiles.files').createIndex({'metadata.organizationId':1}),
    this.db.collection('commentImages').createIndex({organizationId:1,createdAt:-1,_id:-1}),
    this.db.collection('reports').createIndex({organizationId:1,projectId:1,'fileFeedback.fileId':1,createdAt:-1})
   ]);

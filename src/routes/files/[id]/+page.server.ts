@@ -1,4 +1,5 @@
 import { error, fail } from '@sveltejs/kit';
+import { readBoundedForm } from '#lib/server/asset-http.ts';
 import { DEFAULT_BRANDING } from '#lib/branding.ts';
 import type { ProofFileRevision } from '#lib/file-feedback.ts';
 import { classifyFile } from '#lib/files/registry.ts';
@@ -108,7 +109,7 @@ export const actions: Actions = {
   const { store, file, token, user } = await readUpload(event);
   try {
    await store.rate(`file-feedback:${event.getClientAddress()}`, 20, 15 * 60e3);
-   const form = await event.request.formData();
+   const form = await readBoundedForm(event.request, 3_100_000);
    if (user && form.get('account') !== user._id + ':' + store.organizationId) {
     error(409, 'Your account changed. Reopen this file to leave feedback.');
    }
@@ -165,6 +166,7 @@ export const actions: Actions = {
     })
    };
   } catch (cause) {
+   if (cause instanceof Problem && cause.status === 413) event.setHeaders({ Connection: 'close' });
    if (cause instanceof Problem) return fail(cause.status, { error: cause.message });
    throw cause;
   }

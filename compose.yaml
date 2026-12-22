@@ -25,7 +25,7 @@ services:
       POSTMARK_SERVER_TOKEN: ${POSTMARK_SERVER_TOKEN:-}
       MAIL_FROM: ${MAIL_FROM:-}
       CHROME_EXTENSION_IDS: ${CHROME_EXTENSION_IDS:-}
-      BODY_SIZE_LIMIT: 11000000
+      BODY_SIZE_LIMIT: 105000000
     depends_on:
       mongo:
         condition: service_healthy

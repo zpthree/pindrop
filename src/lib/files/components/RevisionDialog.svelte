@@ -158,7 +158,7 @@
        const upload = event.currentTarget.files?.[0];
        if (upload) { selection = { source: 'upload', name: upload.name, upload }; error = ''; }
       }} />
-     <button type="button" onclick={() => filePicker.click()}>Upload revision<small>PNG, JPEG, GIF, WebP or PDF up to 10 MB</small></button>
+     <button type="button" onclick={() => filePicker.click()}>Upload revision<small>PNG, JPEG, GIF, WebP or PDF up to 100 MB</small></button>
     {/if}
     <button type="button" onclick={() => search('')}>Choose existing file<small>{canUpload ? 'Uploaded files in this project' : 'Another uploaded file on this proof'}</small></button>
    </div>

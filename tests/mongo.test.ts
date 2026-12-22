@@ -33,7 +33,7 @@ test('real Mongo: atomic magic links, expiry, hashed sessions and explicit admin
   devices:['organizationId_1'],sessions:['userId_1_organizationId_1','organizationId_1_expiresAt_1'],
   invitations:['organizationId_1_kind_1_createdAt_-1','organizationId_1_proofId_1'],links:['email_1'],
   screenshotHistory:['organizationId_1_reportId_1_externalId_1'],mcpGrants:['usedCodeHash_1','previousRefreshHash_1'],
-  uploads:['organizationId_1_projectId_1'],accessRequests:['requestedAt_-1__id_-1']
+  uploads:['organizationId_1_projectId_1'],'uploadFiles.files':['metadata.organizationId_1'],accessRequests:['requestedAt_-1__id_-1']
  };
  for(const [collection,names] of Object.entries(expected)){
   const indexes=await db.collection(collection).indexes();

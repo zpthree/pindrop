@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {MongoMemoryServer} from 'mongodb-memory-server';
 import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
-import {Store,hash} from '../src/lib/server/store.js';
+import {Store,hash,oid} from '../src/lib/server/store.js';
 import {reviewEmailText,reviewPageHref} from '../src/lib/review-email.js';
 import {reviewEmailHtml} from '../src/lib/email-html.js';
 
@@ -118,7 +118,33 @@ test('review emails validate pages, capture separate deliveries and provide revo
    headers:{Origin:origin,Cookie:'feedback_session='+admin.token,'Content-Type':'image/png'},body:new Uint8Array(png)})).status,400);
   assert.equal((await upload(png,true,'https://other.test')).status,403);
   assert.equal((await upload(Buffer.from('<svg onload="alert(1)"></svg>'))).status,400);
-  assert.equal((await upload(Buffer.alloc(10*1024*1024+1))).status,413);
+  assert.equal((await upload(Buffer.alloc(100*1024*1024+1))).status,413);
+  const largePdf=Buffer.concat([Buffer.from('%PDF-1.4\n'),Buffer.alloc(11*1024*1024,0x20),Buffer.from('\n%%EOF')]);
+  const largeRes=await fetch(origin+'/api/uploads?'+new URLSearchParams({projectId:id,name:'Large deck.pdf'}),{
+   method:'POST',headers:{Origin:origin,'Content-Type':'application/octet-stream',Cookie:'feedback_session='+admin.token},body:new Uint8Array(largePdf)
+  });
+  assert.equal(largeRes.status,201);
+  const largeUpload=await largeRes.json();
+  assert.equal(largeUpload.size,largePdf.length);
+  const largeDoc=await store.db.collection('uploads').findOne({_id:oid(largeUpload.id)});
+  assert.ok(largeDoc?.gridfsId&&!largeDoc.bytes);
+  const {storageUsage}=await import('../src/lib/server/storage.js');
+  await store.db.collection('organizationStorage').deleteMany({});
+  assert.ok((await storageUsage(store)).usedBytes>=largePdf.length);
+  const largeContent=origin+'/files/'+largeUpload.id+'/content';
+  const fullLarge=await fetch(largeContent,{headers:{Cookie:'feedback_session='+admin.token}});
+  assert.equal(fullLarge.status,200);
+  assert.equal(fullLarge.headers.get('accept-ranges'),'bytes');
+  assert.deepEqual(Buffer.from(await fullLarge.arrayBuffer()),largePdf);
+  const headRange=await fetch(largeContent,{headers:{Cookie:'feedback_session='+admin.token,Range:'bytes=0-4'}});
+  assert.equal(headRange.status,206);
+  assert.equal(headRange.headers.get('content-range'),`bytes 0-4/${largePdf.length}`);
+  assert.equal(await headRange.text(),'%PDF-');
+  const tailRange=await fetch(largeContent,{headers:{Cookie:'feedback_session='+admin.token,Range:'bytes=-5'}});
+  assert.equal(tailRange.status,206);
+  assert.equal(await tailRange.text(),'%%EOF');
+  const badRange=await fetch(largeContent,{headers:{Cookie:'feedback_session='+admin.token,Range:`bytes=${largePdf.length}-`}});
+  assert.equal(badRange.status,416);
   const uploadedResponse=await upload(png);assert.equal(uploadedResponse.status,201);const uploaded=await uploadedResponse.json();
   assert.equal(uploadedResponse.headers.get('referrer-policy'),'no-referrer');
   const content=origin+'/files/'+uploaded.id+'/content';
@@ -135,6 +161,9 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.equal((await postFile(replacement.token,'Stale draft')).status,409);
   assert.equal(await store.db.collection('reports').countDocuments({title:'Stale draft'}),0);
   assert.equal((await postFile(admin.token,'Private note')).status,200);
+  const oversizedFileForm=await fetch(uploaded.page,{method:'POST',headers:{Origin:origin,Cookie:'feedback_session='+admin.token},body:new URLSearchParams({account,title:'Big',description:'x'.repeat(3_200_000)})});
+  assert.equal(oversizedFileForm.status,413);
+  assert.equal(oversizedFileForm.headers.get('connection'),'close');
   const privateContent=await fetch(content,{headers:{Cookie:'feedback_session='+admin.token}});assert.equal(privateContent.status,200);assert.deepEqual(Buffer.from(await privateContent.arrayBuffer()),png);
   await store.setVisitorFeedback(admin.user,id,false);
   const fileEmail='alex+files@external.test';

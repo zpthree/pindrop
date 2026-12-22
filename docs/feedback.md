@@ -34,7 +34,7 @@ Visitors must be able to reach the widget script and feedback form through your 
 Admins can select **Request review** from **All feedback** or a project's actions menu.
 
 1. Choose a project. Add up to 20 pages and files combined. Enter website URLs, file URLs, or absolute file paths, one per line. Reviewers open the linked pages or files to leave feedback directly, so you can request reviews of third-party sites without installing a script or configuring project URLs. For local paths, reviewers need access to the same location.
-2. Use **Add files** for PNG, JPEG, GIF, WebP, or PDF uploads up to 10 MiB each. A display name changes the label in the guide and email. Downloads retain the original filename.
+2. Use **Add files** for PNG, JPEG, GIF, WebP, or PDF uploads up to 100 MiB each. A display name changes the label in the guide and email. Downloads retain the original filename.
 3. Enter up to 20 reviewers’ email addresses and optional notes. Choose 1, 3, 7, or 28 days of access, or **Until revoked** for a guide with no expiration date. The default is 3 days.
 4. Preview the message, then select **Send review email**. Check the delivery results. For a link you can share with several people, use **Copy review link**.
 
@@ -47,7 +47,7 @@ Revoke a link under **Organization settings → Review guides**. Removing a team
 In **Pages & files** on an open proof, select **Add revision** beside an uploaded file. You can also do this in the file viewer. If the file already has revisions, select its revision number.
 
 - **Choose existing file** groups another uploaded file on the proof with the original. Admins can also search uploads from the same project.
-- **Upload revision** lets an admin upload a new image or PDF up to 10 MiB. The filename can change.
+- **Upload revision** lets an admin upload a new image or PDF up to 100 MiB. The filename can change.
 
 Confirm the new revision. The proof shows the latest file and counts issues across all its revisions. Select the revision number to open an earlier file.
 

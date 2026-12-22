@@ -31,7 +31,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const app = spawn(process.execPath, built ? ['build'] : ['node_modules/vite/bin/vite.js', 'dev', '--mode', 'test', '--host', '127.0.0.1', '--port', endpoint.port, '--strictPort'], {
   env: {
    ...process.env, APP_ENV: mode, NODE_ENV: mode, APP_ORIGIN: origin, ORIGIN: origin,
-   HOST: '127.0.0.1', PORT: endpoint.port, BODY_SIZE_LIMIT: '11000000',
+   HOST: '127.0.0.1', PORT: endpoint.port, BODY_SIZE_LIMIT: '105000000',
    MONGODB_URI: mongo.getUri(), MONGODB_DATABASE: 'mcp_test', ALLOWED_EMAIL_DOMAINS: 'example.test',
    BOOTSTRAP_ADMIN_EMAIL: email
   }, stdio: 'ignore'

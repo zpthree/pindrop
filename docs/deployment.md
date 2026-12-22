@@ -10,7 +10,7 @@ Use a host with Docker Compose and either [Cloudflare Tunnel](#cloudflare-tunnel
 
 1. Copy [.env.example](../.env.example) to `.env` on the host and restrict access with `chmod 600 .env`. Keep production secrets out of Git, images, and build logs.
 2. Set the values below. Keep `PRIVATE_DEV_SETUP=false`, `DEV_FILE_MAIL=false`, and `MAILPIT_API_URL` empty.
-3. [Configure Cloudflare Tunnel](#cloudflare-tunnel) or forward the public HTTPS origin through a host proxy to `http://127.0.0.1:3000`, replacing `3000` with your chosen `APP_PORT`. For a host proxy, preserve the host, allow uploads of at least 11,000,000 bytes, and set the outgoing `X-Forwarded-For` header to the connecting client address. For a single Nginx proxy, use `proxy_set_header X-Forwarded-For $remote_addr;`. Keep the Node port private so requests cannot skip the proxy.
+3. [Configure Cloudflare Tunnel](#cloudflare-tunnel) or forward the public HTTPS origin through a host proxy to `http://127.0.0.1:3000`, replacing `3000` with your chosen `APP_PORT`. For a host proxy, preserve the host, allow uploads of at least 105,000,000 bytes, and set the outgoing `X-Forwarded-For` header to the connecting client address. For a single Nginx proxy, use `proxy_set_header X-Forwarded-For $remote_addr;`. Keep the Node port private so requests cannot skip the proxy.
 4. Run `docker compose up -d --build` and check `docker compose ps`. Open `/login` on the public origin and sign in with the bootstrap address. Verify delivery and the admin role before inviting teammates.
 
 | Setting | How to choose it |
@@ -75,7 +75,7 @@ Use Node.js 22.17 or newer. Run `npm ci` and `npm run build` in the repository r
 
 Behind the HTTPS reverse proxy described above, set `ADDRESS_HEADER=x-forwarded-for` and `XFF_DEPTH=1` in the Node process environment. Bind `HOST=127.0.0.1` for a proxy on the same host. Follow the trusted proxy and header replacement rules above for other topologies. If clients connect directly, leave `ADDRESS_HEADER` unset.
 
-Provide the settings above as environment variables. Also set `NODE_ENV=production`, `ORIGIN` equal to `APP_ORIGIN`, `BODY_SIZE_LIMIT=11000000`, and `MONGODB_URI` for your MongoDB service. The default `MONGODB_DATABASE` is `internal_feedback`. Start with `node build` from the directory containing `build/`. For Compose, see the database settings above.
+Provide the settings above as environment variables. Also set `NODE_ENV=production`, `ORIGIN` equal to `APP_ORIGIN`, `BODY_SIZE_LIMIT=105000000`, and `MONGODB_URI` for your MongoDB service. The default `MONGODB_DATABASE` is `internal_feedback`. Start with `node build` from the directory containing `build/`. For Compose, see the database settings above.
 
 ### Before accepting real feedback
 

@@ -20,7 +20,7 @@ function counters(db: Db) {
 }
 
 // Count the bytes kept in Mongo, including versions that are no longer current.
-// Project files on connected devices and references to uploads add no bytes.
+// References to existing uploads add no bytes.
 async function measure({ db, organizationId }: Workspace) {
  async function sum(collection: string, field: string) {
   const total = await db.collection(collection).aggregate<{ bytes: number }>([
@@ -29,8 +29,12 @@ async function measure({ db, organizationId }: Workspace) {
   ]).next();
   return total?.bytes ?? 0;
  }
+ const gridfs = db.collection('uploadFiles.files').aggregate<{ bytes: number }>([
+  { $match: { 'metadata.organizationId': organizationId, length: { $type: 'number' } } },
+  { $group: { _id: null, bytes: { $sum: '$length' } } }
+ ]).next().then(total => total?.bytes ?? 0);
  const sizes = await Promise.all([
-  sum('uploads', 'bytes'), sum('commentImages', 'bytes'),
+  sum('uploads', 'bytes'), gridfs, sum('commentImages', 'bytes'),
   sum('reports', 'screenshot'), sum('screenshotHistory', 'screenshot')
  ]);
  return sizes.reduce((a, b) => a + b, 0);
