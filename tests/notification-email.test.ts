@@ -2,7 +2,7 @@ import type { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { MongoClient } from 'mongodb';
+import { Collection, MongoClient } from 'mongodb';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -18,7 +18,7 @@ test('UTC email windows advance at exact boundaries', () => {
  assert.equal(emailDueAt('daily', new Date(+day - 1)).toISOString(), day.toISOString());
 });
 
-test('delivery uses organization defaults, member overrides and persistent recipient-scoped batches', async () => {
+test('delivery uses organization defaults, member overrides and persistent recipient-scoped batches', async t => {
  const mongo = await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}});
  const client = await new MongoClient(mongo.getUri()).connect();
  const mail = await mkdtemp(join(tmpdir(), 'pindrop-notifications-'));
@@ -127,11 +127,13 @@ test('delivery uses organization defaults, member overrides and persistent recip
   await mention();
   const due=await next();
   await queue.updateOne({'delivery.dueAt':due},{$set:{'delivery.failures':9}});
+  const failedAt = Date.now();
   await deliverNext(store,due,async()=>{throw new Error('outage');});
   const remaining = await queue.find({'delivery.dueAt':{$exists:true}}).toArray();
   assert.equal(remaining.length,1);
   assert.equal(remaining[0].delivery.failures,1);
-  assert.equal(+remaining[0].delivery.dueAt,+due+60000);
+  assert.ok(+remaining[0].delivery.dueAt >= failedAt + 60000);
+  assert.ok(+remaining[0].delivery.dueAt <= Date.now() + 60000);
 
   // A stale claim observing a new daily setting at 09:00 must keep today's window.
   const boundary = new Date('2025-10-02T09:00:00Z');
@@ -181,6 +183,27 @@ test('delivery uses organization defaults, member overrides and persistent recip
   assert.doesNotMatch(separate.text,/Original/);
   assert.ok(separate.html.includes('src="https://portal.example.test/email/landscape.png"'));
   assert.ok(!separate.html.includes('/email/pindrop.png'));
+
+  const updates = t.mock.method(Collection.prototype, 'updateMany');
+  const failWrite = async () => { throw new Error('simulated database outage'); };
+  await queue.insertOne(queued(String(admin._id), store.organizationId, 'Sent'));
+  let sends = 0;
+  assert.ok(await deliverNext(store, new Date(), async () => {
+   sends++;
+   updates.mock.mockImplementationOnce(failWrite);
+   return {transport:'file' as const};
+  }));
+  assert.equal(await next(), undefined);
+  assert.equal(await deliverNext(store, new Date(Date.now()+180000), async () => { sends++; return {transport:'file' as const}; }), false);
+  assert.equal(sends, 1);
+
+  await queue.insertOne(queued(String(admin._id), store.organizationId, 'Failed'));
+  assert.ok(await deliverNext(store, new Date(), async () => {
+   updates.mock.mockImplementationOnce(failWrite);
+   throw new Error('send failed');
+  }));
+  assert.equal(await queue.countDocuments({'delivery.claim':{$exists:true}}), 1);
+  updates.mock.restore();
  } finally {
   process.env=before;
   await client.close();await mongo.stop();await rm(mail,{recursive:true,force:true});

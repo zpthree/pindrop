@@ -3,7 +3,7 @@ import { events, personalEvents, effectiveFrequency, frequencies, inherited, ini
 import { effectiveSessionDays, MAX_SESSION_DAYS, type SessionDays } from '../session-duration.js';
 import { ObjectId, type Db } from 'mongodb';
 import { getBillingAdapter, loadBillingAdapter } from './billing-adapter.js';
-import { isDuplicateKey } from './mongo.js';
+import { isDuplicateKey, retryUpsert } from './mongo.js';
 import { allowedEmail, normalizeEmail, Problem, textInput } from './policy.js';
 
 export const ORIGINAL_ORG = '000000000000000000000001';
@@ -68,6 +68,7 @@ export class Organizations {
  async upgrade() {
   await (await loadBillingAdapter()).upgrade(this.db);
   await this.requests.createIndex({ email: 1 }, { unique: true });
+  await this.requests.createIndex({ requestedAt: -1, _id: -1 });
   // Both fields are on the same array element. All accepted seats have a
   // missing (null) expiry, so concurrent joins and creates cannot both win.
   // Invitations have an expiry and do not reserve an account.
@@ -89,7 +90,7 @@ export class Organizations {
   await Promise.all(['projects','reports','comments','notifications','uploads','invitations','devices','apiKeys','sessions']
    .map(name => this.db.collection(name).updateMany({ organizationId: { $exists: false } }, { $set: { organizationId: ORIGINAL_ORG } })));
   for await (const guest of this.db.collection('users').find({ guest: true, mergedInto: { $exists: false } })) {
-   await this.db.collection('contacts').updateOne({ _id: guest._id }, { $setOnInsert: { ...guest, organizationId: ORIGINAL_ORG } }, { upsert: true });
+   await retryUpsert(() => this.db.collection('contacts').updateOne({ _id: guest._id }, { $setOnInsert: { ...guest, organizationId: ORIGINAL_ORG } }, { upsert: true }));
   }
   const members: Seat[] = [];
   for await (const user of this.db.collection('users').find({ guest: { $ne: true }, mergedInto: { $exists: false } })) {
@@ -97,9 +98,9 @@ export class Organizations {
     members.push({ email: normalizeEmail(user.email), role: user.role === 'admin' ? 'admin' : 'member' });
    }
   }
-  await this.teams.updateOne({ _id: ORIGINAL_ORG }, { $setOnInsert: {
+  await retryUpsert(() => this.teams.updateOne({ _id: ORIGINAL_ORG }, { $setOnInsert: {
    name: 'My organization', members, bootstrapped: members.some(member => member.role === 'admin')
-  } }, { upsert: true });
+  } }, { upsert: true }));
  }
 
  async bootstrap(email: string) {
@@ -130,7 +131,7 @@ export class Organizations {
 
  async accessOverview(page: number) {
   const limit = 50, offset = (page - 1) * limit;
-  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(offset)) throw new Problem(400, 'Invalid page');
+  if (!Number.isSafeInteger(page) || page < 1 || page > 2000) throw new Problem(400, 'Invalid page');
   // Invitations, including expired ones, have an expiry until the recipient joins.
   const members = { $filter: {
    input: '$members', as: 'seat', cond: { $eq: [{ $type: '$$seat.expiresAt' }, 'missing'] }

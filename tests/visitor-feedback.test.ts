@@ -531,6 +531,16 @@ test('existing visitor records merge by email and keep old profile links',async(
   assert.equal(renamedLegacy.name,'Alex Rivera');
   assert.equal(renamedLegacy.email,undefined);
   assert.equal(renamedLegacy.contactEmail,'alex@example.test');
+  const contacts=store.db.collection('contacts');
+  const anonymous=await contacts.insertMany(Array.from({length:501},(_,i)=>({
+   ...store.scope,guest:true,name:'Guest',email:i+'@guest.invalid'
+  })));
+  const named=await contacts.insertOne({...store.scope,guest:true,name:'Zoe',email:'zoe@example.test'});
+  const directory=await store.users();
+  assert.ok(directory.some(person=>person._id.equals(named.insertedId)));
+  const anonymousId=anonymous.insertedIds[0];
+  assert.ok(!directory.some(person=>person._id.equals(anonymousId)));
+  assert.ok((await store.users([anonymousId]))[0]._id.equals(anonymousId));
  }finally{await client.close();await mongo.stop();}
 });
 

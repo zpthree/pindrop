@@ -129,6 +129,13 @@ export class Store {
  async init() {
   await Promise.all([
    this.db.collection('projects').createIndex({organizationId:1}),
+   this.db.collection('devices').createIndex({organizationId:1}),
+   this.db.collection('sessions').createIndex({userId:1,organizationId:1}),
+   this.db.collection('sessions').createIndex({organizationId:1,expiresAt:1}),
+   this.db.collection('invitations').createIndex({organizationId:1,kind:1,createdAt:-1}),
+   this.db.collection('invitations').createIndex({organizationId:1,proofId:1}),
+   this.db.collection('links').createIndex({email:1}),
+   this.db.collection('screenshotHistory').createIndex({organizationId:1,reportId:1,externalId:1}),
    this.db.collection('reports').createIndex({organizationId:1,projectId:1,reporterId:1}),
    this.db.collection('reports').createIndex({organizationId:1,createdAt:-1,_id:-1}),
    this.db.collection('contacts').createIndex({organizationId:1,email:1},{unique:true}),
@@ -168,7 +175,7 @@ export class Store {
    this.db.collection('proofComments').createIndex({organizationId:1,proofId:1,parentId:1,createdAt:-1,_id:-1}),
    this.db.collection('proofComments').createIndex({organizationId:1,proofId:1,changeRequired:1,changeResolvedAt:1},{partialFilterExpression:{changeRequired:true,deletedAt:null}}),
    this.db.collection('proofActivity').createIndex({organizationId:1,proofId:1,createdAt:-1,_id:-1}),
-   this.db.collection('uploads').createIndex({organizationId:1}),
+   this.db.collection('uploads').createIndex({organizationId:1,projectId:1}),
    this.db.collection('commentImages').createIndex({organizationId:1,createdAt:-1,_id:-1}),
    this.db.collection('fileSyncLocks').createIndex({expiresAt:1},{expireAfterSeconds:0}),
    this.db.collection('folderConnections').createIndex({organizationId:1,projectId:1,proofId:1,createdAt:-1}),
@@ -366,8 +373,7 @@ export class Store {
   const counters=this.db.collection<{_id:string;value:number}>('feedbackCounters');
   const _id=hash(JSON.stringify([projectId,page]));
   const latest=await this.db.collection('reports').findOne({projectId,page,feedbackNumber:{$exists:true}},{sort:{feedbackNumber:-1},projection:{feedbackNumber:1}});
-  try{await counters.updateOne({_id},{$max:{value:latest?.feedbackNumber||0}},{upsert:true});}
-  catch(error){if((error as {code?:number}).code!==11000)throw error;}
+  await retryUpsert(()=>counters.updateOne({_id},{$max:{value:latest?.feedbackNumber||0}},{upsert:true}));
   const counter=await counters.findOneAndUpdate({_id},{$inc:{value:1}},{returnDocument:'after'});
   if(!counter)throw new Error('Could not assign feedback number');
   return counter.value;
@@ -377,8 +383,8 @@ export class Store {
   const fileKey=hash(JSON.stringify([projectId,'projectFile',fileId]));
   const pageKey=hash(JSON.stringify([projectId,page]));
   const [latestFile,latestPage,fileCounter]=await Promise.all([
-   this.db.collection('reports').findOne({projectId,'fileFeedback.fileId':fileId,feedbackNumber:{$exists:true}},{sort:{feedbackNumber:-1},projection:{feedbackNumber:1}}),
-   this.db.collection('reports').findOne({projectId,page,feedbackNumber:{$exists:true}},{sort:{feedbackNumber:-1},projection:{feedbackNumber:1}}),
+   this.db.collection('reports').findOne({...this.scope,projectId,'fileFeedback.fileId':fileId,feedbackNumber:{$exists:true}},{sort:{feedbackNumber:-1},projection:{feedbackNumber:1}}),
+   this.db.collection('reports').findOne({...this.scope,projectId,page,feedbackNumber:{$exists:true}},{sort:{feedbackNumber:-1},projection:{feedbackNumber:1}}),
    counters.findOne({_id:fileKey})
   ]);
   // Page is the unique numbering scope, even when two connections share a path.
@@ -1412,7 +1418,7 @@ export class Store {
  }
  async reportPage(scoped:URLSearchParams){
   const offset=Number(scoped.get('offset')||0);
-  if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid offset');
+  if(!Number.isSafeInteger(offset)||offset<0||offset>100_000)throw new Problem(400,'Invalid offset');
   const rawLimit=scoped.get('limit');
   const limit=rawLimit===null||rawLimit===''?50:Number(rawLimit);
   if(!Number.isSafeInteger(limit)||limit<1||limit>200)throw new Problem(400,'Limit must be between 1 and 200');
@@ -1579,7 +1585,7 @@ export class Store {
   return Boolean(await this.db.collection('proofs').findOne({...this.scope,_id:oid(proofId),status:'resolved'},{projection:{_id:1}}));
  }
  async reports(params:URLSearchParams) {
-  const offset=Number(params.get('offset')||0);if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid report offset');
+  const offset=Number(params.get('offset')||0);if(!Number.isSafeInteger(offset)||offset<0||offset>100_000)throw new Problem(400,'Invalid report offset');
   return (await this.db.collection('reports').find({...reportFilter(params),...this.scope},{projection:{screenshot:0}}).sort({createdAt:-1,_id:-1}).skip(offset).limit(200).toArray()).map(presentReport);
  }
  async report(id:string) {
@@ -1600,7 +1606,7 @@ export class Store {
   if(!Number.isSafeInteger(limit)||limit<1||limit>300)throw new Problem(400,'Invalid activity limit');
   const collection=this.db.collection(comments);
   const filter={...this.scope,[key]:id};
-  // Page changes and root comments together, then attach complete reply threads.
+  // Page changes and root comments together, then attach a bounded set of replies.
   const sort={createdAt:-1,_id:-1};
   // Keep stripped roots durable so a reply racing deletion always has an anchor.
   // Only deleted roots with surviving replies take up a place in the timeline.
@@ -1632,7 +1638,7 @@ export class Store {
   const roots=activity.filter(item=>!item.kind);
   if(roots.length){
    const parentIds=roots.map(comment=>String(comment._id));
-   const replies=await collection.find({...filter,deletedAt:null,parentId:{$in:parentIds}},{projection:{projectId:0}}).sort({createdAt:1,_id:1}).toArray();
+   const replies=await collection.find({...filter,deletedAt:null,parentId:{$in:parentIds}},{projection:{projectId:0}}).sort({createdAt:1,_id:1}).limit(2000).toArray();
    await this.populateMentions([...roots,...replies]);
    for(const reply of replies)activity.push(reply);
   }
@@ -1640,7 +1646,7 @@ export class Store {
   return {activity,commentOffset:offset,commentLimit:limit,hasOlderActivity:recent.length>limit&&!activityTruncated,activityTruncated};
  }
  async reportComments(id:string,offset=0,limit=300) {
-  if(!Number.isSafeInteger(offset)||offset<0)throw new Problem(400,'Invalid comment offset');
+  if(!Number.isSafeInteger(offset)||offset<0||offset>100_000)throw new Problem(400,'Invalid comment offset');
   if(!Number.isSafeInteger(limit)||limit<1||limit>300)throw new Problem(400,'Invalid comment limit');
   const recent=await this.db.collection('comments').find({...this.scope,reportId:id,deletedAt:null},{projection:{projectId:0}}).sort({createdAt:-1,_id:-1}).skip(offset).limit(limit+1).toArray();
   const comments=recent.slice(0,limit).reverse();
@@ -1669,7 +1675,9 @@ export class Store {
   const accounts=await this.db.collection<User>('users').find({...filter,guest:{$ne:true},mergedInto:{$exists:false},
    $or:[{email:{$in:[...roles.keys()]}},{_id:{$in:paired}}]
   }).toArray();
-  const contacts=includeContacts?await this.db.collection<User & {organizationId:string}>('contacts').find({...filter,...this.scope}).limit(500).toArray():[];
+  const contacts=includeContacts?await this.db.collection<User & {organizationId:string}>('contacts').find({
+   ...this.scope,...filter,...(ids?{}:{email:{$not:/@guest\.invalid$/i}})
+  }).limit(500).toArray():[];
   // A promoted pre-upgrade contact can share its historical ID with an account.
   // Prefer the verified profile only when it is visible to this organization.
   const verifiedIds=new Set(accounts.map(user=>String(user._id)));
@@ -1698,7 +1706,7 @@ export class Store {
   if(!person)throw new Problem(404,'User not found');
   id=String(person._id);
   const offset=(page-1)*50;
-  if(!Number.isSafeInteger(page)||page<1||!Number.isSafeInteger(offset))throw new Problem(400,'Invalid profile page');
+  if(!Number.isSafeInteger(page)||page<1||page>2000)throw new Problem(400,'Invalid profile page');
   const comments=this.db.collection('comments');
   const [commented,mentioned]=await Promise.all([
    comments.distinct('reportId',{...this.scope,authorId:id}),

@@ -40,7 +40,7 @@ export async function schedules(store: Store, ids: string[], kind: Kind, created
  return result;
 }
 
-const lockMs = 10_000;
+const lockMs = 30_000;
 const leaseMs = 120_000;
 const maxEntries = 30;
 
@@ -111,6 +111,7 @@ export async function deliverNext(store: Store, now: Date, send = sendNotificati
  }
  const { organizationId, recipientId, delivery: { frequency } } = first;
  const claimed = { organizationId, recipientId, 'delivery.claim': claim };
+ let sent = false;
  try {
   const user = await store.db.collection<User>('users').findOne({
    _id: new ObjectId(recipientId), guest: { $ne: true }, mergedInto: { $exists: false }
@@ -133,19 +134,33 @@ export async function deliverNext(store: Store, now: Date, send = sendNotificati
    if (items.length) {
     const count = items.length === maxEntries ? await queue.countDocuments(claimed) : items.length;
     await send(user.email, branding.appName, frequency, items, count);
+    sent = true;
    }
   }
-  await queue.updateMany(claimed, { $unset: { delivery: '' } });
+  // Only retry the idempotent cleanup once the provider accepted the email.
+  try {
+   await queue.updateMany(claimed, { $unset: { delivery: '' } });
+  } catch (error) {
+   if (!sent) throw error;
+   console.error('Notification email sent but cleanup failed, retrying cleanup');
+   await queue.updateMany(claimed, { $unset: { delivery: '' } });
+  }
  } catch {
-  // Keep transient failures out of the request path. Expired claims also
-  // recover automatically after a process crash.
-  const exhausted = await queue.updateMany({ ...claimed, 'delivery.failures': { $gte: 9 } }, { $unset: { delivery: '' } });
-  await queue.updateMany(claimed, [
-   { $set: { 'delivery.failures': { $add: [{ $ifNull: ['$delivery.failures', 0] }, 1] } } },
-   { $set: { 'delivery.dueAt': { $add: [now, { $min: [3600000, { $multiply: [30000, { $pow: [2, '$delivery.failures'] }] }] }] } } },
-   { $unset: 'delivery.claim' }
-  ]);
-  console.error(exhausted.modifiedCount ? 'Notification email retries exhausted' : 'Notification email failed, retry scheduled');
+  if (sent) {
+   console.error('Notification email sent but cleanup failed');
+   return true;
+  }
+  try {
+   const exhausted = await queue.updateMany({ ...claimed, 'delivery.failures': { $gte: 9 } }, { $unset: { delivery: '' } });
+   await queue.updateMany(claimed, [
+    { $set: { 'delivery.failures': { $add: [{ $ifNull: ['$delivery.failures', 0] }, 1] } } },
+    { $set: { 'delivery.dueAt': { $add: [new Date(), { $min: [3600000, { $multiply: [30000, { $pow: [2, '$delivery.failures'] }] }] }] } } },
+    { $unset: 'delivery.claim' }
+   ]);
+   console.error(exhausted.modifiedCount ? 'Notification email retries exhausted' : 'Notification email failed, retry scheduled');
+  } catch {
+   console.error('Notification email retry update failed, awaiting claim expiry');
+  }
  }
  return true;
 }

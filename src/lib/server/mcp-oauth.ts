@@ -27,6 +27,7 @@ const registration = z.object({
  redirect_uris: z.array(redirectUri).min(1).max(10)
 });
 
+const activeClient = (now: Date) => ({ $or: [{ expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }] });
 const clientExpiry = () => new Date(Date.now() + 90 * 86400e3);
 
 export async function registerClient(store: Store, body: unknown) {
@@ -56,7 +57,7 @@ export async function authorizationRequest(store: Store, params: URLSearchParams
  const scopes = request.scope ? [...new Set(request.scope.split(' '))] : [...apiKeyScopes];
  if (scopes.some(scope => !apiKeyScopes.some(s => s === scope))) throw new Problem(400, 'Invalid permissions.');
  const client = await store.db.collection('mcpClients').findOneAndUpdate(
-  { _id: oid(request.client_id), redirect_uris: request.redirect_uri, expiresAt: { $gt: new Date() } },
+  { _id: oid(request.client_id), redirect_uris: request.redirect_uri, ...activeClient(new Date()) },
   { $max: { expiresAt: clientExpiry() } });
  if (!client) throw new Problem(400, 'Unregistered callback URL.');
  return { ...request, scopes, clientName: client.client_name || 'MCP client' };
@@ -108,7 +109,7 @@ export async function exchangeToken(store: Store, params: URLSearchParams) {
  }, { projection: { email: 1 } });
  if (!creator || !await store.organizations.role(key.organizationId, creator.email)) return invalidate();
  const client = await store.db.collection('mcpClients').updateOne(
-  { _id: oid(clientId), expiresAt: { $gt: now } }, { $max: { expiresAt: clientExpiry() } });
+  { _id: oid(clientId), ...activeClient(now) }, { $max: { expiresAt: clientExpiry() } });
  if (!client.matchedCount) throw invalid;
  const access = 'fnm_' + secret(), refresh = secret();
  const seconds = Math.min(3600, Math.floor((key.expiresAt.getTime() - now.getTime()) / 1000));
