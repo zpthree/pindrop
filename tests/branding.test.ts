@@ -65,6 +65,20 @@ test('branding color helpers normalize hex values, enforce contrast, and produce
  assert.ok(!/[<>&]/.test(css));
 });
 
+test('logo and favicon rasters have separate dimension limits', () => {
+ const png = Buffer.from(ONE_PIXEL_PNG);
+ png.writeUInt32BE(1024, 16);
+ assert.equal(validateBrandAsset('favicon', png), 'image/png');
+ png.writeUInt32BE(1025, 16);
+ assert.throws(() => validateBrandAsset('favicon', png), { status: 400 });
+ assert.equal(validateBrandAsset('logo', png), 'image/png');
+ for (const [width, height] of [[1, 0], [4097, 1], [4096, 4096], [65535, 65535]]) {
+  png.writeUInt32BE(width, 16);
+  png.writeUInt32BE(height, 20);
+  for (const kind of ['logo', 'favicon'] as const) assert.throws(() => validateBrandAsset(kind, png), { status: 400 });
+ }
+});
+
 test('brand asset validator accepts safe images and rejects malicious SVGs or oversized files', () => {
  assert.equal(validateBrandAsset('logo', ONE_PIXEL_PNG), 'image/png');
  assert.equal(validateBrandAsset('logo', SAFE_SVG), 'image/svg+xml');
@@ -74,7 +88,18 @@ test('brand asset validator accepts safe images and rejects malicious SVGs or ov
  assert.throws(() => validateBrandAsset('logo', Buffer.alloc(1024 * 1024 + 1)), /1 MB/);
  assert.throws(() => validateBrandAsset('favicon', Buffer.alloc(256 * 1024 + 1)), /256 KB/);
 
+ const local = Buffer.from(`<svg xmlns='http://www.w3.org/2000/svg'><linearGradient id="a"/><path fill="url('#a')"/><a href="#a"/></svg>`);
+ assert.equal(validateBrandAsset('logo', local), 'image/svg+xml');
  for (const bad of [
+  '<svg><g id="a"><use href="#a"/></g><use href="#a"/></svg>',
+  '<svg><g xmlns="http://www.w3.org/1999/xhtml"/></svg>',
+  '<svg xmlns:xlink="http://www.w3.org/1999/xlink"></svg>',
+  `<svg><image href="#a'other"/></svg>`,
+  '<svg><image href=#a /></svg>',
+  '<svg><image src=https://example.test /></svg>',
+  `<svg><path fill="url('#a)"/></svg>`,
+  `<svg><path style="background:image-set('https://example.test/a.png' 1x)"/></svg>`,
+  '<svg><circle style="fill:red"/></svg>',
   '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
   '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"></svg>',
   '<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript:alert(1)"></a></svg>',

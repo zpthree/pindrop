@@ -1,6 +1,22 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {pdfPinInput, canonicalPage, strictOrigin, pinInput, screenshotPinInput, requireAdmin, reportFilter, reviewEmailHint, visitorEnvironment, feedbackViewInput} from '../src/lib/server/policy.js';
+import {uploadType} from '../src/lib/server/uploads.js';
+
+test('raster uploads enforce both the side and total pixel limits',()=>{
+ const png=Buffer.from('89504e470d0a1a0a0000000d494844520000000000000000','hex');
+ const image=(width:number,height:number)=>{
+  png.writeUInt32BE(width,16);
+  png.writeUInt32BE(height,20);
+  return png;
+ };
+ assert.equal(uploadType(image(20000,3200)),'image/png');
+ for(const [width,height] of [[0,1],[1,20001],[8001,8000],[65535,65535]]){
+  assert.throws(()=>uploadType(image(width,height)),{status:400});
+ }
+ assert.equal(uploadType(Buffer.from('%PDF-1.4\n%%EOF')),'application/pdf');
+});
+
 test('strict origins and canonical page identity preserve query and drop hash; pins bounded; roles and filters',()=>{
  assert.equal(canonicalPage('https://EXAMPLE.test:443/path?x=1#pin'),'https://example.test/path?x=1');
  assert.equal(strictOrigin('https://example.test'),'https://example.test');

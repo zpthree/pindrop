@@ -11,9 +11,22 @@ const ONE_PIXEL_PNG = Buffer.from(
  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
  'base64'
 );
-const MINIMAL_JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0xff, 0xd9]);
+// SOI, SOF0 with a single 1×1 component, EOI.
+const MINIMAL_JPEG = Buffer.from('ffd8ffc0000b080001000101011100ffd9', 'hex');
 const MINIMAL_GIF = Buffer.from('GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;', 'binary');
-const MINIMAL_WEBP = Buffer.concat([Buffer.from('RIFF'), Buffer.from([0x1a, 0x00, 0x00, 0x00]), Buffer.from('WEBP'), Buffer.alloc(16)]);
+const MINIMAL_WEBP = Buffer.from('5249464612000000574542505650384c050000002f0000000000', 'hex');
+
+test('avatars reject missing, zero and excessive raster dimensions', () => {
+ for (const [width, height] of [[0, 1], [65535, 65535], [1, 4097], [4096, 4096]]) {
+  const png = Buffer.from(ONE_PIXEL_PNG);
+  png.writeUInt32BE(width, 16);
+  png.writeUInt32BE(height, 20);
+  assert.throws(() => validateAvatarAsset(png), { status: 400 });
+ }
+ for (const image of [MINIMAL_JPEG, MINIMAL_GIF, MINIMAL_WEBP]) {
+  assert.throws(() => validateAvatarAsset(image.subarray(0, image === MINIMAL_WEBP ? 12 : 6)), /dimensions/);
+ }
+});
 
 test('avatar validator accepts raster images and rejects SVGs, non-images, and oversized payloads', () => {
  assert.equal(validateAvatarAsset(ONE_PIXEL_PNG), 'image/png');
