@@ -61,3 +61,44 @@ test('local SVG previews expose only bounded PNGs and revoke the decoder URL on 
  await assert.rejects(localMediaUrl(file), /decode/);
  assert.equal(resolveObjectURL(source), undefined);
 });
+
+test('sign-out waits for local handles, manifests and drafts to clear, tolerating disabled storage', async t => {
+ const { signOut } = await import('../src/lib/app/api.js');
+ const { clearLocalFileData } = await import('../src/lib/files/handles-db.js');
+ await clearLocalFileData();
+ const events: string[] = [];
+ t.mock.method(globalThis, 'fetch', async () => Response.json({}));
+ t.after(() => {
+  Reflect.deleteProperty(globalThis, 'indexedDB');
+  Reflect.deleteProperty(globalThis, 'location');
+ });
+ Object.assign(globalThis, {
+  location: { replace: (url: string) => events.push(url) },
+  indexedDB: {
+   open() {
+    const request = {
+     onsuccess() {},
+     result: {
+      close() {},
+      transaction(name: string) {
+       return {
+        oncomplete() {},
+        objectStore() {
+         return { clear: () => {
+          queueMicrotask(() => { events.push(name); this.oncomplete(); });
+          return {};
+         } };
+        }
+       };
+      }
+     }
+    };
+    queueMicrotask(() => request.onsuccess());
+    return request;
+   }
+  }
+ });
+ await signOut();
+ assert.equal(events.pop(), '/login');
+ assert.deepEqual(events.sort(), ['cachedManifests', 'pendingFeedback', 'projectHandles']);
+});

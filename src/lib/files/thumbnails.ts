@@ -1,3 +1,4 @@
+import { createPdfLoadTask } from './viewer/media.js';
 import { isSvg, localMediaUrl } from './local-media.js';
 import type { FileMediaKind } from '../file-feedback.js';
 
@@ -114,22 +115,10 @@ export class LocalThumbnailCache {
 
  private async renderPdfThumbnail(file: File): Promise<string | null> {
   if (file.size > MAX_PDF_BYTES) return null;
-  const [{ getDocument, GlobalWorkerOptions }, workerMod] = await Promise.all([
-   import('pdfjs-dist/legacy/build/pdf.mjs'),
-   import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url')
-  ]);
-  GlobalWorkerOptions.workerSrc = workerMod.default;
-  const assets = new URL('/pdf-assets/', window.location.origin).href;
   if (this.destroyed) return null;
   const data = new Uint8Array(await file.arrayBuffer());
   if (this.destroyed) return null;
-  const loadingTask = getDocument({
-   data,
-   wasmUrl: assets + 'wasm/',
-   cMapUrl: assets + 'cmaps/',
-   cMapPacked: true,
-   standardFontDataUrl: assets + 'standard_fonts/'
-  });
+  const loadingTask = await createPdfLoadTask({ data }, 16 * 1024 * 1024);
   let render: { cancel(): void } | undefined;
   let destroying: Promise<void> | undefined;
   const cancel = () => {
@@ -138,6 +127,7 @@ export class LocalThumbnailCache {
   };
   this.cancelPdf.add(cancel);
   try {
+   if (this.destroyed) return null;
    const doc = await loadingTask.promise;
    if (this.destroyed) return null;
    const page = await doc.getPage(1);

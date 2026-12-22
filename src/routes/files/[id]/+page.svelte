@@ -48,6 +48,7 @@
  {file}
  {mediaSource}
  user={data.user}
+ account={data.account ?? undefined}
  siteOwner={data.siteOwner}
  showBilling={data.showBilling}
  {breadcrumbs}

@@ -1,3 +1,4 @@
+import { clearLocalFileData } from '../files/handles-db.js';
 import {error,redirect} from '@sveltejs/kit';
 // Use one channel per tab. The browser delivers changes to other tabs only.
 export const sessionChanges = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
@@ -47,6 +48,7 @@ export async function api(path:string,method='GET',body?:unknown){
 }
 export async function signOut() {
  await api('auth/logout', 'POST', {});
+ await clearLocalFileData();
  location.replace('/login');
 }
 export async function updateImage(path: string, label: string, file: File | null) {

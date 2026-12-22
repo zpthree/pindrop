@@ -57,6 +57,7 @@
  export let branding: PublicBranding = DEFAULT_BRANDING;
  export let file: ViewerFile;
  export let mediaSource: ViewerMediaSource;
+ export let account: string | undefined = undefined;
  export let user: ({ _id: string; email: string; name?: string; role?: string; username?: string; avatarUrl?: string | null; guest?: boolean } & Record<string, any>) | null = null;
  export let siteOwner = false;
  export let showBilling = false;
@@ -875,7 +876,7 @@
    fileFeedback
   };
   try {
-   const result = await defaultSyncExecutor('reports', 'POST', payload);
+   const result = await defaultSyncExecutor('reports', 'POST', payload, account);
    if (result.ok) {
     draft = null;
     title = '';
@@ -998,7 +999,7 @@
   busy = true;
   error = '';
   try {
-   const res = await defaultSyncExecutor('reports/' + report._id, 'PATCH', values);
+   const res = await defaultSyncExecutor('reports/' + encodeURIComponent(report._id), 'PATCH', values, account);
    if (res.ok) {
     if (values.status === 'resolved' && !showResolved && selectedId === report._id) {
      setExpandedId('');
@@ -1031,7 +1032,7 @@
   const res = await defaultSyncExecutor(`reports/${encodeURIComponent(report._id)}/comments`, 'POST', {
    body,
    replyToId
-  });
+  }, account);
   if (res.ok) {
    if (replyToId && replyingTo?.comment._id === replyToId) replyingTo = null;
    await Promise.all([fetchReportDetail(report._id), refreshViewer()]);

@@ -206,6 +206,15 @@ export async function runStoreRequest<T>(
  }
 }
 
+export async function clearLocalFileData(): Promise<void> {
+ const stores = [STORE_HANDLES, STORE_MANIFESTS, STORE_PENDING_FEEDBACK];
+ await Promise.all(stores.map(name =>
+  runStoreRequest(name, 'readwrite', store => store.clear()).catch(() => {
+   // Storage may be disabled. Still try the other stores and allow sign-out.
+  })
+ ));
+}
+
 export async function saveDirectoryHandle(
  organizationId: string,
  projectId: string,
