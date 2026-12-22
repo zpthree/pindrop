@@ -186,7 +186,7 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.ok(!('projectId' in edited));
   assert.deepEqual(edited.mentions.map((p:any)=>p._id),[String(authors[9]._id)]);
   // No optional name is needed, and anonymous submissions cannot alter existing reports.
-  const otherPage='https://other.test/checkout';
+  const otherPage='https://website.test/checkout';
   assert.equal((await post('visitor-feedback/'+id,{title:'Another observation',page:otherPage,email:' alex@example.test '})).status,201);
   const profile=await store.userProfile(String(guest._id));
   assert.deepEqual(new Set(profile.feedback.map((item:any)=>item.page)),new Set([submission.page,otherPage]));
@@ -207,6 +207,12 @@ test('website visitors can submit only to enabled projects without access to pri
   await store.updateReport(admin.user,String(resolvedReport._id),{status:'resolved'});
   const privateReview=await store.createReport(admin.user,{projectId:id,page:otherPage,title:'Private review',environment:'review'});
   const differentProjectReport=await store.createReport(admin.user,{projectId:String(other._id),page:submission.page,title:'Different project',environment:'production'});
+  const site=new URL(submission.page).origin;
+  const issuePath=(reportId:ObjectId,comment=false)=>'visitor-feedback/'+id+'/issues/'+reportId+(comment?'/comments':'')+'?origin='+encodeURIComponent(site);
+  assert.equal(project.shareWebsiteIssues,false);
+  assert.deepEqual((await store.widgetIssues(id,submission.page))[0].issues,[]);
+  assert.equal((await fetch(origin+'/api/'+issuePath(report._id))).status,404);
+  await store.updateProject(admin.user,id,{shareWebsiteIssues:true});
   const groups=await store.widgetIssues(id,submission.page);
   assert.deepEqual(groups.map(g=>[g.page,g.current,g.issues.length]),[[submission.page,true,4],[otherPage,false,1]]);
   assert.equal(groups[1].issues.length,1);
@@ -223,9 +229,11 @@ test('website visitors can submit only to enabled projects without access to pri
   // Public widget issue detail, redaction, privacy & threaded comment replies
   await store.db.collection('rates').deleteMany({});
   await store.addComment(admin.user,String(report._id),'Look at ![shot](/api/comment-images/675f1234567890abcdef1234) cc @'+admin.user.username);
+  const imageId='675f1234567890abcdef1234';
+  await store.addComment(admin.user,String(report._id),'Plain bob+tag@co.test **@alice@co.com** (@user_'+admin.user._id+') [link](/api/comment-images/'+imageId+')\\n[ref]: /api/comment-images/'+imageId);
   const fileReport=await store.db.collection('reports').findOne({title:'File note'});
   assert.ok(fileReport);
-  const detailRes=await fetch(origin+'/api/visitor-feedback/'+id+'/issues/'+report._id);
+  const detailRes=await fetch(origin+'/api/'+issuePath(report._id));
   assert.equal(detailRes.status,200);
   const detail=await detailRes.json();
   assert.equal(detail.id,String(report._id));
@@ -238,16 +246,18 @@ test('website visitors can submit only to enabled projects without access to pri
   const detailJson=JSON.stringify(detail);
   assert.doesNotMatch(detailJson,/alex@example|admin@example|writer1@|writer9@|@guest\.invalid|user_[a-f0-9]{24}|reporterId|assigneeId|iVBORw0KGgo|\/api\/comment-images\//i);
   assert.ok(!detailJson.includes(String(admin.user._id)));
+  assert.doesNotMatch(detailJson,/bob\+tag|alice@|675f1234567890abcdef1234/);
+  assert.ok(detail.comments.some((c:any)=>c.body.includes('Plain @Guest **@Guest** (@Team member)')));
   assert.ok(detail.comments.some((c:any)=>c.body.includes('*[Image attached — view in inbox]*')&&c.body.includes('@Team member')));
-  assert.equal((await fetch(origin+'/api/visitor-feedback/'+id+'/issues/'+resolvedReport._id)).status,404);
-  assert.equal((await fetch(origin+'/api/visitor-feedback/'+id+'/issues/'+privateReview._id)).status,404);
-  assert.equal((await fetch(origin+'/api/visitor-feedback/'+id+'/issues/'+differentProjectReport._id)).status,404);
-  assert.equal((await fetch(origin+'/api/visitor-feedback/'+id+'/issues/'+fileReport._id)).status,404);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+fileReport._id+'/comments',{body:'File note comment'})).status,404);
+  assert.equal((await fetch(origin+'/api/'+issuePath(resolvedReport._id))).status,404);
+  assert.equal((await fetch(origin+'/api/'+issuePath(privateReview._id))).status,404);
+  assert.equal((await fetch(origin+'/api/'+issuePath(differentProjectReport._id))).status,404);
+  assert.equal((await fetch(origin+'/api/'+issuePath(fileReport._id))).status,404);
+  assert.equal((await post(issuePath(fileReport._id,true),{body:'File note comment'})).status,404);
   // Cross-origin POST is rejected
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Evil origin'},{Origin:'https://evil.test'})).status,403);
+  assert.equal((await post(issuePath(report._id,true),{body:'Evil origin'},{Origin:'https://evil.test'})).status,403);
   // Top-level comment, reply, and nested reply-to-reply flattening
-  const commentRes=await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Looks like contrast is still low @'+admin.user.username,email:'',name:'Jordan'});
+  const commentRes=await post(issuePath(report._id,true),{body:'Looks like contrast is still low @'+admin.user.username,email:'',name:'Jordan'});
   assert.equal(commentRes.status,201);
   const postedComment=(await commentRes.json()).comment;
   assert.equal(postedComment.authorName,'Jordan');
@@ -255,30 +265,30 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.equal(postedComment.replyToId,null);
   // Visitor comments never create mention notifications
   assert.equal(await store.db.collection('notifications').countDocuments({commentId:postedComment.id}),0);
-  const replyRes=await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Agreed, especially on mobile',email:'sam@example.test',name:'Sam',replyToId:postedComment.id});
+  const replyRes=await post(issuePath(report._id,true),{body:'Agreed, especially on mobile',email:'sam@example.test',name:'Sam',replyToId:postedComment.id});
   assert.equal(replyRes.status,201);
   const postedReply=(await replyRes.json()).comment;
   assert.equal(postedReply.authorName,'Sam');
   assert.equal(postedReply.parentId,postedComment.id);
   assert.equal(postedReply.replyToId,postedComment.id);
-  const nestedReplyRes=await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Reply to reply',email:'',name:'Taylor',replyToId:postedReply.id});
+  const nestedReplyRes=await post(issuePath(report._id,true),{body:'Reply to reply',email:'',name:'Taylor',replyToId:postedReply.id});
   assert.equal(nestedReplyRes.status,201);
   const nestedReply=(await nestedReplyRes.json()).comment;
   assert.equal(nestedReply.parentId,postedComment.id);
   assert.equal(nestedReply.replyToId,postedReply.id);
   // Email-to-name oracle check: probing an existing contact email must echo only caller's name, never stored contact name
-  const probeRes=await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Probe with custom name',email:'alex@example.test',name:'__probe__'});
+  const probeRes=await post(issuePath(report._id,true),{body:'Probe with custom name',email:'alex@example.test',name:'__probe__'});
   assert.equal(probeRes.status,201);
   assert.equal((await probeRes.json()).comment.authorName,'__probe__');
-  const probeBlankRes=await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Probe with blank name',email:'alex@example.test',name:''});
+  const probeBlankRes=await post(issuePath(report._id,true),{body:'Probe with blank name',email:'alex@example.test',name:''});
   assert.equal(probeBlankRes.status,201);
   assert.equal((await probeBlankRes.json()).comment.authorName,'Guest');
   // Deleted root with surviving replies stays as placeholder; deleted standalone root is omitted; replying to deleted fails with 404
   const standaloneComment=await store.addComment(admin.user,String(report._id),'Will be deleted');
   await store.db.collection('comments').updateOne({_id:standaloneComment._id},{$set:{deletedAt:new Date()}});
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Reply to deleted',replyToId:String(standaloneComment._id)})).status,404);
+  assert.equal((await post(issuePath(report._id,true),{body:'Reply to deleted',replyToId:String(standaloneComment._id)})).status,404);
   await store.db.collection('comments').updateOne({_id:new ObjectId(postedComment.id)},{$set:{deletedAt:new Date()}});
-  const detailWithDeleted=await (await fetch(origin+'/api/visitor-feedback/'+id+'/issues/'+report._id)).json();
+  const detailWithDeleted=await (await fetch(origin+'/api/'+issuePath(report._id))).json();
   assert.ok(!detailWithDeleted.comments.some((c:any)=>c.id===String(standaloneComment._id)));
   const deletedRoot=detailWithDeleted.comments.find((c:any)=>c.id===postedComment.id);
   assert.ok(deletedRoot&&deletedRoot.deleted===true&&deletedRoot.body===''&&deletedRoot.authorName==='');
@@ -288,16 +298,16 @@ test('website visitors can submit only to enabled projects without access to pri
   await store.db.collection('rates').deleteMany({});
   const otherReportComment=await store.addComment(admin.user,String(samePathReport._id),'Other report comment');
   const contactsBeforeInvalid=await store.db.collection('contacts').countDocuments({});
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'   '})).status,400);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'x'.repeat(5001)})).status,400);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Ok',name:'n'.repeat(81)})).status,400);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Ok',email:'spoof@guest.invalid'})).status,400);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Ok',email:'bad-email'})).status,400);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Ok',email:123})).status,400);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Bad id format',replyToId:'not-an-id'})).status,400);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Cross-report reply',replyToId:String(otherReportComment._id)})).status,404);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Bad parent',replyToId:String(new ObjectId())})).status,404);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+resolvedReport._id+'/comments',{body:'Cannot reply to resolved'})).status,404);
+  assert.equal((await post(issuePath(report._id,true),{body:'   '})).status,400);
+  assert.equal((await post(issuePath(report._id,true),{body:'x'.repeat(5001)})).status,400);
+  assert.equal((await post(issuePath(report._id,true),{body:'Ok',name:'n'.repeat(81)})).status,400);
+  assert.equal((await post(issuePath(report._id,true),{body:'Ok',email:'spoof@guest.invalid'})).status,400);
+  assert.equal((await post(issuePath(report._id,true),{body:'Ok',email:'bad-email'})).status,400);
+  assert.equal((await post(issuePath(report._id,true),{body:'Ok',email:123})).status,400);
+  assert.equal((await post(issuePath(report._id,true),{body:'Bad id format',replyToId:'not-an-id'})).status,400);
+  assert.equal((await post(issuePath(report._id,true),{body:'Cross-report reply',replyToId:String(otherReportComment._id)})).status,404);
+  assert.equal((await post(issuePath(report._id,true),{body:'Bad parent',replyToId:String(new ObjectId())})).status,404);
+  assert.equal((await post(issuePath(resolvedReport._id,true),{body:'Cannot reply to resolved'})).status,404);
   assert.equal(await store.db.collection('contacts').countDocuments({}),contactsBeforeInvalid);
   // >300 root comments returns the newest 300 roots
   const manyReport=await store.createReport(admin.user,{projectId:id,page:'https://website.test/busy-thread',title:'Busy thread',environment:'production'});
@@ -306,7 +316,7 @@ test('website visitors can submit only to enabled projects without access to pri
    ...store.scope,_id:new ObjectId(),reportId:String(manyReport._id),projectId:id,
    authorId:String(admin.user._id),body:`Root note ${i+1}`,mentions:[],createdAt:new Date(baseTime+i*1000)
   })));
-  const busyDetail=await store.widgetIssueDetail(id,String(manyReport._id));
+  const busyDetail=await store.widgetIssueDetail(id,String(manyReport._id),site);
   assert.equal(busyDetail.comments.length,300);
   assert.equal(busyDetail.comments[0].body,'Root note 6');
   assert.equal(busyDetail.comments.at(-1)?.body,'Root note 305');
@@ -314,9 +324,9 @@ test('website visitors can submit only to enabled projects without access to pri
   await store.db.collection('comments').deleteMany({reportId:String(manyReport._id)});
   // Rate limiting on GET issue detail (120/15m)
   await store.db.collection('rates').deleteMany({});
-  assert.equal((await fetch(origin+'/api/visitor-feedback/'+id+'/issues/'+report._id)).status,200);
+  assert.equal((await fetch(origin+'/api/'+issuePath(report._id))).status,200);
   await store.db.collection('rates').updateMany({},{$set:{count:120}});
-  assert.equal((await fetch(origin+'/api/visitor-feedback/'+id+'/issues/'+report._id)).status,429);
+  assert.equal((await fetch(origin+'/api/'+issuePath(report._id))).status,429);
   await store.db.collection('rates').deleteMany({});
   const embedded=await (await fetch(widget)).text();
   const sections=embedded.match(/<details\b[\s\S]*?<\/details>/g)??[];
@@ -325,27 +335,27 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.match(sections[0],/<a[^>]*class="issue-link[^"]*"[^>]*href="https:\/\/website\.test\/products#fieldnotes-pin=[^"]*"[^>]*target="_top"/);
   assert.doesNotMatch(sections[0],/In progress|Resolved widget issue/);
   assert.doesNotMatch(sections[1],/<details[^>]*\bopen\b/);
-  assert.match(sections[1],/<a[^>]*class="issue-link[^"]*"[^>]*href="https:\/\/other\.test\/checkout"[^>]*target="_top"[^>]*>[\s\S]*Another observation/);
+  assert.match(sections[1],/<a[^>]*class="issue-link[^"]*"[^>]*href="https:\/\/website\.test\/checkout"[^>]*target="_top"[^>]*>[\s\S]*Another observation/);
   assert.doesNotMatch(sections[1],/<small>/);
   assert.doesNotMatch(embedded,/private-query|Private review|Different project|File note|Resolved widget issue|alex@example|writer1@|Please increase contrast|iVBORw0KGgo|reporterId|assigneeId/i);
   assert.ok(!embedded.includes(admin.token));
   await store.db.collection('projects').updateOne({_id:project._id},{$unset:{shareWebsiteIssues:1}});
   assert.deepEqual(await store.widgetIssues(id,submission.page),[{page:submission.page,current:true,issues:[]}]);
-  assert.equal((await fetch(origin+'/api/visitor-feedback/'+id+'/issues/'+report._id)).status,404);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Hidden issue'})).status,404);
+  assert.equal((await fetch(origin+'/api/'+issuePath(report._id))).status,404);
+  assert.equal((await post(issuePath(report._id,true),{body:'Hidden issue'})).status,404);
   assert.equal((await post('visitor-feedback/'+id,{...submission,title:'Public widget note',widgetPublic:true,environment:'  staging  '})).status,201);
   const publicNote=await store.db.collection('reports').findOne({title:'Public widget note'});
   assert.equal(publicNote?.environment,'staging');
   assert.deepEqual((await store.widgetIssues(id,submission.page))[0].issues,[{id:String(publicNote!._id),title:'Public widget note',feedbackNumber:5}]);
   // widgetPublic: true issue IS accessible even when shareWebsiteIssues is unset
-  assert.equal((await fetch(origin+'/api/visitor-feedback/'+id+'/issues/'+publicNote!._id)).status,200);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+publicNote!._id+'/comments',{body:'Comment on widgetPublic issue'})).status,201);
+  assert.equal((await fetch(origin+'/api/'+issuePath(publicNote!._id))).status,200);
+  assert.equal((await post(issuePath(publicNote!._id,true),{body:'Comment on widgetPublic issue'})).status,201);
   await store.updateProject(admin.user,id,{shareWebsiteIssues:true});
   assert.equal((await store.widgetIssues(id,submission.page))[0].issues.length,5);
   await store.db.collection('rates').deleteMany({});
   for(let i=0;i<20;i++)assert.equal((await post('visitor-feedback/'+id,submission)).status,201);
   assert.equal((await post('visitor-feedback/'+id,submission)).status,429);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Rate limited comment'})).status,429);
+  assert.equal((await post(issuePath(report._id,true),{body:'Rate limited comment'})).status,429);
   await store.db.collection('rates').deleteMany({});
   assert.equal((await post('visitor-feedback/'+id,{...submission,title:'Anonymous feedback',email:'',name:'Anonymous Reviewer'})).status,201);
   const anonReport=await store.db.collection('reports').findOne({title:'Anonymous feedback'});
@@ -369,7 +379,7 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.equal(emailGuest?.hasContactEmail,true);
   assert.ok(!JSON.stringify(listedUsers).includes('@guest.invalid'));
   assert.ok(!JSON.stringify(await store.userProfile(anonReport.reporterId)).includes('@guest.invalid'));
-  const resolvedOnlyPage='https://other.test/resolved-only';
+  const resolvedOnlyPage='https://website.test/resolved-only';
   const resolvedOnly=await store.createReport(admin.user,{projectId:id,page:resolvedOnlyPage,title:'Only resolved on page',environment:'production'});
   await store.updateReport(admin.user,String(resolvedOnly._id),{status:'resolved'});
   const changesReq=await store.createReport(admin.user,{projectId:id,page:otherPage,title:'Needs tweaks',environment:'production'});
@@ -416,8 +426,8 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.doesNotMatch(requiredHtml,/follow up/);
   assert.equal((await post('visitor-feedback/'+id,{...submission,email:undefined})).status,400);
   assert.equal((await post('visitor-feedback/'+id,{...submission,email:'   '})).status,400);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'No email while required',email:''})).status,400);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'With email while required',email:'alex@example.test'})).status,201);
+  assert.equal((await post(issuePath(report._id,true),{body:'No email while required',email:''})).status,400);
+  assert.equal((await post(issuePath(report._id,true),{body:'With email while required',email:'alex@example.test'})).status,201);
   assert.equal((await post('visitor-feedback/'+id,submission)).status,201);
   assert.equal((await post('projects/'+id,{requireVisitorEmail:false},cookie,'PATCH')).status,200);
   assert.equal((await post('visitor-feedback/'+id,{...submission,title:'Optional again',email:''})).status,201);
@@ -437,10 +447,31 @@ test('website visitors can submit only to enabled projects without access to pri
   const disabledProofHtml=await (await fetch(origin+'/proofs/'+proof._id,{headers:cookie})).text();
   assert.ok(!disabledProofHtml.includes('#fieldnotes-email='));
   assert.equal((await post('visitor-feedback/'+id,submission)).status,404);
-  assert.equal((await fetch(origin+'/api/visitor-feedback/'+id+'/issues/'+report._id)).status,404);
-  assert.equal((await post('visitor-feedback/'+id+'/issues/'+report._id+'/comments',{body:'Disabled project'})).status,404);
+  assert.equal((await fetch(origin+'/api/'+issuePath(report._id))).status,404);
+  assert.equal((await post(issuePath(report._id,true),{body:'Disabled project'})).status,404);
   assert.equal((await fetch(origin+'/widget/'+id)).status,404);
   assert.equal((await fetch(widget)).status,404);
+
+  await store.db.collection('rates').deleteMany({});
+  const shared=String(other._id);
+  await store.updateProject(admin.user,shared,{visitorFeedback:true,shareWebsiteIssues:true});
+  const base={...store.scope,projectId:shared,status:'open',page:submission.page,environment:'production',widgetPublic:true,createdAt:new Date()};
+  const hidden=await store.db.collection('reports').insertMany([
+   {apiSubmitted:true},{environment:'api'},{proofId:String(proof._id)},{page:site+'.other.test/staging'},
+   {page:origin+'/inbox/'+report._id},{page:origin+'/files/'+report._id}
+  ].map(fields=>({...base,...fields,title:'Hidden private report'})));
+  for(const parent of [site,origin]){
+   const groups=await (await fetch(origin+'/feedback/'+shared+'?embed=1&page='+encodeURIComponent(parent+'/'))).text();
+   assert.doesNotMatch(groups,/Hidden private report/);
+   for(const reportId of Object.values(hidden.insertedIds)){
+    const path='visitor-feedback/'+shared+'/issues/'+reportId;
+    const query='?origin='+encodeURIComponent(parent);
+    assert.equal((await fetch(origin+'/api/'+path+query)).status,404);
+    assert.equal((await post(path+'/comments'+query,{body:'Private'})).status,404);
+   }
+  }
+  await store.db.collection('reports').insertMany(Array.from({length:201},(_,i)=>({...base,title:'Visible '+i})));
+  assert.equal((await store.widgetIssues(shared,submission.page))[0].issues.length,200);
 }));
 
 test('existing visitor records merge by email and keep old profile links',async()=>{

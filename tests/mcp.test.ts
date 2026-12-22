@@ -277,9 +277,9 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   const fallback = await call(write, 'create_issue', { title: 'Default page', summary: 'No link', page });
   assert.equal((await store.report(fallback.id)).page, fallback.url);
  }
- await store.updateProject(user, projectId, { visitorFeedback: true });
+ await store.updateProject(user, projectId, { visitorFeedback: true, shareWebsiteIssues: true });
  const [cart] = await store.widgetIssues(projectId, 'https://alpha.test/cart');
- assert.deepEqual(cart.issues.find(item => item.id === pinned.id)?.pin, pointPin);
+ assert.ok(!cart.issues.some(item => item.id === pinned.id));
  const pinnedDetail = await call(read, 'get_issue', { issue: pinned.url });
  assert.equal(pinnedDetail.issue.page, 'https://alpha.test/cart');
  assert.equal(pinnedDetail.issue.environment, 'staging');

@@ -14,12 +14,12 @@ import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAcce
 import { withStorage } from './storage.js';
 import { isDuplicateKey, retryUpsert } from './mongo.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
-import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, filePinInput, fileMetaInput, fileSyncEntriesInput, requireAdmin, reportFilter, isStatus, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, feedbackViewInput, type ApiKeyScope, type FeedbackView } from './policy.js';
+import { normalizeEmail, Problem, textInput, canonicalPage, strictOrigin, pinInput, pdfPinInput, filePinInput, fileMetaInput, fileSyncEntriesInput, requireAdmin, reportFilter, isStatus, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, feedbackViewInput, type ApiKeyScope, type FeedbackView } from './policy.js';
 import { proofFileHistory, indexProofRevisions, type ProofFileRevision, type FileScreenshotSource, type FileSourceKind, fileNameOf, parentFolderOf, projectFilePageUrl, SHA256_RE, type FileRevisionRecord, type SyncSummary } from '../file-feedback.js';
 import { classifyFile, inferMimeType, isMediaKind } from '../files/registry.js';
 import { connectionKey } from '../files/handles-db.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
-import { type Db, ObjectId, Binary } from 'mongodb';
+import { type Db, type Document, ObjectId, Binary } from 'mongodb';
 import { checkRecapture, currentScreenshot, screenshotInput } from './screenshots.js';
 
 export const hash = (value:string) => createHash('sha256').update(value).digest('hex');
@@ -459,7 +459,7 @@ export class Store {
  async logout(token:string) {await this.db.collection('sessions').deleteOne({hash:hash(token)});}
  async createProject(user:User,input:any) {
   requireAdmin(user); const name=textInput(input.name,'project name',100);
-  const project={...this.scope,_id:new ObjectId(),name,shareWebsiteIssues:true,createdBy:String(user._id),createdAt:new Date()};await this.db.collection('projects').insertOne(project);return project;
+  const project={...this.scope,_id:new ObjectId(),name,shareWebsiteIssues:false,createdBy:String(user._id),createdAt:new Date()};await this.db.collection('projects').insertOne(project);return project;
  }
  async project(id:string) {const project=await this.db.collection('projects').findOne({...this.scope,_id:oid(id)});if(!project)throw new Problem(404,'Project not found');return project;}
  async createInvitation(user:User,input:any) {
@@ -738,14 +738,22 @@ export class Store {
   const project=await this.db.collection('projects').findOne({_id:oid(id),visitorFeedback:true});
   if(!project||!await this.organizations.hasAccess(project.organizationId))throw new Problem(404,'Visitor feedback is not available for this project');return project;
  }
+ private widgetFilter(project:Document,projectId:string,origin:string){
+  const portal=new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin;
+  // Stored pages are canonical URLs. Match the whole authority before limiting results.
+  const prefix=origin.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  const page=new RegExp('^'+prefix+'/'+(origin===portal?'(?!(?:inbox|files)(?:/|\\?|$))':''));
+  return {
+   organizationId:project.organizationId,projectId,page,fileFeedback:{$exists:false},
+   apiSubmitted:{$ne:true},proofId:null,environment:{$nin:['api','review']},status:{$ne:'resolved'},
+   ...(project.shareWebsiteIssues===true?{}:{widgetPublic:true})
+  };
+ }
  async widgetIssues(id:string,currentPage:string){
   const project=await this.visitorProject(id);
-  // Older projects promised private feedback. Only show new public submissions
-  // there until an admin enables sharing the rest of the website issues.
-  const reports=this.db.collection('reports').find({
-   organizationId:project.organizationId,projectId:id,page:/^https?:\/\//,fileFeedback:{$exists:false},environment:{$ne:'review'},status:{$ne:'resolved'},
-   ...(project.shareWebsiteIssues===true?{}:{widgetPublic:true})
-  },{projection:{_id:1,page:1,title:1,feedbackNumber:1,pin:1}}).sort({createdAt:-1,_id:-1});
+  const origin=strictOrigin(new URL(currentPage).origin);
+  const reports=this.db.collection('reports').find(this.widgetFilter(project,id,origin),
+   {projection:{_id:1,page:1,title:1,feedbackNumber:1,pin:1}}).sort({createdAt:-1,_id:-1}).limit(200);
   function pageKey(value:string){
    const url=new URL(value);
    return url.origin+url.pathname;
@@ -775,12 +783,10 @@ export class Store {
   if(typeof raw.signature==='string'&&raw.signature)result.signature=raw.signature;
   return result;
  }
- private async widgetReport(projectId:string,reportId:string){
+ private async widgetReport(projectId:string,reportId:string,origin:string|null){
   const project=await this.visitorProject(projectId);
   const report=await this.db.collection('reports').findOne({
-   organizationId:project.organizationId,_id:oid(reportId),projectId,
-   page:/^https?:\/\//,fileFeedback:{$exists:false},environment:{$ne:'review'},status:{$ne:'resolved'},
-   ...(project.shareWebsiteIssues===true?{}:{widgetPublic:true})
+   ...this.widgetFilter(project,projectId,strictOrigin(origin)),_id:oid(reportId)
   },{projection:{screenshot:0}});
   if(!report)throw new Problem(404,'Issue not found');
   return {project,report};
@@ -818,11 +824,12 @@ export class Store {
   }
   return result
    .replace(/!\[[^\]]*\]\((?:https?:\/\/[^/\s)]+)?\/api\/comment-images\/[^)\s]+(?:\s+"[^"]*")?\)/g,'*[Image attached — view in inbox]*')
-   .replace(/(^|\s)@[^\s@<> ,;:]+@[^\s@<> ,;:]+\.[^\s@<> ,;:]+/g,'$1@Guest')
-   .replace(/(^|\s)@user_[a-f0-9]{24}\b/gi,'$1@Team member');
+   .replace(/\/api\/comment-images\/[a-f0-9]{24}/gi,'[Image attached — view in inbox]')
+   .replace(/@?[\w.%+-]+@[\w-]+(?:\.[\w-]+)+/gi,'@Guest')
+   .replace(/@user_[a-f0-9]{24}(?![a-f0-9])/gi,'@Team member');
  }
- async widgetIssueDetail(projectId:string,reportId:string){
-  const {project,report}=await this.widgetReport(projectId,reportId);
+ async widgetIssueDetail(projectId:string,reportId:string,origin:string|null){
+  const {project,report}=await this.widgetReport(projectId,reportId,origin);
   const scoped=this.forOrganization(project.organizationId);
   const filter={...scoped.scope,reportId};
   const commentsCol=this.db.collection('comments');
@@ -875,8 +882,8 @@ export class Store {
    }))
   };
  }
- async submitWidgetComment(projectId:string,reportId:string,input:any){
-  const {project,report}=await this.widgetReport(projectId,reportId);
+ async submitWidgetComment(projectId:string,reportId:string,input:any,origin:string|null){
+  const {project,report}=await this.widgetReport(projectId,reportId,origin);
   const rawEmail=input.email;
   const hasEmail=rawEmail!==undefined&&rawEmail!==null&&(typeof rawEmail!=='string'||rawEmail.trim().length>0);
   if(!hasEmail&&project.requireVisitorEmail===true)throw new Problem(400,'Email is required');

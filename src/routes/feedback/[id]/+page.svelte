@@ -221,7 +221,7 @@
   loadingIssue=true;
   const request=++issueLoadRequest;
   try{
-   const response=await fetch('/api/visitor-feedback/'+data.projectId+'/issues/'+id,{credentials:'omit'});
+   const response=await fetch('/api/visitor-feedback/'+data.projectId+'/issues/'+id+'?origin='+encodeURIComponent(data.parentOrigin),{credentials:'omit'});
    const result=await response.json().catch(()=>null);
    if(request!==issueLoadRequest)return;
    if(!response.ok)throw new Error(result?.error||'Could not load this issue.');
@@ -269,7 +269,7 @@
   const targetIssueId=activeIssue.id;
   const req=++commentRequest;
   try{
-   const response=await fetch('/api/visitor-feedback/'+data.projectId+'/issues/'+targetIssueId+'/comments',{
+   const response=await fetch('/api/visitor-feedback/'+data.projectId+'/issues/'+targetIssueId+'/comments?origin='+encodeURIComponent(data.parentOrigin),{
     method:'POST',
     credentials:'omit',
     headers:{'Content-Type':'application/json'},

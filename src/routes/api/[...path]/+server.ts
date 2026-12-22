@@ -106,12 +106,12 @@ const handler:RequestHandler=async(event)=>{
    const [,projectId,reportId,commentsPath]=widgetIssue;
    if(!commentsPath&&method==='GET'){
     await store.rate(`visitor-issue-read:${event.getClientAddress()}`,120,15*60e3);
-    return reply(await store.widgetIssueDetail(projectId,reportId));
+    return reply(await store.widgetIssueDetail(projectId,reportId,url.searchParams.get('origin')));
    }
    if(commentsPath&&method==='POST'){
     await store.rate(`visitor-feedback:${event.getClientAddress()}`,20,15*60e3);
     await store.rate(`visitor-project:${projectId}`,100,15*60e3);
-    return reply(await store.submitWidgetComment(projectId,reportId,body),201);
+    return reply(await store.submitWidgetComment(projectId,reportId,body,url.searchParams.get('origin')),201);
    }
   }
   const identity=deviceOrigin?await deviceIdentity(root,request):await root.identity(session);
