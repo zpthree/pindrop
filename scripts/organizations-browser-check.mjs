@@ -18,7 +18,7 @@ const mail = createServer(async (request, response) => {
 const mongo = await MongoMemoryServer.create({ binary: { downloadDir: '.data/mongodb-binaries' } });
 await new Promise(resolve => mail.listen(0, '127.0.0.1', resolve));
 const app = spawn(process.execPath, ['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5194','--strictPort'], {
- env: { ...process.env, APP_ENV:'staging', NODE_ENV:'development', APP_ORIGIN:origin,
+ env: { ...process.env, APP_ENV:'staging', NODE_ENV:'development', APP_ORIGIN:origin, SITE_ORIGIN:'', BILLING_ADAPTER:'',
   MAILPIT_API_URL:'http://127.0.0.1:' + mail.address().port, AUTH_CODE_SECRET:'synthetic-browser-organization-secret-32-bytes',
   BOOTSTRAP_ADMIN_EMAIL:'admin@shared.test', MONGODB_DATABASE:'org_ui', MONGODB_URI:mongo.getUri() },
  stdio:'ignore'
@@ -68,15 +68,15 @@ try {
   await button.hover();
   assert.deepEqual(await styles(), [outline ? ink : accent, paper, 'none', '6px']);
  };
- const checkFooter = async (home = false) => {
-  if (!home) await checkDivider('footer.marketing-bar');
+ const checkFooter = async () => {
+  await checkDivider('footer.marketing-bar');
   const footer = page.locator('footer .bar-inner');
   assert.equal(await footer.locator('a[href="https://zachpatrick.com/"]').innerText(),'Zach Patrick');
   const {x, width} = await footer.boundingBox();
   const {viewport, expected} = await page.evaluate(() => {
    const probe = document.createElement('div');
    probe.style.cssText = 'width:var(--shell-max-width);max-width:calc(100% - 2 * var(--gutter))';
-   (document.querySelector('.landing') || document.body).appendChild(probe);
+   document.body.appendChild(probe);
    const expected = probe.getBoundingClientRect().width;
    probe.remove();
    return {viewport:document.documentElement.clientWidth, expected};
@@ -84,11 +84,12 @@ try {
   assert.ok(Math.abs(width - expected) < 1 && Math.abs(x - (viewport - expected) / 2) < 1);
   return {x, width};
  };
- const checkMarketing = async (home = false) => {
-  if (!home) await checkDivider('header.marketing-bar');
-  await checkFooter(home);
-  assert.equal(await page.locator('header a[href="/#how"]').count(), 1);
-  assert.equal(await page.locator('header .wordmark').getAttribute('href'), '/');
+ const checkPublicPage = async () => {
+  await checkDivider('header.marketing-bar');
+  await checkFooter();
+  assert.equal(await page.locator('header .wordmark').getAttribute('href'), '/login');
+  assert.equal(await page.locator('footer a[href="/changelog"]').count(), 1);
+  await fits();
  };
  const checkDarkPalette = async () => {
   await page.emulateMedia({colorScheme:'dark',reducedMotion:'reduce'});
@@ -107,213 +108,44 @@ try {
     }
    };
    matches('.marketing', 'backgroundColor', '--fn-canvas');
-   matches('.marketing:not(.landing) .marketing-bar', 'backgroundImage', '--fn-border', '::after');
-   matches('.sign-in .card, .sign-in input, .landing .inbox, #request-access label', 'backgroundColor', '--fn-surface');
-   matches('.marketing:not(.landing) .marketing-button:not(.outline)', 'backgroundColor', '--fn-soft');
+   matches('.marketing .marketing-bar', 'backgroundImage', '--fn-border', '::after');
+   matches('.sign-in .card, .sign-in input', 'backgroundColor', '--fn-surface');
+   matches('.marketing .marketing-button:not(.outline)', 'backgroundColor', '--fn-soft');
   });
   await page.emulateMedia({colorScheme:'light',reducedMotion:'no-preference'});
  };
- const checkStatusTags = async () => {
-  const tags = await page.locator('.status-tags .status-tag').evaluateAll(elements => elements.map(element => {
-   const label = getComputedStyle(element);
-   const dot = getComputedStyle(element, '::before');
-   return {
-    text: element.textContent, background: label.backgroundColor, color: label.color,
-    dot: dot.backgroundColor, width: dot.width, height: dot.height
-   };
-  }));
-  assert.deepEqual(tags.map(tag => tag.text), ['Open', 'In progress', 'Changes required', 'Done']);
-  assert.equal(new Set(tags.map(tag => tag.color)).size, 1);
-  assert.equal(new Set(tags.map(tag => tag.dot)).size, 4);
-  for (const tag of tags) {
-   assert.equal(tag.background, 'rgba(0, 0, 0, 0)');
-   assert.notEqual(tag.dot, tag.background);
-   assert.equal(tag.width, '8px');
-   assert.equal(tag.height, tag.width);
-  }
-  return tags.map(tag => tag.dot);
- };
- await page.goto(origin,{waitUntil:"networkidle"});
- await page.evaluate(() => document.fonts.ready);
- assert.ok(await page.evaluate(() => [...document.querySelectorAll('h1,h2')].every(heading =>
-  getComputedStyle(heading).fontFamily.includes('Rubik') && document.fonts.check('600 34px "Rubik Variable"'))));
- assert.ok(await page.locator('h1').evaluate(title => [title,...title.querySelectorAll('*')].every(element =>
-  getComputedStyle(element).fontStyle==='normal' && getComputedStyle(element).color===getComputedStyle(title).color)));
- assert.equal(await page.locator('h1 .highlight').textContent(),'where it matters.');
- const homeSignIn = page.locator('header').getByRole('link',{name:'Sign in',exact:true});
- const repository = page.locator('header').getByRole('link',{name:'GitHub repository'});
- const preview = page.getByRole('region',{name:'Interactive sample website with feedback pins'});
- const inbox = page.getByRole('group',{name:'Interactive sample inbox'});
- const pdf = page.getByRole('group',{name:'Interactive sample PDF review'});
- const previousPage = pdf.getByRole('button',{name:'Previous PDF page'});
- const nextPage = pdf.getByRole('button',{name:'Next PDF page'});
- await preview.getByRole('img',{name:/Joe's Fruit Market/}).waitFor();
- assert.equal(await preview.locator('#sample-note strong').textContent(),'Jerry');
- assert.equal(await preview.locator('#sample-note p').textContent(),'can we not use AI slop on our company landing page?');
- await inbox.getByText("Joe's Fruit Market").waitFor();
- await pdf.getByRole('img',{name:/Joe's Fruit Market/}).waitFor();
- assert.deepEqual(await inbox.getByRole('img').evaluateAll(images=>images.map(image=>image.alt)),[
-  'Assigned to Elaine','Assigned to Jerry','Assigned to George'
- ]);
- assert.equal(await preview.getByRole('button').count(),2);
- assert.equal(await homeSignIn.getAttribute('href'),'/login');
- assert.equal(await repository.getAttribute('href'),'https://github.com/zpthree/pindrop');
- for (const width of [1440, 1024, 851, 850, 701, 700, 600, 390, 320]) {
-  await page.setViewportSize({width,height:900});
-  await fits();
-  await checkMarketing(true);
-  await checkDivider('main > hr',await page.locator('#how').evaluate(section=>section.clientWidth));
-  assert.ok(await homeSignIn.isVisible());
-  assert.ok(await repository.isVisible());
-  assert.equal(await page.locator('header a[href="#file-reviews"]').isVisible(),width>700);
-  assert.equal(await page.locator('header a[href="#chrome-extension"]').isVisible(),width>700);
-  for (const number of [2,1]) {
-   const pin=preview.getByRole('button',{name:new RegExp('Read note '+number)});
-   await pin.click();
-   const bubble=preview.locator('#sample-note .note');
-   assert.equal(await pin.getAttribute('aria-pressed'),'true');
-   assert.equal(await bubble.locator('strong').textContent(),number===1 ? 'Jerry' : 'Elaine');
-   assert.match(await bubble.innerText(),number===1 ? /AI slop/ : /Shop produce/);
-   const box=await bubble.boundingBox();
-   const frame=await page.locator('.art').boundingBox();
-   if(number===2){
-    const shop=await preview.getByText('Shop now',{exact:true}).boundingBox();
-    const marker=await pin.boundingBox();
-    assert.ok(shop.x+shop.width<=marker.x && shop.y+shop.height<=box.y, 'Shop now is covered at '+width);
-   }
-   assert.ok(box.x>=frame.x && box.y>=frame.y && box.x+box.width<=frame.x+frame.width && box.y+box.height<=frame.y+frame.height);
-   for(const button of await page.locator('.art button').all()){
-    const rect=await button.boundingBox();
-    const dx=Math.max(box.x-rect.x-rect.width,rect.x-box.x-box.width,0);
-    const dy=Math.max(box.y-rect.y-rect.height,rect.y-box.y-box.height,0);
-    assert.ok(dx>0 || dy>0, 'bubble covers a pin at '+width);
-    if(await button.getAttribute('aria-pressed')==='true')assert.ok(Math.hypot(dx,dy)<frame.width*.12,'bubble too far from pin '+number+' at '+width);
-   }
-  }
- }
- await preview.getByRole('button',{name:/Read note 1/}).click();
- assert.equal(await preview.locator('#sample-note').innerText(),'');
- for (const width of [320,701,1280]) {
-  await page.setViewportSize({width,height:900});
-  const comment = pdf.locator('#file-comment');
-  assert.ok(await previousPage.isDisabled());
-  assert.equal(await comment.locator('strong').textContent(),'George');
-  assert.match(await comment.innerText(),/Navel oranges/);
-  const headlinePin = pdf.getByRole('button',{name:'Comment 1 on the headline'});
-  await headlinePin.click();
-  assert.ok(await comment.isHidden());
-  await nextPage.click();
-  assert.ok(await nextPage.isDisabled());
-  assert.equal(await comment.locator('strong').textContent(),'Kramer');
-  assert.ok(await pdf.getByRole('img',{name:/Page 2 of 2.*Cherries/}).isVisible());
-  assert.equal(await pdf.getByRole('button',{name:'Comment 2 on the price'}).getAttribute('aria-expanded'),'true');
-  assert.match(await comment.innerText(),/sale price/);
-  await previousPage.click();
-  assert.equal(await headlinePin.getAttribute('aria-expanded'),'true');
-  assert.match(await comment.innerText(),/Navel oranges/);
- }
- const statuses = inbox.getByRole('button');
- assert.deepEqual(await statuses.allTextContents(),['Open','In progress','Done']);
- for (const [i,status] of ['Open','In progress','Done'].entries()) {
-  const control = statuses.nth(i);
-  await control.click();
-  assert.equal(await control.textContent(),status==='Done' ? 'Open' : 'Done');
-  await control.click();
-  assert.equal(await control.textContent(),status);
- }
- await page.setViewportSize({width:1280,height:900});
- for (const [link,id] of [['How it works','how'],['File reviews','file-reviews'],['Chrome extension','chrome-extension'],['Request access','request-access']]) {
-  await page.getByRole('link',{name:link,exact:true}).click();
-  await page.waitForURL(origin+'/#'+id);
-  assert.ok(await page.locator('#'+id).evaluate(el=>{
-   const {top,bottom}=el.getBoundingClientRect();
-   return top<innerHeight && bottom>0;
-  }), id+' is visible after following its link');
- }
- assert.match(await page.getByRole('link',{name:'Add to Chrome'}).getAttribute('href'),/^https:\/\/chromewebstore\.google\.com\/detail\//);
- assert.equal(await page.locator('#request-access form').evaluate(form=>form.checkValidity()),false);
+ await page.goto(origin+'/request-access',{waitUntil:'networkidle'});
+ await page.getByRole('heading',{name:'Request access'}).waitFor();
+ assert.equal(await page.locator('main form').evaluate(form=>form.checkValidity()),false);
  await checkDarkPalette();
- for (const title of ['Privacy Policy','Terms and Conditions']) {
-  await page.locator('footer').getByRole('link',{name:title}).click();
-  await page.getByRole('heading',{name:title,exact:true}).waitFor();
-  await checkDarkPalette();
-  for (const width of [1440, 860, 390, 320]) {
-   await page.setViewportSize({width,height:900});
-   await fits();
-   await checkMarketing();
-  }
- }
- await page.getByRole('link',{name:'Style guide'}).click();
- await page.waitForURL(origin+'/style-guide');
- await page.getByRole('heading',{name:'Typography'}).waitFor();
- await checkDarkPalette();
- await context.grantPermissions(['clipboard-read','clipboard-write'],{origin});
- for(const width of [1440,980,768,390,320]){
+ for (const width of [1440, 860, 390, 320]) {
   await page.setViewportSize({width,height:900});
-  await fits();
-  await checkMarketing();
-  await checkDivider('main > hr');
-  await checkDivider('.examples hr:first-of-type');
+  await checkPublicPage();
  }
- await click('Light theme');
- await checkButton('#buttons .marketing-button:not(.outline)');
- await checkButton('#buttons .marketing-button.outline', true);
- const lightDots = await checkStatusTags();
- const ink=page.getByRole('button',{name:'Copy --fn-ink',exact:true});
- const lightInk=await ink.locator('small').innerText();
- await click('Dark theme');
- await page.waitForFunction(value=>document.querySelector('[aria-label="Copy --fn-ink"] small').innerText!==value,lightInk);
- assert.notDeepEqual(await checkStatusTags(), lightDots);
- await ink.click();
- await page.getByText(/^Copied #/).waitFor();
- assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),(await ink.locator('small').innerText()).toLowerCase());
- await click('System theme');
- for(const filename of ['pindrop.svg','pindrop-horizontal.svg']){
-  const download=page.waitForEvent('download');
-  await page.locator('a[download="'+filename+'"]').click();
-  const asset=await download;
-  assert.equal(asset.suggestedFilename(),filename);
-  assert.equal(await asset.failure(),null);
+ await page.locator('footer').getByRole('link',{name:'Changelog'}).click();
+ await page.waitForURL(origin+'/changelog');
+ await page.getByRole('heading',{name:'Changelog',exact:true}).waitFor();
+ await page.locator('article.release').first().waitFor();
+ await checkDarkPalette();
+ for (const width of [320, 390, 860, 1280]) {
+  await page.setViewportSize({width,height:900});
+  await checkPublicPage();
  }
- const liveStatus = page.locator('#buttons [aria-live="polite"]');
- for (const [action, status] of [['Resolve note','resolved'], ['Reopen note','open']]) {
-  await click(action);
-  const sample = page.locator(`.status-tags [data-status="${status}"]`);
-  const dotColor = element => getComputedStyle(element, '::before').backgroundColor;
-  assert.equal(await liveStatus.textContent(), await sample.textContent());
-  assert.equal(await liveStatus.evaluate(dotColor), await sample.evaluate(dotColor));
- }
- await click('Expand');
- await click('Copy CSS');
- await page.getByText('CSS copied').waitFor();
- assert.equal(await page.evaluate(()=>navigator.clipboard.readText()),await page.locator('#css-example').textContent());
- await click('Collapse');
- await click('Try submission');
- assert.equal(await page.locator('form').evaluate(form=>form.checkValidity()),false);
- await page.getByLabel('First name').fill('Sam');
- await page.getByLabel('Last name').fill('Rivera');
- await page.getByLabel('Email address').fill('sam@example.test');
- await page.getByLabel('Feedback',{exact:true}).fill('Example note');
- await click('Try submission');
- await page.getByText(/Nothing was sent/).waitFor();
- assert.equal(messages.length,0);
- await click('Clear');
- assert.equal(await page.getByLabel('Feedback',{exact:true}).inputValue(),'');
- await page.locator('header .wordmark').click();
- await page.setViewportSize({width:1280,height:900});
- await page.locator('#request-access').getByLabel('Email address').fill('pastor@shared.test');
- await click('Request access');
- await page.getByText(/Request received/).waitFor();
- assert.equal(messages.at(-1).To[0].Email,'admin@shared.test');
- await homeSignIn.click();
+ await page.locator('header').getByRole('link',{name:'Sign in'}).click();
  await page.waitForURL(origin+'/login');
  await page.getByLabel('Email address').waitFor();
  await checkDarkPalette();
- await checkMarketing();
+ await checkPublicPage();
  await checkButton('main .marketing-button');
  await checkButton('header .marketing-button', true);
- await page.locator('header .marketing-button').click();
- await page.locator('#sign-in:focus').waitFor();
+ await page.locator('header').getByRole('link',{name:'Request access'}).click();
+ await page.waitForURL(origin+'/request-access');
+ await page.getByLabel('Email address').fill('pastor@shared.test');
+ await click('Request access');
+ await page.getByText(/Request received/).waitFor();
+ assert.equal(messages.at(-1).To[0].Email,'admin@shared.test');
+ await page.locator('header').getByRole('link',{name:'Sign in'}).click();
+ await page.waitForURL(origin+'/login');
  await page.getByLabel('Email address').fill('admin@shared.test');
  await click('Send sign-in code');
  await page.getByLabel('Email code').waitFor();
@@ -535,10 +367,9 @@ try {
  await page.waitForURL(origin+'/inbox');
  await page.getByRole('link',{name:'Projects',exact:true}).click();
  await page.waitForURL(origin+'/projects');
- await page.goto(origin,{waitUntil:'networkidle'});
- await homeSignIn.click();
+ await page.goto(origin+'/login',{waitUntil:'networkidle'});
  await page.waitForURL(origin+'/inbox');
- assert.ok(await session()===originalSession, 'navigating through Organizations must keep the session');
+ assert.ok(await session()===originalSession, 'returning via login must keep the session');
  assert.equal(messages.length,2);
  await openSettings('Site settings');
  await page.getByText('pastor@shared.test',{exact:true}).waitFor();
@@ -590,7 +421,7 @@ try {
  await page.waitForLoadState('networkidle');
  await page.setViewportSize({width:390,height:900});
  await page.goto(messages.at(-1).Text.split('\n')[2],{waitUntil:'networkidle'});
- await checkMarketing();
+ await checkPublicPage();
  await page.getByLabel('Email address').fill('volunteer@elsewhere.test');
  await click('Send sign-in code');
  await page.getByLabel('Email code').waitFor();
@@ -615,7 +446,7 @@ try {
  await page.getByText('Sunday website',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'New project'}).count(),0);
  assert.deepEqual(errors,[]);
- console.log('PASS browser: homepage pins and responsive widths, public style guide, organization navigation, session resume, magic link, create, admin settings, branding, invite, logout, mobile code and join.');
+ console.log('PASS browser: request access, login, responsive changelog, organization navigation, session resume, magic link, create, admin settings, branding, invite, logout, mobile code and join.');
 } finally {
  await browser?.close();
  if (app.exitCode===null) { const done=new Promise(resolve=>app.once('exit',resolve)); app.kill('SIGTERM'); await done; }

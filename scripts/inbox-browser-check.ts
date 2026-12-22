@@ -19,7 +19,7 @@ try {
  const auth=(await store.consumeLogin(await store.issueLogin('admin@example.test'),'admin@example.test'))!;
  const project=await store.createProject(auth.user,{name:'Alpha'});
  const other=await store.createProject(auth.user,{name:'Beta'});
- await store.setVisitorFeedback(auth.user,String(other._id),true);
+ await store.updateProject(auth.user,String(other._id),{visitorFeedback:true,shareWebsiteIssues:true});
  for(const [p,title,status] of [[project,'Open Alpha','open'],[project,'Resolved Alpha','resolved'],[other,'Open Beta','open']] as const){const r=await store.createReport(auth.user,{projectId:String(p._id),title,page:'https://example.test',environment:'staging'});await store.updateReport(auth.user,String(r._id),{status,assigneeId:String(auth.user._id)});}
  app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5191','--strictPort'],{env:{...process.env,NODE_ENV:'development',MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'inbox_check',APP_ORIGIN:origin,ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:['ignore','ignore','inherit']});
  let ready=false;
@@ -136,6 +136,8 @@ try {
  await review.waitFor({state:'hidden'});
  const guide=await store.createReviewRequest(auth.user,{projectId:String(project._id),pages:['https://example.test'],recipients:['reviewer@example.test']});
  assert.equal(await pageOverflow(), initialOverflow);
+ // Saving filters and reloading the inbox both fetch a fresh unread count.
+ await pollBadge(7);
  await page.getByRole('button',{name:/Profile menu for/}).click();
  await page.getByRole('menuitem',{name:'Organization settings'}).click();
  await page.getByRole('link',{name:'Notifications (7 unread)'}).waitFor({timeout:5000});
@@ -156,13 +158,16 @@ try {
  assert.ok(await store.invitation(guide.token));
  assert.doesNotMatch(await page.locator('body').innerText(), /extension|browser devices/i);
  await page.getByRole('link',{name:'Appearance', exact:true}).click();
- await page.getByRole('radio',{name:'Dark'}).click();
+ await page.getByRole('radio',{name:'Auto'}).press('ArrowRight');
+ const darkChoice=page.getByRole('radio',{name:'Dark',checked:true});
+ await darkChoice.waitFor();
+ assert.equal(await darkChoice.evaluate((button:Element)=>document.activeElement===button),true);
  assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), 'dark');
  const darkInk=await page.locator('.dashboard').evaluate((element:Element)=>getComputedStyle(element).color);
- await page.goto(origin+'/style-guide');
+ await page.goto(origin+'/changelog');
  await page.waitForLoadState('networkidle');
- await page.locator('[aria-label="Dark theme"][aria-pressed="true"]').waitFor();
- assert.equal(await page.locator('[data-token="fn-ink"]').evaluate((element:Element) => getComputedStyle(element).backgroundColor), darkInk);
+ await page.getByRole('button',{name:'Dark theme',pressed:true}).waitFor();
+ assert.equal(await page.locator('.changelog-page').evaluate((element:Element) => getComputedStyle(element).color), darkInk);
  await page.getByRole('button',{name:'Light theme', exact:true}).click();
  await page.goto(origin+'/settings/appearance');
  await page.getByRole('radio',{name:'Light', checked:true}).waitFor();
@@ -312,7 +317,9 @@ try {
  await page.locator('.assignee-trigger').click();
  const combo=page.getByRole('combobox',{name:'Search assignees'});
  await combo.press('ArrowUp');
- assert.equal(await combo.getAttribute('aria-activedescendant'),'assignee-option-10');
+ const lastOptionId=await page.locator('.assignee-options [role="option"]').last().getAttribute('id');
+ assert.ok(lastOptionId);
+ assert.equal(await combo.getAttribute('aria-activedescendant'),lastOptionId);
  await page.waitForFunction(()=>{
   const menu=document.querySelector('.assignee-options')!;
   const last=menu.querySelector('.active')!;

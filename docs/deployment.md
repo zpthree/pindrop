@@ -21,7 +21,8 @@ Use a host with Docker Compose and either [Cloudflare Tunnel](#cloudflare-tunnel
 | `BILLING_ADAPTER` | Optional path or package specifier for an external runtime billing plugin implementing `BillingAdapter`. Leave blank for standard approval-only self-hosting. |
 | `CHROME_EXTENSION_IDS` | Optional comma-separated 32-character Chrome extension IDs allowed to sign in and call the API. Leave blank to keep extension sign-in disabled. |
 | `APP_PORT` | Compose host port, default `3000`. For example, `APP_PORT=8080` publishes the app at `127.0.0.1:8080`. The container still listens on port 3000. |
-| `XFF_DEPTH` | Compose sets `ADDRESS_HEADER=x-forwarded-for`. The default depth of `1` uses the rightmost address for per-client rate limits. If multiple trusted proxies append addresses, set the depth to the number of trusted hops. The edge proxy must discard incoming client-supplied values. |
+| `ADDRESS_HEADER` | Compose defaults to `x-forwarded-for`. For Cloudflare Tunnel, set `cf-connecting-ip`. |
+| `XFF_DEPTH` | Applies only to `x-forwarded-for`. The default depth of `1` uses the rightmost address for per-client rate limits. If multiple trusted proxies append addresses, set the depth to the number of trusted hops. The edge proxy must discard incoming client-supplied values. |
 | `AUTH_CODE_SECRET` | Generate at least 32 random bytes in a password manager or secret store. Use the same private value on every instance. Rotation invalidates outstanding codes. |
 | `BOOTSTRAP_ADMIN_EMAIL` | The site owner. This address claims the original organization's first admin role once. To approve requests it must remain an admin of that organization. Changing this value does not grant membership or the admin role. |
 | `ACCESS_REQUEST_EMAIL` | Optional notification inbox. Defaults to `BOOTSTRAP_ADMIN_EMAIL`. Receiving notifications grants no approval rights. |
@@ -39,7 +40,7 @@ Admins can set email defaults for mentions and assignments in **Organization set
 
 ### Cloudflare Tunnel
 
-Set `CLOUDFLARE_TUNNEL_TOKEN` in the production `.env` to your [Cloudflare tunnel token](https://developers.cloudflare.com/tunnel/reference/tunnel-tokens/). In the Cloudflare dashboard, route the hostname from `APP_ORIGIN` to `http://portal:3000`. This internal address stays the same even if you change `APP_PORT`.
+Set `CLOUDFLARE_TUNNEL_TOKEN` in the production `.env` to your [Cloudflare tunnel token](https://developers.cloudflare.com/tunnel/reference/tunnel-tokens/). Set `ADDRESS_HEADER=cf-connecting-ip` so per-client rate limits use the visitor address supplied by Cloudflare. Keep the portal accessible only through the tunnel to prevent clients from supplying this header directly. In the Cloudflare dashboard, route the hostname from `APP_ORIGIN` to `http://portal:3000`. This internal address stays the same even if you change `APP_PORT`.
 
 Run `docker compose up -d --build` and check `docker compose logs --tail=50 cloudflared` for registered connections. Leaving the token blank disables the connector.
 
@@ -80,7 +81,7 @@ Provide the settings above as environment variables. Also set `NODE_ENV=producti
 
 - Back up MongoDB and test restoring it. Monitor database growth and mail failures. Configure database authentication, encryption, and network access for your environment.
 - Set a retention policy for reports, screenshots, uploads, and visitor addresses. There is no automatic removal of old uploads, total storage quota, or built-in malware scanner.
-- Check what the public homepage, privacy policy, terms, and extension contact information say about your deployment. Review which routes your proxy exposes. The visitor widget, review guides, and hosted chat integrations must be reachable by their intended users.
+- If you set `SITE_ORIGIN`, check that its privacy policy and terms describe your deployment. Review which routes your proxy exposes. The visitor widget, review guides, and hosted chat integrations must be reachable by their intended users.
 - Review [security and privacy](../SECURITY.md) and [integration settings](integrations.md). Keep the private development server off public networks.
 
 ## Staging with Mailpit
@@ -128,7 +129,7 @@ db.organizations.aggregate([
 ```
 
 1. Resolve duplicate memberships in the previous version. Give each organization its own admin before removing extra memberships. Conflicts stop initialization and leave the rosters intact.
-2. Stop old app instances. Keep the database, bootstrap address, and authentication secret unchanged. Only when migrating a database that predates organizations, keep the old `ALLOWED_EMAIL_DOMAINS` value for the first start to restore the original roster. Check where homepage requests should go and set `ACCESS_REQUEST_EMAIL` if needed.
+2. Stop old app instances. Keep the database, bootstrap address, and authentication secret unchanged. Only when migrating a database that predates organizations, keep the old `ALLOWED_EMAIL_DOMAINS` value for the first start to restore the original roster. Set `ACCESS_REQUEST_EMAIL` if notifications from `/request-access` should go to a different inbox.
 3. Rebuild and start the new app. On first database access it assigns previously unscoped records to the original organization. Existing IDs, feedback numbers, screenshots, links, and branding are preserved. The migration can resume after interruption.
 4. Review **Organization settings → Members & invitations**. The initial roster includes legacy admins and verified accounts from the previously allowed domains. Guest contacts and external reviewers stay outside the workspace. Invite anyone missing and check the name under **General**.
 

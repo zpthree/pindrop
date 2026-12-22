@@ -107,7 +107,7 @@
 <section id="branding" class="settings-section" aria-labelledby="branding-heading">
  <h1 id="branding-heading">White-labeling</h1>
  {#if user.role === 'admin'}
-  <p class="section-lead">Customize the app name, color, logo and favicon for this organization. The homepage and sign-in screen always use pindrop branding.</p>
+  <p class="section-lead">Customize the app name, color, logo and favicon for this organization. The shared sign-in and access request pages always use pindrop branding.</p>
 
   <div class="settings-form-wide">
    <div

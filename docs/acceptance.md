@@ -1,6 +1,6 @@
 # Implementation acceptance evidence
 
-Actual commands and observed outcomes from the bounded implementation run on 2026-11-04. No simulated results.
+> **Archive** — This historical verification log records commands and observed results from 2026-11-04. Some routes, tools, and workflows have changed since that run.
 
 | Increment | RED observed | GREEN observed |
 | --- | --- | --- |

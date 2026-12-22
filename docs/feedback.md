@@ -11,7 +11,7 @@ In **Organization settings → Members & invitations**, invite a teammate by ema
 
 Each account can belong to one organization. Use separate organizations for teams that need separate inboxes. **Projects → Manage members** edits the project's contact list. Organization membership controls inbox access.
 
-To rename your organization, open **Organization settings → General**. **White-labeling** changes the workspace name, color, logo, and favicon. The public homepage and sign-in page keep the pindrop brand.
+To rename your organization, open **Organization settings → General**. **White-labeling** changes the workspace name, color, logo, and favicon. The shared sign-in and access request pages keep the pindrop brand.
 
 Save the full page URL on the report. pindrop ignores the fragment after `#` when matching pages, but keeps query strings and their order. Check URLs and screenshots for private information before submitting.
 
@@ -21,11 +21,11 @@ Save the full page URL on the report. pindrop ignores the fragment after `#` whe
 2. Select **Copy embed code** and add the script to the HTML of your website. Set the `environment` query parameter on the script `src` (for example `?environment=staging`) to tag reports from non-production deployments; omitting it defaults to `production`.
 3. Visit that site, open the feedback button, and send a test note. Check **All feedback** for the report.
 
-Visitors supply a summary and can optionally add an email address, their name, details, a pin, and a screenshot. The form remembers their email and name in browser storage when available. Visitor addresses are unverified. Visitors cannot browse the inbox or be assigned reports.
+Visitors supply a summary and can add details, a pin, and a screenshot. Email is optional unless the project requires it. The form remembers the email address in browser storage when available. Visitor addresses are unverified. Visitors cannot browse the inbox or be assigned reports.
 
 The widget’s **Issues** view groups open public summaries by website and path, ignoring query strings. It opens the current page first, and selecting an issue jumps to that page or pinned spot on the site. Use **Show pins** / **Hide pins** in the widget to display or hide pinned issues on the current page, and click any pin on the page to open its issue thread and post comments or replies. New widget submissions appear automatically. The widget does not list review feedback or local files, and keeps screenshots and contact fields private.
 
-In **Projects → Visitor feedback**, admins can turn on **Require email in the feedback widget** (unchecked by default for new and existing projects) and publish all other open website issues and threads in the widget (checked by default for new projects and unchecked for existing projects). Check summaries, details, comments, and paths for sensitive information before enabling sharing. Turning off visitor feedback hides the list and threads.
+In **Projects → Visitor feedback**, admins can turn on **Require email in the feedback widget** (unchecked by default for new and existing projects) and publish all other open website issues and threads in the widget (off by default). Check summaries, details, comments, and paths for sensitive information before enabling sharing. Turning off visitor feedback hides the list and threads.
 
 Visitors must be able to reach the widget script and feedback form through your proxy. The site's content security policy must allow scripts and frames from your pindrop origin. Disabling visitor feedback stops public widget submissions. Review guides remain active until revoked or expired.
 

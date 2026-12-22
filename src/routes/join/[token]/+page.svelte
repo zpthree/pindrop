@@ -136,7 +136,7 @@
        <li>Leave feedback directly on the page or file.</li>
        <li>Write a summary, add any useful details, and send it to the team.</li>
       </ol>
-      <p>No account is required. Your name is optional.</p>
+      <p>No account is required.</p>
      </section>
     {:else}
      <p>Website feedback is unavailable for this guide. Ask the project owner for a new link.</p>
