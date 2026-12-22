@@ -4,7 +4,6 @@
 
  export let proofId: string;
  export let projectId: string;
- export let organizationId: string;
  export let fileId: string;
  export let name: string;
  export let history: ProofFileRevision[] = [];
@@ -37,7 +36,7 @@
  </button>
  {#if open}
   <RevisionDialog
-   {proofId} {projectId} {organizationId} {fileId} {name} {history}
+   {proofId} {projectId} {fileId} {name} {history}
    {canUpload} canRevise={canRevise && current} {onSaved} onClose={() => open = false}
   />
  {/if}

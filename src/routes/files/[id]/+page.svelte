@@ -64,9 +64,9 @@
  onRetryMedia={() => (retrySeq += 1)}
 >
  {#snippet headerMeta()}
-  {#if data.mode === 'workspace' && data.proof && data.user && data.organization}
+  {#if data.mode === 'workspace' && data.proof && data.user}
    <ProofFileRevisions
-    proofId={data.proof._id} projectId={file.projectId} organizationId={data.organization.id}
+    proofId={data.proof._id} projectId={file.projectId}
     fileId={file._id} name={file.name} history={data.history}
     canRevise={data.canRevise && !data.user.guest} canUpload={data.user.role === 'admin'}
    />

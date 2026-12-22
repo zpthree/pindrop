@@ -22,10 +22,6 @@ test('feedback numbers survive inserts, sorting, deletions and restarts; concurr
   await db.collection('reports').deleteOne({feedbackNumber:14});await store.init();
   assert.equal((await store.createReport(user,input)).feedbackNumber,15);
   assert.equal((await store.createReport(user,{...input,page:'https://example.test/b'})).feedbackNumber,1);
-  const fileId=String(new ObjectId()),page='https://example.test/file';
-  await db.collection('reports').insertOne({organizationId:String(new ObjectId()),projectId:input.projectId,
-   page,fileFeedback:{fileId},feedbackNumber:90});
-  assert.equal(await store['nextFileFeedbackNumber'](input.projectId,fileId,page),1);
   const list=await store.reports(new URLSearchParams({projectId:input.projectId,page:input.page}));assert.equal(list.find(report=>String(report._id)===String(first._id))?.feedbackNumber,1);
   await store.updateReport(user,String(first._id),{feedbackNumber:99,status:'resolved'});assert.equal((await store.detail(String(first._id))).report.feedbackNumber,1);
  }finally{await client.close();await mongo.stop();}

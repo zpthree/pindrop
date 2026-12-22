@@ -29,9 +29,6 @@
      <span>Proofs</span>
      {#if proofsTotal > 0}<b class="nav-count">{proofsTotal}</b>{/if}
     </a>
-    <a href="/folders" class:active={view === 'folders'} aria-current={view === 'folders' ? 'page' : undefined}>
-     <span>Files</span>
-    </a>
     <a href="/projects" class:active={view === 'projects'} aria-current={view === 'projects' ? 'page' : undefined}>
      <span>Projects</span>
     </a>

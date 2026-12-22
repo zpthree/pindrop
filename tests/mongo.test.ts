@@ -59,9 +59,6 @@ test('real Mongo: atomic magic links, expiry, hashed sessions and explicit admin
  await assert.rejects(store.rate('race-bucket',10,86400_000),{status:429});
  const project=await store.createProject(auth.user,{name:'Concurrent feedback'});
  const id=String(project._id);
- const badSearch=new URLSearchParams('q=a%00b');
- await assert.rejects(store.projectFiles(id,badSearch),{status:400});
- await assert.rejects(store.listFolderConnections(badSearch),{status:400});
  const proof=await store.createProof(auth.user,{projectId:id,title:'Search',pages:['https://example.test/']});
  await assert.rejects(store.proofRevisionChoices(auth.user,String(proof._id),'a\0b'),{status:400});
  await store.setVisitorFeedback(auth.user,id,true);

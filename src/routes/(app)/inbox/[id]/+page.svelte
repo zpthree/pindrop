@@ -49,13 +49,9 @@
  $: parentProof = data.detail.parentProof || null;
  $: fileFeedback = selected.fileFeedback || null;
  $: uploadId = fileFeedback?.source === 'upload' ? fileFeedback.fileId : proofUploadId(selected.page, $pageUrl.origin);
- $: localFileFeedback = fileFeedback && fileFeedback.source !== 'upload' ? fileFeedback : null;
- $: fileContext = data.detail.fileContext || null;
- $: fileViewerHref = localFileFeedback
-  ? fileViewerUrl(localFileFeedback.fileId, { pinId: selected._id })
-  : uploadId
-    ? fileViewerUrl(uploadId, { source: 'upload', pinId: selected._id, proofId: selected.proofId || undefined })
-    : '';
+ $: fileViewerHref = uploadId
+  ? fileViewerUrl(uploadId, { pinId: selected._id, proofId: selected.proofId || undefined })
+  : '';
  $: isLegacyFile = !fileViewerHref && selected.page.startsWith('file:');
  $: isFile = Boolean(fileViewerHref || isLegacyFile);
  $: widgetEnabled = projects.find((item: Item) => item._id === selected.projectId)?.visitorFeedback === true;
@@ -302,12 +298,9 @@
      {#if fileFeedback}
       <div class="folder-file-context">
        <div class="folder-file-row">
-        <code>{fileContext?.relativePath || fileFeedback.relativePath}</code>
+        <code>{fileFeedback.relativePath}</code>
         {#if parentProof?.fileRevision}
          <span class="badge environment">Revision {parentProof.fileRevision} of {parentProof.revisionCount}</span>
-        {/if}
-        {#if localFileFeedback && (!parentProof?.fileRevision || fileContext?.currentRevision > 1)}
-         <span class="badge environment">Pinned on {parentProof?.fileRevision ? 'local v' : 'v'}{fileFeedback.revisionNumber ?? 1}</span>
         {/if}
         {#if fileFeedback.pin?.pageNumber}
          <span class="badge environment">Page {fileFeedback.pin.pageNumber}</span>
@@ -321,13 +314,6 @@
          </span>
         {/if}
        </div>
-       {#if fileContext?.status === 'deleted'}
-        <small class="folder-file-drift">This file was deleted from the connected folder. Original feedback and revision metadata are preserved.</small>
-       {:else if fileContext && fileContext.relativePath !== fileFeedback.relativePath}
-        <small class="folder-file-drift">Renamed from <code>{fileFeedback.relativePath}</code> to <code>{fileContext.relativePath}</code>.</small>
-       {:else if fileContext && fileContext.currentRevision > (fileFeedback.revisionNumber ?? 1)}
-        <small class="folder-file-drift">File has been updated to v{fileContext.currentRevision} since this pin was created.</small>
-       {/if}
       </div>
      {:else if !issueUrl && !isFile}
       <div class="location-block">
@@ -1186,8 +1172,5 @@
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
- }
- .folder-file-drift {
-  color: var(--fn-warning-ink);
  }
 </style>

@@ -14,8 +14,7 @@
   if (!channel) return;
   channel.onmessage = () => {
    const route = page.route.id;
-   if (route === '/oauth/authorize' || (route === '/files/[id]' && page.data.account) ||
-       (route === '/join/[token]' && page.data.connectedFiles?.length)) {
+   if (route === '/oauth/authorize' || (route === '/files/[id]' && page.data.account)) {
     // Discard drafts and private previews before the new session loads.
     document.body.replaceChildren();
     location.replace(location.href);

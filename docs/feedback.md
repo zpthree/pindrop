@@ -40,29 +40,22 @@ Admins can select **Request review** from **All feedback** or a project's action
 
 Each emailed link includes the recipient's email to prefill the form. When visitor feedback is enabled for the project, website links in review emails, review guides, proofs, and inbox reports also include the reviewer's or signed-in member's email in the URL fragment so the widget can prefill it. **Copy review link** includes the address for a single reviewer and omits it for multiple reviewers. Anyone who receives a working link can view the uploaded files and submit feedback. For PDFs, include the page number in the note.
 
-For files on a shared drive, open the proof and select **Request review**. The guide automatically shows the current revision if the reviewer has already connected that file or folder to the proof in the same browser profile. The browser needs its own read access even when the drive is mounted.
-
-The guide uses the same notices as the proof. **Local copy not connected** means the browser couldn’t find a matching copy. If you see **Permission needed**, select **Grant access** to renew read access. If you see **Drive disconnected**, reconnect the drive and select **Retry**.
-
-Connected files stay on the drive. The browser sends the reviewer’s feedback, a file fingerprint and any pin coordinates without uploading the file or a screenshot.
-
 Revoke a link under **Organization settings → Review guides**. Removing a teammate does not revoke a shared link. Removing an upload from a draft or letting a guide expire leaves the stored file in MongoDB.
 
 ## Add a file revision
 
-In **Pages & files** on an open proof, select **Add revision** beside an upload or connected file. You can also do this in the file viewer. If the file already has revisions, select its revision number.
+In **Pages & files** on an open proof, select **Add revision** beside an uploaded file. You can also do this in the file viewer. If the file already has revisions, select its revision number.
 
-- **Choose existing file** groups another file on the proof with the original. Admins can also search uploads from the same project.
+- **Choose existing file** groups another uploaded file on the proof with the original. Admins can also search uploads from the same project.
 - **Upload revision** lets an admin upload a new image or PDF up to 10 MiB. The filename can change.
-- **Connect local file** uses a file on your computer or shared drive without uploading it. This requires a browser with file picker access, such as Chrome or Edge.
 
-Confirm the new revision. The proof shows the latest file and counts issues across all its revisions. Select the revision number to open an earlier file. Connected files still need to be available on your drive for a preview. Changes at the same path continue to appear in the local file's version menu.
+Confirm the new revision. The proof shows the latest file and counts issues across all its revisions. Select the revision number to open an earlier file.
 
 The **Feedback** sidebar defaults to **All comments**. Each thread shows its revision number. Expand a thread to read or reply while keeping the current file on screen. Choose **See in revision** to open the original file with that thread selected. Only pins for the open file appear on the preview.
 
 Choose **Current revision** to see just the threads on the file you’re viewing, even when you open an earlier revision. **Show resolved** works with either filter.
 
-Active review guides show only the latest revision for this file. Choosing a local revision removes the previous upload from those guides. The new revision appears automatically in browsers that already have access to the connected copy.
+Active review guides show only the latest revision for this file.
 
 ### Update a screenshot from another revision
 

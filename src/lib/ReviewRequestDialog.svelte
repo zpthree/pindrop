@@ -12,7 +12,7 @@
  import { defaultReviewHours, reviewExpiry, type ReviewHours } from './review-duration';
  export let projects: Project[];
  export let initialProject='';
- export let proof: { _id: string; projectId: string; title: string; notes?: string; pages: string[]; fileLabels?: Record<string, string>; connectedFileCount?: number } | null = null;
+ export let proof: { _id: string; projectId: string; title: string; notes?: string; pages: string[]; fileLabels?: Record<string, string> } | null = null;
  export let onClose:()=>void;
  export let onSent:()=>void;
  let projectId=proof?.projectId||initialProject||projects[0]?._id||'',title=proof?.title||'',pages='',recipients='',notes=proof?.notes||'',hours:ReviewHours=defaultReviewHours,busy=false,error='';
@@ -23,13 +23,12 @@
  $: projectUploads = uploads.filter(file => file.projectId === projectId);
  $: reviewUrls = pages.split('\n').map(reviewTarget).filter(Boolean);
  $: proofUploadIds = (proof?.pages ?? []).map(p => proofUploadId(p, page.url.origin));
- $: connectedFileCount = proof?.connectedFileCount ?? 0;
  $: filesOnly = proof ? proofUploadIds.every(Boolean) : (!reviewUrls.length && projectUploads.length > 0);
  $: pageList = proof ? proof.pages : [
   ...reviewUrls,
   ...projectUploads.map(file => file.page)
  ];
- $: itemCount = pageList.length + connectedFileCount;
+ $: itemCount = pageList.length;
  $: previewPageLabels = proof
   ? proof.pages.map((p, index) => {
    const id = proofUploadIds[index];
@@ -52,7 +51,6 @@
   reviewUrl: '',
   expiresAt: reviewExpiry(hours)?.toISOString() ?? null,
   uploadedFiles: proof ? proofUploadIds.some(Boolean) : projectUploads.length > 0,
-  connectedFiles: connectedFileCount > 0,
   filesOnly
  }, true) : '';
 
@@ -87,9 +85,6 @@
  {:else}
   {#if proof}
    <p>Send reviewers a review guide for <strong>{proof.title}</strong> ({itemCount} {itemCount === 1 ? 'item' : 'items'} in {project?.name || 'this project'}).</p>
-   {#if connectedFileCount}
-    <p class="info">Connected files appear automatically if the reviewer’s browser already has access to the current copy on the shared drive. These files are never uploaded.</p>
-   {/if}
   {:else}
    <p>Upload images or PDFs, or send reviewers a list of pages. A proof will be created automatically to track feedback and sign-off.</p>
   {/if}

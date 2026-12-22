@@ -60,13 +60,6 @@
  import { selectArea, type PinPosition } from '#lib/pin-selection.ts';
  import { fileViewerUrl, formatFileSize, formatTimestamp, type FilePin, type ProofFileRevision } from '#lib/file-feedback.ts';
  import { mediaDescriptor } from '#lib/files/registry.ts';
- import {
-  createOfflineId,
-  isOfflineId,
-  defaultSyncExecutor,
-  isTransientConnectivityError,
-  type PendingFeedbackItem
- } from '#lib/files/offline-queue.ts';
  import PdfPage from '#lib/files/components/PdfPage.svelte';
  import { createPdfLoadTask, encodeCanvasScreenshot } from './media.ts';
  import {
@@ -75,8 +68,6 @@
   commentCountFor,
   commentThreadsFor,
   feedbackFileId,
-  pendingCommentsFor,
-  pendingThreadRootId,
   reportRecordFor,
   resolveBlockReasonFor,
   type ViewerFile,
@@ -100,9 +91,6 @@
  export let users: Record<string, any>[] = [];
  export let mentionable: Record<string, any>[] = [];
  export let initialPinId = '';
- export let versionFilter = 'all';
- export let pendingItems: PendingFeedbackItem[] = [];
- export let syncingPending = false;
  export let externalError = '';
 
  // Optional Svelte 5 snippets for host-specific chrome
@@ -110,14 +98,7 @@
  export let headerActions: Snippet | undefined = undefined;
  export let unavailable: Snippet | undefined = undefined;
 
- // Optional host callbacks (offline queueing, metadata syncing, media retry)
- export let onQueueCreate: ((id: string, payload: Record<string, any>, lastError: string) => Promise<void>) | null = null;
- export let onQueueUpdate: ((reportId: string, values: Record<string, unknown>, lastError: string) => Promise<void>) | null = null;
- export let onQueueComment: ((reportId: string, payload: { body: string; replyToId?: string; clientMutationId: string }, lastError?: string) => Promise<void>) | null = null;
- export let onDiscardPending: ((item: PendingFeedbackItem) => Promise<void>) | null = null;
- export let onRetryPendingSync: ((includeFailed: boolean) => Promise<void>) | null = null;
- export let onPdfLoaded: ((pageCount: number) => void) | null = null;
- export let onImageLoaded: ((width: number, height: number) => void) | null = null;
+ // Optional host callbacks (media retry, refresh)
  export let onRetryMedia: (() => void) | null = null;
  export let onRefresh: (() => Promise<void>) | null = null;
 
@@ -218,7 +199,6 @@
   pageNumber = zoom = 1;
   pageInputFocused = placing = busy = reviewSending = mediaLoading = headerStuck = false;
   showResolved = currentRevisionOnly = separateIssue = requireChanges = false;
-  versionFilter = 'all';
   commentsVisible = true;
   draft = replyingTo = null;
   screenshotNotice = reportNotice = replyNotice = null;
@@ -238,7 +218,6 @@
  $: descriptor = mediaDescriptor(file.mediaKind);
  $: effectiveTheme = $theme === 'system' ? (systemDark ? 'dark' : 'light') : $theme;
  $: isMediaReady = mediaSource.status === 'ready' && !mediaError;
- $: isUpload = file.source === 'upload';
  $: isReviewMode = mode === 'review';
  $: breadcrumbItems = breadcrumbs.length
   ? breadcrumbs
@@ -272,16 +251,12 @@
  $: effectiveReports = isReviewMode ? sessionReports : reports;
  $: revisionByFile = new Map(history.map((revision) => [revision.fileId, revision]));
  $: openRevision = revisionByFile.get(file._id);
- $: currentOnly = currentRevisionOnly || versionFilter !== 'all';
- $: scopedReports = isReviewMode || !currentOnly
+ $: scopedReports = isReviewMode || !currentRevisionOnly
   ? effectiveReports
-  : effectiveReports.filter((r) =>
-     feedbackFileId(r, file._id) === file._id &&
-     (versionFilter === 'all' || String(r.fileFeedback?.revisionNumber ?? 1) === versionFilter)
-    );
+  : effectiveReports.filter((r) => feedbackFileId(r, file._id) === file._id);
  $: resolvedCount = scopedReports.filter((r) => r.status === 'resolved').length;
  $: visibleReports = isReviewMode || showResolved ? scopedReports : scopedReports.filter((r) => r.status !== 'resolved');
- $: if (currentOnly && selectedId && effectiveReports.some((r) => r._id === selectedId)
+ $: if (currentRevisionOnly && selectedId && effectiveReports.some((r) => r._id === selectedId)
   && !scopedReports.some((r) => r._id === selectedId)) {
   setExpandedId('');
  }
@@ -299,7 +274,6 @@
   : detailsById[selectedId]?.report ?? null;
  $: assignableUsers = users.filter((u) => !u.reviewer);
  $: activeMemberIds = new Set(assignableUsers.filter((u) => !u.guest).map((u) => u._id));
- $: pendingForFile = pendingItems.filter((i) => i.fileId === file._id || (!currentOnly && revisionByFile.has(i.fileId)));
 
  $: if (mounted) {
   if (mediaSource.status === 'ready') {
@@ -322,7 +296,6 @@
 
  function filterRevisions(current: boolean) {
   currentRevisionOnly = current;
-  versionFilter = 'all';
   followConnector(320);
  }
 
@@ -531,7 +504,6 @@
     zoomMode = 'page';
     const initialZoom = computeFitScale('page');
     if (initialZoom !== null) zoom = initialZoom;
-    onPdfLoaded?.(loadedDoc.numPages);
    } else if (file.mediaKind === 'image' || file.mediaKind === 'video' || file.mediaKind === 'audio') {
     activeMediaUrl = source.mediaUrl || '';
    }
@@ -782,7 +754,6 @@
    zoomMode = null;
    zoom = 1;
   }
-  if (img.naturalWidth > 0 && img.naturalHeight > 0) onImageLoaded?.(img.naturalWidth, img.naturalHeight);
   await tick();
   if (!destroyed && img === imgEl) await applyInitialPinIfNeeded();
  }
@@ -837,8 +808,29 @@
   return undefined;
  }
 
+ function createMutationId(prefix: string): string {
+  const rand = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+   ? crypto.randomUUID()
+   : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  return `viewer:${prefix}:${rand}`;
+ }
+
+ async function viewerApi(path: string, method: 'POST' | 'PATCH', body: Record<string, unknown>) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (account) headers['X-Feedback-Account'] = account;
+  const res = await fetch('/api/' + path, {
+   method,
+   headers,
+   credentials: 'same-origin',
+   body: JSON.stringify(body)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data as { error?: string }).error || `Request failed (${res.status})`);
+  return data;
+ }
+
  async function updateSelectedScreenshot(report: Record<string, any>, undoVersion?: number) {
-  if (busy || !report.fileFeedback || isOfflineId(report._id) || isReviewMode || !user || user.guest) return;
+  if (busy || !report.fileFeedback || isReviewMode || !user || user.guest) return;
   const startedFileId = file._id;
   const originalId = report.fileFeedback.fileId;
   const sameFile = originalId === file._id;
@@ -854,8 +846,7 @@
     : 'Wait for this file to finish loading before updating the screenshot.';
    return;
   }
-  const sameVersion = isUpload || report.fileFeedback.fingerprint === file.currentFingerprint;
-  const screenshotPin = descriptor.supportsSpatialPins && sameVersion && pin
+  const screenshotPin = descriptor.supportsSpatialPins && pin
    ? { x: pin.x, y: pin.y, width: pin.width, height: pin.height }
    : undefined;
   const screenshotSource = openRevision
@@ -890,7 +881,7 @@
   busy = true;
   error = '';
   notice = '';
-  const clientMutationId = createOfflineId('report');
+  const clientMutationId = createMutationId('report');
   const screenshot = captureScreenshotForPin(draft);
   const screenshotPin = screenshot && descriptor.supportsSpatialPins
    ? {
@@ -901,19 +892,11 @@
        : {})
      }
    : undefined;
-  const fileFeedback = isUpload
-   ? {
-      source: 'upload' as const,
-      fileId: file._id,
-      pin: draft
-     }
-   : {
-      fileId: file._id,
-      relativePath: file.relativePath,
-      revisionNumber: file.currentRevision,
-      fingerprint: file.currentFingerprint,
-      pin: draft
-     };
+  const fileFeedback = {
+   source: 'upload' as const,
+   fileId: file._id,
+   pin: draft
+  };
   const payload = {
    projectId: file.projectId,
    ...(file.proofId ? { proofId: file.proofId } : {}),
@@ -925,29 +908,17 @@
    fileFeedback
   };
   try {
-   const result = await defaultSyncExecutor('reports', 'POST', payload, account);
+   const created = await viewerApi('reports', 'POST', payload);
    if (destroyed || file._id !== startedFileId) return;
-   if (result.ok) {
-    draft = null;
-    title = '';
-    description = '';
-    commentsVisible = true;
-    await refreshViewer();
-    if (destroyed || file._id !== startedFileId) return;
-    await selectReport(result.data, false, false);
-    if (destroyed || file._id !== startedFileId) return;
-    notice = 'Feedback saved.';
-   } else if (onQueueCreate && isTransientConnectivityError(new Error(result.error), result.status)) {
-    await onQueueCreate(clientMutationId, payload, result.error);
-    if (destroyed || file._id !== startedFileId) return;
-    draft = null;
-    title = '';
-    description = '';
-    commentsVisible = true;
-    notice = 'Offline — feedback saved locally and will sync automatically when online.';
-   } else {
-    throw new Error(result.error);
-   }
+   draft = null;
+   title = '';
+   description = '';
+   commentsVisible = true;
+   await refreshViewer();
+   if (destroyed || file._id !== startedFileId) return;
+   await selectReport(created, false, false);
+   if (destroyed || file._id !== startedFileId) return;
+   notice = 'Feedback saved.';
   } catch (cause) {
    if (destroyed || file._id !== startedFileId) return;
    error = (cause as Error).message || 'Could not save feedback.';
@@ -957,7 +928,7 @@
  }
 
  export async function fetchReportDetail(reportId: string) {
-  if (!reportId || isOfflineId(reportId) || isReviewMode) return;
+  if (!reportId || isReviewMode) return;
   const seq = ++detailReqSeq;
   detailRequests.set(reportId, seq);
   loadingDetailId = reportId;
@@ -1020,10 +991,7 @@
    }
   }
 
-  const detailPromise =
-   isReviewMode || isOfflineId(report._id)
-    ? Promise.resolve()
-    : fetchReportDetail(report._id);
+  const detailPromise = isReviewMode ? Promise.resolve() : fetchReportDetail(report._id);
 
   await tick();
   if (!stillSelected()) return;
@@ -1052,25 +1020,17 @@
 
  async function updateReportById(report: Record<string, any>, values: Record<string, unknown>, select?: HTMLSelectElement) {
   if (select && report) select.value = report.status;
-  if (busy || !report || isOfflineId(report._id) || isReviewMode) return;
+  if (busy || !report || isReviewMode) return;
   const startedFileId = file._id;
   busy = true;
   error = '';
   try {
-   const res = await defaultSyncExecutor('reports/' + encodeURIComponent(report._id), 'PATCH', values, account);
+   await viewerApi('reports/' + encodeURIComponent(report._id), 'PATCH', values);
    if (destroyed || file._id !== startedFileId) return;
-   if (res.ok) {
-    if (values.status === 'resolved' && !showResolved && selectedId === report._id) {
-     setExpandedId('');
-    }
-    await Promise.all([fetchReportDetail(report._id), refreshViewer()]);
-   } else if (onQueueUpdate && isTransientConnectivityError(new Error(res.error), res.status)) {
-    await onQueueUpdate(report._id, values, res.error);
-    if (destroyed || file._id !== startedFileId) return;
-    reportNotice = { reportId: report._id, text: 'Update saved locally and will sync when online.' };
-   } else {
-    throw new Error(res.error);
+   if (values.status === 'resolved' && !showResolved && selectedId === report._id) {
+    setExpandedId('');
    }
+   await Promise.all([fetchReportDetail(report._id), refreshViewer()]);
   } catch (cause) {
    if (destroyed || file._id !== startedFileId) return;
    error = (cause as Error).message || 'Could not update feedback.';
@@ -1082,36 +1042,17 @@
  async function postCommentFor(report: Record<string, any>, body: string, replyToId?: string) {
   if (!report || isReviewMode) return;
   const startedFileId = file._id;
-  const payload = { body, replyToId, clientMutationId: createOfflineId('comment') };
-  if (isOfflineId(report._id)) {
-   if (onQueueComment) {
-    await onQueueComment(report._id, payload);
-    if (destroyed || file._id !== startedFileId) return;
-    replyNotice = { reportId: report._id, text: 'Reply queued locally.' };
-    followConnector(320);
-   }
-   return;
-  }
+  const payload = { body, replyToId, clientMutationId: createMutationId('comment') };
   replyNotice = null;
-  const res = await defaultSyncExecutor(`reports/${encodeURIComponent(report._id)}/comments`, 'POST', payload, account);
+  const created = await viewerApi(`reports/${encodeURIComponent(report._id)}/comments`, 'POST', payload);
   if (destroyed || file._id !== startedFileId) return;
-  if (res.ok) {
-   if (replyToId && replyingTo?.comment._id === replyToId) replyingTo = null;
-   await Promise.all([fetchReportDetail(report._id), refreshViewer()]);
+  if (replyToId && replyingTo?.comment._id === replyToId) replyingTo = null;
+  await Promise.all([fetchReportDetail(report._id), refreshViewer()]);
+  if (destroyed || file._id !== startedFileId) return;
+  if (created?._id) {
+   await tick();
    if (destroyed || file._id !== startedFileId) return;
-   if (res.data?._id) {
-    await tick();
-    if (destroyed || file._id !== startedFileId) return;
-    document.getElementById('comment-' + res.data._id)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-   }
-  } else if (onQueueComment && isTransientConnectivityError(new Error(res.error), res.status)) {
-   await onQueueComment(report._id, payload, res.error);
-   if (destroyed || file._id !== startedFileId) return;
-   if (replyToId && replyingTo?.comment._id === replyToId) replyingTo = null;
-   replyNotice = { reportId: report._id, text: 'Offline — reply saved locally and will sync automatically.' };
-   followConnector(320);
-  } else {
-   throw new Error(res.error);
+   document.getElementById('comment-' + created._id)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
  }
 
@@ -1121,7 +1062,7 @@
   reaction: CommentReactionKey,
   active: boolean
  ) {
-  if (!reportId || isOfflineId(reportId) || isReviewMode || !user) return;
+  if (!reportId || isReviewMode || !user) return;
   const commentId = comment._id;
   const key = commentId;
   if (reactionBusy[key]) return;
@@ -1633,7 +1574,7 @@
       reviewSending = true;
       if (draft) {
        formData.set('pin', JSON.stringify(draft));
-       const shot = isUpload && captureScreenshotForPin(draft);
+       const shot = captureScreenshotForPin(draft);
        if (shot) formData.set('screenshot', shot);
       } else {
        formData.delete('pin');
@@ -1641,7 +1582,7 @@
       }
       return async ({ update, result }) => {
        try {
-        await update({ reset: false, refreshAll: isUpload });
+        await update({ reset: false, refreshAll: true });
         if (result.type === 'success') {
          const payload = result.data as Record<string, any> | undefined;
          if (payload?.report?.fileFeedback?.pin) {
@@ -1661,11 +1602,6 @@
       };
      }}
     >
-     {#if !isUpload}
-      <input type="hidden" name="reviewKey" value={file._id} />
-      <input type="hidden" name="fingerprint" value={file.currentFingerprint} />
-      <small class="local-note">Your file stays on this device. Pins are sent without screenshots.</small>
-     {/if}
      {#if draft}
       <div class="pin-chip" role="status">
        <span>
@@ -1797,40 +1733,14 @@
 
     {#if history.length > 1}
      <div class="revision-filter" role="group" aria-label="Filter feedback by revision">
-      <button type="button" aria-pressed={!currentOnly} onclick={() => filterRevisions(false)}>All comments</button>
-      <button type="button" aria-pressed={currentOnly} onclick={() => filterRevisions(true)}>Current revision</button>
+      <button type="button" aria-pressed={!currentRevisionOnly} onclick={() => filterRevisions(false)}>All comments</button>
+      <button type="button" aria-pressed={currentRevisionOnly} onclick={() => filterRevisions(true)}>Current revision</button>
      </div>
-    {/if}
-
-    {#if pendingForFile.length > 0 && onRetryPendingSync}
-     <div class="offline-box">
-      <span>{pendingForFile.length} queued locally</span>
-      <button type="button" class="secondary" disabled={syncingPending} onclick={() => void onRetryPendingSync?.(true)}>
-       {syncingPending ? 'Syncing…' : 'Retry sync'}
-      </button>
-     </div>
-     {#each pendingForFile.filter(item => item.status === 'failed') as item (item.id)}
-      <div class="offline-box">
-       <span>{item.lastError || 'Could not sync feedback.'}</span>
-       <button type="button" class="secondary" disabled={syncingPending} onclick={() => void onDiscardPending?.(item)}>Discard</button>
-      </div>
-     {/each}
     {/if}
 
     {#if notice}<p class="notice" role="status">{notice}</p>{/if}
 
     {#if draft}
-     {#if !isUpload}
-      <small class="local-note">
-       {#if file.mediaKind === 'video'}
-        The original file stays local. Saved notes include a screenshot of the current video frame.
-       {:else if descriptor.supportsSpatialPins}
-        The original file stays local. Saved pins include a screenshot of the pinned page or image.
-       {:else}
-        The original file stays local. Feedback is saved to this workspace.
-       {/if}
-      </small>
-     {/if}
      <form class="draft-form" onsubmit={saveDraft}>
       <h3>
        {supportsPinMode ? 'New pin' : 'New note'}{#if draft.pageNumber} · Page {draft.pageNumber}{/if}{#if typeof draft.timestamp === 'number'} · {formatTimestamp(draft.timestamp)}{/if}
@@ -1853,7 +1763,6 @@
     {#snippet storyComment(
      entry: Record<string, any>,
      reportId: string,
-     isOffline: boolean,
      authors: Map<string, string>,
      nested: boolean
     )}
@@ -1881,7 +1790,7 @@
         mentions={entry.mentions || []}
        />
       </div>
-      {#if !isOffline && user}
+      {#if user}
        <div class="story-actions">
         <CommentReactions
          inline
@@ -1920,21 +1829,18 @@
       {@const isExpanded = selectedId === report._id}
       {@const revision = revisionByFile.get(feedbackFileId(report, file._id))}
       {@const onCurrentFile = !revision || revision.fileId === file._id}
-      {@const isOffline = isOfflineId(report._id)}
       {@const rec = reportRecordFor(report, detailsById)}
       {@const repThreads = commentThreadsFor(report, detailsById)}
       {@const repAuthors = commentAuthorsFor(report, detailsById)}
-      {@const repPendingComments = pendingCommentsFor(report._id, pendingItems)}
-      {@const repRootPending = repPendingComments.filter((p) => !pendingThreadRootId(p.payload.replyToId, report, detailsById))}
       {@const repMentionable = mentionableFor(report, detailsById)}
       {@const repAssigneeIds = assigneeIds(rec)}
       {@const repRequiredIds = requiredApproverIds(rec)}
       {@const repApprovals = reportApprovals(rec)}
       {@const repBlockReason = resolveBlockReasonFor(report, detailsById)}
       {@const repResolveBlocked = Boolean(repBlockReason)}
-      {@const repCommentCount = commentCountFor(report, detailsById, pendingItems)}
+      {@const repCommentCount = commentCountFor(report, detailsById)}
       {@const firstAssignee = repAssigneeIds.length ? userById(repAssigneeIds[0]) : null}
-      {@const canEditReport = !isOffline && !user?.guest}
+      {@const canEditReport = !user?.guest}
 
       <article class="entry" class:picked={isExpanded} data-report-id={report._id}>
        <div class="entry-head" class:stuck={isExpanded && headerStuck}>
@@ -1966,7 +1872,7 @@
             {:else if typeof rec.fileFeedback?.pin?.timestamp === 'number'}
              {formatTimestamp(rec.fileFeedback.pin.timestamp)}
             {:else if rec.fileFeedback?.pin}
-             {isUpload || revision ? 'Pinned' : `v${rec.fileFeedback.revisionNumber ?? 1}`}
+             Pinned
             {:else}
              File note
             {/if}
@@ -1975,7 +1881,7 @@
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a9 9 0 0 1-13 8L3 21l1.65-5a9 9 0 1 1 16.35-4.5Z" /></svg>
             <span>{repCommentCount}</span>
            </span>
-           {#if isExpanded && !isOffline}
+           {#if isExpanded}
             <a class="meta-inbox" href={inboxUrl(report._id)}>
              <span>Inbox</span>
              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11" /></svg>
@@ -1998,9 +1904,7 @@
           {#if isExpanded && revision && !onCurrentFile}
            <a
             class="see-revision"
-            href={fileViewerUrl(revision.fileId, {
-             source: revision.source, pinId: report._id, proofId: revision.source === 'upload' ? proofId : undefined
-            })}
+            href={fileViewerUrl(revision.fileId, { pinId: report._id, proofId })}
             data-sveltekit-reload
             title={revision.name}
            >
@@ -2071,8 +1975,6 @@
               />
              </div>
             {/if}
-           {:else if isOffline}
-            <span class="tiny">Pending local sync…</span>
            {:else}
             <span class="status-pill" data-status={rec.status}>
              <span>{statusLabels[rec.status] || rec.status.replace('_', ' ')}</span>
@@ -2127,8 +2029,7 @@
                type="button"
                class={onCurrentFile ? 'quietbtn photoaction' : 'use-revision'}
                disabled={busy || (pdf && !jump && !canvases[pageNumber])}
-               title={!onCurrentFile ? `Update screenshot without moving the pin from revision ${revision?.number}.` :
-                isUpload || rec.fileFeedback.fingerprint === file.currentFingerprint ? 'Earlier screenshots stay in the inbox.' : 'This file has changed, so the original marker will be omitted.'}
+               title={!onCurrentFile ? `Update screenshot without moving the pin from revision ${revision?.number}.` : 'Earlier screenshots stay in the inbox.'}
                onclick={() => jump ? void navigate(targetPage) : void updateSelectedScreenshot(rec)}
               >
                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -2163,29 +2064,18 @@
           {:else}
            <div class="replyset">
             {#each repThreads as thread (thread.root._id)}
-             {@const threadPending = repPendingComments.filter((p) => pendingThreadRootId(p.payload.replyToId, report, detailsById) === thread.root._id)}
              {@const replyActive = Boolean(replyingTo && replyingTo.reportId === report._id && (replyingTo.comment.parentId ?? replyingTo.comment._id) === thread.root._id)}
-             {@const hasReplies = Boolean(thread.replies.length || threadPending.length || replyActive)}
+             {@const hasReplies = Boolean(thread.replies.length || replyActive)}
              <div class="story-thread" class:has-replies={hasReplies && !thread.root.deletedAt}>
               {#if thread.root.deletedAt}
                <small class="deleted-comment">Comment deleted</small>
               {:else}
-               {@render storyComment(thread.root, report._id, isOffline, repAuthors, false)}
+               {@render storyComment(thread.root, report._id, repAuthors, false)}
               {/if}
               {#if hasReplies}
                <div class="story-replies">
                 {#each thread.replies as reply (reply._id)}
-                 {@render storyComment(reply, report._id, isOffline, repAuthors, true)}
-                {/each}
-                {#each threadPending as pending (pending.id)}
-                 <div class="story nested pending-comment">
-                  <span class="story-avatar"><UserAvatar {user} size={22} /></span>
-                  <div class="story-head">
-                   <b>{user?.name || 'You'}</b>
-                   <span class="tiny">Queued · {formatDate(pending.createdAt)}</span>
-                  </div>
-                  <div class="msg"><p>{pending.payload.body}</p></div>
-                 </div>
+                 {@render storyComment(reply, report._id, repAuthors, true)}
                 {/each}
                 {#if replyActive && replyingTo}
                  {@const target = replyingTo.comment}
@@ -2208,18 +2098,6 @@
                 {/if}
                </div>
               {/if}
-             </div>
-            {/each}
-            {#each repRootPending as pending (pending.id)}
-             <div class="story-thread">
-              <div class="story pending-comment">
-               <span class="story-avatar"><UserAvatar {user} size={26} /></span>
-               <div class="story-head">
-                <b>{user?.name || 'You'}</b>
-                <span class="tiny">Queued · {formatDate(pending.createdAt)}</span>
-               </div>
-               <div class="msg"><p>{pending.payload.body}</p></div>
-              </div>
              </div>
             {/each}
            </div>
@@ -2247,8 +2125,8 @@
       {#if !draft && !placing}
        <p class="empty-msg">
         {#if resolvedCount}
-         {currentOnly ? 'All feedback on this revision is resolved.' : 'All feedback on this file is resolved.'}
-        {:else if currentOnly}
+         {currentRevisionOnly ? 'All feedback on this revision is resolved.' : 'All feedback on this file is resolved.'}
+        {:else if currentRevisionOnly}
          No feedback on this revision yet.
         {:else}
          No feedback yet. Choose {supportsPinMode ? 'Drop pin' : 'Add note'} to start.
@@ -3014,32 +2892,11 @@
   margin: 0;
   accent-color: var(--fn-accent);
  }
- .offline-box {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  margin-bottom: 12px;
-  border-radius: var(--fn-radius);
-  border: 1px solid var(--fn-border);
-  background: var(--fn-soft);
-  font-size: 13px;
- }
- .offline-box button {
-  padding: 4px 8px;
-  font-size: 12px;
- }
  .notice {
   margin: 0 0 10px;
   font-size: 12.5px;
   color: var(--fn-success-ink, #15803d);
   line-height: 1.45;
- }
- .local-note {
-  display: block;
-  margin: 0 0 10px;
-  color: var(--fn-muted);
  }
  .draft-form,
  .review-form {
@@ -3722,9 +3579,6 @@
  }
  .story .msg :global(p:last-child) {
   margin-bottom: 0;
- }
- .pending-comment {
-  opacity: 0.75;
  }
  .reply-wrap {
   margin-top: 14px;

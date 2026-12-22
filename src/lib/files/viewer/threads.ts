@@ -1,6 +1,5 @@
 import { pendingApproverIds, resolveBlockReason } from '#lib/app/feedback.ts';
 import type { FileMediaKind, FileSourceKind } from '#lib/file-feedback.ts';
-import type { PendingAddComment, PendingFeedbackItem } from '#lib/files/offline-queue.ts';
 
 export type ViewerFile = {
  _id: string;
@@ -73,21 +72,6 @@ export function commentAuthorsFor(
  return new Map<string, string>(items.map((item: any) => [item._id, item.authorId]));
 }
 
-export function pendingThreadRootId(
- replyToId: string | undefined,
- report: Record<string, any>,
- cache: Record<string, Record<string, any>>
-) {
- if (!replyToId) return '';
- const items = (cache[report._id]?.activity || []).filter((item: any) => !item.kind);
- const target = items.find((item: any) => item._id === replyToId);
- return target ? (target.parentId ?? target._id) : '';
-}
-
-export function pendingCommentsFor(reportId: string, items: PendingFeedbackItem[]) {
- return items.filter((i): i is PendingAddComment => i.kind === 'add_comment' && i.reportId === reportId);
-}
-
 export function resolveBlockReasonFor(
  report: Record<string, any>,
  cache: Record<string, Record<string, any>>
@@ -98,12 +82,10 @@ export function resolveBlockReasonFor(
 
 export function commentCountFor(
  report: Record<string, any>,
- cache: Record<string, Record<string, any>>,
- items: PendingFeedbackItem[]
+ cache: Record<string, Record<string, any>>
 ) {
- const queued = pendingCommentsFor(report._id, items).length;
- if (cache[report._id]) return commentsFor(report, cache).length + queued;
- return (typeof report.commentCount === 'number' ? report.commentCount : 0) + queued;
+ if (cache[report._id]) return commentsFor(report, cache).length;
+ return typeof report.commentCount === 'number' ? report.commentCount : 0;
 }
 
 export function assigneeSummary(

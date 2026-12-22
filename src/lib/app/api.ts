@@ -1,4 +1,3 @@
-import { clearLocalFileData } from '../files/handles-db.js';
 import {error,redirect} from '@sveltejs/kit';
 // Use one channel per tab. The browser delivers changes to other tabs only.
 export const sessionChanges = typeof window !== 'undefined' && typeof BroadcastChannel !== 'undefined'
@@ -48,7 +47,6 @@ export async function api(path:string,method='GET',body?:unknown){
 }
 export async function signOut() {
  await api('auth/logout', 'POST', {});
- await clearLocalFileData();
  location.replace('/login');
 }
 export async function updateImage(path: string, label: string, file: File | null) {
@@ -92,7 +90,7 @@ export function loginDestination(raw:string|null){
  if(!raw)return '/inbox';
  if(isBrowserCallback(raw))return raw;
  // Allow only dashboard routes and the local MCP consent screen after sign-in.
- try{const url=new URL(raw,'https://fieldnotes.invalid');if(url.origin!=='https://fieldnotes.invalid'||!/^\/(inbox(?:\/[^/]+)?|proofs(?:\/[a-f0-9]{24})?|folders(?:\/view\/[a-f0-9]{24})?|files\/[a-f0-9]{24}|oauth\/authorize|organizations|billing|notifications|users\/[a-f0-9]{24}|projects|api-access|settings(?:\/(?:profile|appearance|account|email-notifications|organization(?:\/members)?|white-labeling|api-access|mcp-access|reviews|access-requests))?)$/.test(url.pathname))return '/inbox';return url.pathname+url.search;}catch{return '/inbox';}
+ try{const url=new URL(raw,'https://fieldnotes.invalid');if(url.origin!=='https://fieldnotes.invalid'||!/^\/(inbox(?:\/[^/]+)?|proofs(?:\/[a-f0-9]{24})?|files\/[a-f0-9]{24}|oauth\/authorize|organizations|billing|notifications|users\/[a-f0-9]{24}|projects|api-access|settings(?:\/(?:profile|appearance|account|email-notifications|organization(?:\/members)?|white-labeling|api-access|mcp-access|reviews|access-requests))?)$/.test(url.pathname))return '/inbox';return url.pathname+url.search;}catch{return '/inbox';}
 }
 
 export function billingDestination(raw: string | null) {

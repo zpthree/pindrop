@@ -31,8 +31,6 @@
  import { searchSelect } from '#lib/search-select.ts';
  import ProofFileUploader from '#lib/app/ProofFileUploader.svelte';
  import ProofFileRevisions from '#lib/files/components/ProofFileRevisions.svelte';
- import ProofConnectedFilesList from '#lib/files/components/ProofConnectedFilesList.svelte';
- import { isFilePickerSupported, isFileSystemAccessSupported } from '#lib/files/handles-db.ts';
  import { normalizeProofPage, proofPageLabel, proofUploadId, type ProofUpload } from '#lib/app/proof-pages.ts';
  import { fileViewerUrl, indexProofRevisions, type ProofFileRevision } from '#lib/file-feedback.ts';
  import { api, threadSearch } from '#lib/app/api.ts';
@@ -71,18 +69,13 @@
  let pendingUploads: ProofUpload[] = [];
  let uploadingFiles = false;
  let uploadError = '';
- let connectedFilesRef: ProofConnectedFilesList;
  $: newUrls = newPagesText.split('\n').map(reviewTarget).filter(Boolean);
 
  $: selected = data.detail.proof;
  $: histories = indexProofRevisions(selected.fileRevisions);
- $: proofConnections = data.detail.connections || [];
- $: proofConnectedFiles = data.detail.connectedFiles || [];
- $: totalProofItems = (selected.pages?.length || 0) + (selected.connectedFileCount || 0);
+ $: totalProofItems = selected.pages?.length || 0;
  $: linkedIssues = (data.detail.linkedIssues || []) as Item[];
  $: issuesByTarget = groupIssues(linkedIssues, histories, $pageUrl.origin);
- $: fileFilter = /^file:[a-f0-9]{24}$/.test(pageFilter);
- $: if (/^file:[a-f0-9]{24}$/.test(pageFilter) && !proofConnectedFiles.some((f: Item) => 'file:' + f._id === pageFilter)) pageFilter = '';
  $: filteredIssues = pageFilter ? issuesByTarget.get(pageFilter) || [] : linkedIssues;
  $: openIssuesCount = linkedIssues.filter((i: Item) => i.status !== 'resolved').length;
  $: offset = data.detail.commentOffset;
@@ -149,8 +142,8 @@
    const id = issue.fileFeedback?.fileId || proofUploadId(issue.page, origin);
    const latest = histories.get(id)?.at(-1);
    const key = latest
-    ? latest.source === 'local' ? 'file:' + latest.fileId : origin + '/files/' + latest.fileId
-    : issue.fileFeedback && issue.fileFeedback.source !== 'upload' ? 'file:' + id : normalizeProofPage(issue.page, origin);
+    ? origin + '/files/' + latest.fileId
+    : normalizeProofPage(issue.page, origin);
    const group = groups.get(key) ?? [];
    group.push(issue);
    groups.set(key, group);
@@ -411,7 +404,7 @@
 
 {#snippet revisions(fileId: string, name: string)}
  <ProofFileRevisions
-  proofId={selected._id} projectId={selected.projectId} organizationId={data.organization.id}
+  proofId={selected._id} projectId={selected.projectId}
   {fileId} {name} history={histories.get(fileId)}
   canRevise={!data.detail.guest && selected.status !== 'resolved'} canUpload={data.user?.role === 'admin'}
   onSaved={revisionSaved}
@@ -438,7 +431,7 @@
         type="button"
         class="secondary"
         disabled={selected.status === 'resolved' || !totalProofItems}
-        title={selected.status === 'resolved' ? 'Reopen this proof before requesting a review' : totalProofItems ? undefined : 'Add a page, upload a file, or connect a file to create a review guide'}
+        title={selected.status === 'resolved' ? 'Reopen this proof before requesting a review' : totalProofItems ? undefined : 'Add a page or upload a file to create a review guide'}
         onclick={() => showReviewRequest = true}
        >
         Request review
@@ -519,40 +512,6 @@
           bind:uploading={uploadingFiles}
           bind:error={uploadError}
          />
-         {#if isFileSystemAccessSupported() || isFilePickerSupported()}
-          <fieldset class="local-connect-assets">
-           <legend>Local or shared folders &amp; files</legend>
-           <small>Files stay on your computer or shared drive — nothing is uploaded. You can attach multiple folders or files.</small>
-           <div class="local-connect-buttons">
-            {#if isFileSystemAccessSupported()}
-             <button
-              type="button"
-              class="secondary"
-              disabled={$pagesAction.busy || uploadingFiles}
-              onclick={async () => {
-               addingPages = false;
-               await connectedFilesRef?.connectFolder();
-              }}
-             >
-              + Connect folder
-             </button>
-            {/if}
-            {#if isFilePickerSupported()}
-             <button
-              type="button"
-              class="secondary"
-              disabled={$pagesAction.busy || uploadingFiles}
-              onclick={async () => {
-               addingPages = false;
-               await connectedFilesRef?.connectFiles();
-              }}
-             >
-              + Connect files
-             </button>
-            {/if}
-           </div>
-          </fieldset>
-         {/if}
          <FormMessages error={uploadError || $pagesAction.error} />
          <div class="inline-editor-actions">
           <button
@@ -621,25 +580,8 @@
         </ul>
        {/if}
 
-       <ProofConnectedFilesList
-        bind:this={connectedFilesRef}
-        organizationId={data.organization.id}
-        projectId={selected.projectId}
-        proofId={selected._id}
-        readOnly={Boolean(data.detail.guest)}
-        connections={proofConnections}
-        files={proofConnectedFiles}
-        {issuesByTarget}
-        {revisions}
-        {pageFilter}
-        onFilterFile={(next) => (pageFilter = next)}
-        onRefresh={async () => {
-         await Promise.all([invalidate('app:proof-detail'), invalidate('app:workspace')]);
-        }}
-       />
-
-      {#if !(selected.pages || []).length && !proofConnections.length && !proofConnectedFiles.length}
-       <p class="muted empty-pages-note">No pages or files added yet. Click "+ Add pages or files" to add URLs, upload files, or connect local folders and files.</p>
+      {#if !(selected.pages || []).length}
+       <p class="muted empty-pages-note">No pages or files added yet. Click "+ Add pages or files" to add URLs or upload files.</p>
       {/if}
      </div>
 
@@ -955,7 +897,7 @@
   <NewFeedback
    {projects}
    initialProject={selected.projectId}
-   initialPage={(!fileFilter && pageFilter) || selected.pages?.[0] || ''}
+   initialPage={pageFilter || selected.pages?.[0] || ''}
    proofId={selected._id}
    proofTitle={selected.title}
    onCreated={() => {
@@ -1391,27 +1333,6 @@
  .deleted {
   color: var(--fn-muted);
   font-style: italic;
- }
- .local-connect-assets {
-  min-width: 0;
-  border: 0;
-  padding: 0;
-  margin: 14px 0 18px;
- }
- .local-connect-assets legend {
-  font-size: 13px;
-  font-weight: 600;
-  padding: 0;
-  margin-bottom: 5px;
- }
- .local-connect-buttons {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 10px;
- }
- .local-connect-buttons button {
-  padding: 7px 12px;
  }
  .empty-pages-note {
   margin: 8px 0 0;

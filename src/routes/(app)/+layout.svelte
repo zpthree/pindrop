@@ -43,7 +43,6 @@
  $: isFeedbackList = view === 'feedback' && !isFeedbackDetail;
  $: isProofDetail = view === 'proofs' && Boolean($reportId);
  $: isProofsList = view === 'proofs' && !isProofDetail;
- $: isFullscreenFileViewer = pathname.startsWith('/folders/view/');
  $: projectId = $pageUrl.searchParams.get('projectId') || (isFeedbackList ? user?.feedbackView?.projectId || '' : '');
  $: header = pageHeader(view, pathname);
 
@@ -94,11 +93,8 @@
  <meta name="referrer" content="no-referrer" />
 </svelte:head>
 
-<div class="dashboard" class:fullscreen-viewer={isFullscreenFileViewer}>
+<div class="dashboard">
  <ConfirmationDialog bind:this={confirmation} />
- {#if isFullscreenFileViewer}
-  <slot />
- {:else}
  <div class="app">
   <AppHeader {branding} {view} {isFeedbackList} {isProofsList} feedbackTotal={data.feedbackTotal} proofsTotal={data.proofsTotal ?? 0}>
    <svelte:fragment slot="actions">
@@ -130,8 +126,8 @@
    <ProfileMenu {user} showBilling={data.showBilling} siteOwner={data.siteOwner} active={view === 'settings'} />
   </AppHeader>
 
-  <main class="content" class:list-content={isFeedbackList || isProofsList || view === 'projects' || view === 'folders'} class:settings-content={view === 'settings'}>
-   {#if view !== 'settings' && view !== 'folders' && !isFeedbackDetail && !isProofDetail}
+  <main class="content" class:list-content={isFeedbackList || isProofsList || view === 'projects'} class:settings-content={view === 'settings'}>
+   {#if view !== 'settings' && !isFeedbackDetail && !isProofDetail}
     <header class="page-header">
      <div>
       <h1>{header.heading ?? header.title}</h1>
@@ -144,7 +140,6 @@
   </main>
   <SiteFooter {branding} />
  </div>
- {/if}
 
  {#if showReview && user.role === 'admin'}
   <ReviewRequestDialog
@@ -160,7 +155,6 @@
  {#if showNewProof}
   <NewProof
    canUpload={user.role === 'admin'}
-   organizationId={data.organization.id}
    {projects}
    initialProject={reviewProject}
    onClose={() => showNewProof = false}

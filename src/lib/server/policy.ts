@@ -1,4 +1,4 @@
-import { MAX_SYNC_ENTRIES, SHA256_RE, normalizeRelativePath, type FilePin, type ProjectFileMeta, type SyncFileEntry } from '../file-feedback.js';
+import type { FilePin } from '../file-feedback.js';
 
 export function allowedEmail(email: string, domains: string) {
  let value:string;try{value=normalizeEmail(email);}catch{return false;}
@@ -54,48 +54,6 @@ export function filePinInput(value:any):FilePin|null{
   result.timestamp=value.timestamp;
  }
  return result;
-}
-export function fileMetaInput(value:unknown):ProjectFileMeta|undefined{
- if(value===undefined||value===null)return undefined;
- if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Invalid file metadata');
- const input=value as Record<string,unknown>;
- const result:ProjectFileMeta={};
- if(input.width!==undefined&&input.width!==null){
-  if(typeof input.width!=='number'||!Number.isInteger(input.width)||input.width<1||input.width>100000)throw new Problem(400,'Invalid image width');
-  result.width=input.width;
- }
- if(input.height!==undefined&&input.height!==null){
-  if(typeof input.height!=='number'||!Number.isInteger(input.height)||input.height<1||input.height>100000)throw new Problem(400,'Invalid image height');
-  result.height=input.height;
- }
- if(input.pageCount!==undefined&&input.pageCount!==null){
-  if(typeof input.pageCount!=='number'||!Number.isInteger(input.pageCount)||input.pageCount<1||input.pageCount>100000)throw new Problem(400,'Invalid page count');
-  result.pageCount=input.pageCount;
- }
- if(input.duration!==undefined&&input.duration!==null){
-  if(typeof input.duration!=='number'||!Number.isFinite(input.duration)||input.duration<0||input.duration>86400*7)throw new Problem(400,'Invalid duration');
-  result.duration=input.duration;
- }
- return Object.keys(result).length?result:undefined;
-}
-export function fileSyncEntriesInput(value:unknown):SyncFileEntry[]{
- if(!Array.isArray(value))throw new Problem(400,'entries must be an array');
- if(value.length>MAX_SYNC_ENTRIES)throw new Problem(400,`A folder sync supports up to ${MAX_SYNC_ENTRIES} files`);
- const byPath=new Map<string,SyncFileEntry>();
- for(const raw of value){
-  if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new Problem(400,'Invalid file entry');
-  const item=raw as Record<string,unknown>;
-  let relativePath:string;
-  try{relativePath=normalizeRelativePath(item.relativePath);}
-  catch(cause){throw new Problem(400,(cause as Error).message||'Invalid relative file path');}
-  if(typeof item.fingerprint!=='string'||!SHA256_RE.test(item.fingerprint))throw new Problem(400,`Invalid fingerprint for ${relativePath}`);
-  if(typeof item.size!=='number'||!Number.isSafeInteger(item.size)||item.size<0)throw new Problem(400,`Invalid size for ${relativePath}`);
-  if(typeof item.lastModified!=='number'||!Number.isFinite(item.lastModified)||item.lastModified<0)throw new Problem(400,`Invalid lastModified for ${relativePath}`);
-  const mimeType=typeof item.mimeType==='string'&&item.mimeType.trim()?textInput(item.mimeType,'MIME type',120):undefined;
-  const meta=fileMetaInput(item.meta);
-  byPath.set(relativePath,{relativePath,mimeType,size:item.size,lastModified:Math.trunc(item.lastModified),fingerprint:item.fingerprint,...(meta?{meta}:{})});
- }
- return [...byPath.values()];
 }
 export function requireAdmin(user:{role:string}) {if(user.role!=='admin')throw new Problem(403,'Admin role required');}
 export const statuses=['open','in_progress','changes_required','resolved'] as const;

@@ -87,7 +87,6 @@
      <td>
       <div class="project-actions">
        <a class="secondary" href={inboxUrl('', new URLSearchParams({ projectId: id }).toString())}>View feedback</a>
-       <a class="secondary" href={'/folders?projectId=' + encodeURIComponent(id)}>Files</a>
        {#if admin}
         <button class="secondary" disabled={$action.busy} onclick={() => memberProject = id}>Manage members</button>
         <button class="secondary" onclick={() => reviewProject = id}>Request review</button>

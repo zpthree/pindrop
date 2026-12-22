@@ -258,17 +258,11 @@ test('review emails validate pages, capture separate deliveries and provide revo
   const guides=await (await fetch(origin+'/api/invitations',{headers:{Cookie:'feedback_session='+admin.token}})).json();
   assert.ok(guides.some((item:any)=>item._id===String(stored._id)));
   assert.ok(guides.every((item:any)=>item._id!==legacy.id&&!('hash' in item)));
-  const submitGuide=(key:string)=>fetch(origin+'/join/'+key,{method:'POST',headers:{Origin:origin},body:new URLSearchParams({title:'x'.repeat(65536)})});
-  assert.equal((await submitGuide('invalid')).status,410);
-  const oversized=await submitGuide(legacyVisitor.token);
-  assert.equal(oversized.status,413);
-  assert.equal(oversized.headers.get('connection'),'close');
   const rates=store.db.collection<{_id:string;count:number}>('rates');
-  for(const [key,windowMs,count] of [['file-feedback',900000,20],['feedback-page',60000,120],['widget-script',60000,120]] as const){
+  for(const [key,windowMs,count] of [['feedback-page',60000,120],['widget-script',60000,120]] as const){
    const bucket=Math.floor(Date.now()/windowMs);
    for(const n of [bucket,bucket+1])await rates.updateOne({_id:hash(key+':127.0.0.1:'+n)},{$set:{count}},{upsert:true});
   }
-  assert.equal((await submitGuide(legacyVisitor.token)).status,429);
   assert.equal((await fetch(firstForm)).status,429);
   assert.equal((await fetch(origin+'/widget/'+id)).status,429);
  }finally{
@@ -278,12 +272,6 @@ test('review emails validate pages, capture separate deliveries and provide revo
 });
 
 test('reviewPageHref, reviewEmailText, and reviewEmailHtml handle edge cases consistently',()=>{
- const shared={projectName:'Design',pages:[],notes:'',reviewUrl:'https://app.test/join/guide',expiresAt:null,filesOnly:true,connectedFiles:true};
- for(const message of [reviewEmailText(shared),reviewEmailHtml(shared),reviewEmailHtml(shared,true)]){
-  assert.match(message,/appear automatically.*browser already has access.*shared drive/);
-  assert.match(message,/never uploaded/);
-  assert.doesNotMatch(message,/\[Page URL\]|<ol[^>]*><\/ol>|(?:select|choose) (?:a folder|files)/i);
- }
  assert.equal(reviewPageHref('https://site.test/page','alex+1@example.test',true),'https://site.test/page#fieldnotes-email=alex%2B1%40example.test');
  assert.equal(reviewPageHref('https://site.test/page','  Alex@Example.Test ',true),'https://site.test/page#fieldnotes-email=alex%40example.test');
  assert.equal(reviewPageHref('https://site.test/page','   ',true),'https://site.test/page');

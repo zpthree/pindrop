@@ -16,7 +16,7 @@ import {oid,presentUser,reviewUploadId} from '#lib/server/store.ts';
 import {reviewPageHref} from '#lib/review-email.ts';
 import {sessionCookieMaxAge} from '#lib/session-duration.ts';
 function jsonLimit(method:string,path:string){
- if(method==='POST'&&/^(?:reports|reports\/[a-f0-9]{24}\/screenshot|visitor-feedback\/[a-f0-9]{24}|projects\/[a-f0-9]{24}\/files\/sync|folder-connections\/[a-f0-9]{24}\/sync)$/.test(path))return 2900000;
+ if(method==='POST'&&/^(?:reports|reports\/[a-f0-9]{24}\/screenshot|visitor-feedback\/[a-f0-9]{24})$/.test(path))return 2900000;
  return path.startsWith('auth/')||path==='access-requests'?64*1024:256*1024;
 }
 
@@ -206,7 +206,7 @@ const handler:RequestHandler=async(event)=>{
   }
   if(!organization)return reply({error:'Join or create an organization',code:'ORGANIZATION_REQUIRED'},403);
   const queuedAccount=request.headers.get('X-Feedback-Account');
-  if(queuedAccount&&queuedAccount!==user._id+':'+organization.id)throw new Problem(409,'Account changed. Refresh before syncing offline feedback.');
+  if(queuedAccount&&queuedAccount!==user._id+':'+organization.id)throw new Problem(409,'Account changed. Refresh and try again.');
   store=root.forOrganization(organization.id);
   await store.rate(`user:${user._id}`,180);
   if(path==='storage'&&method==='GET')return reply(await storageUsage(store));
@@ -269,35 +269,6 @@ const handler:RequestHandler=async(event)=>{
   }
   const projectSettings=/^projects\/([a-f0-9]{24})$/.exec(path);
   if(projectSettings&&method==='PATCH'){return reply(await store.updateProject(user,projectSettings[1],body));}
-  const projectFilesRoute=/^projects\/([a-f0-9]{24})\/files(?:\/(sync|[a-f0-9]{24}))?$/.exec(path);
-  if(projectFilesRoute){
-   const [,projectId,sub]=projectFilesRoute;
-   if(!sub&&method==='GET')return reply(await store.projectFiles(projectId,url.searchParams));
-   if(sub==='sync'&&method==='POST'){
-    await store.rate(`file-sync:${user._id}`,120,60*60e3);
-    return reply(await store.syncProjectFiles(user,projectId,body));
-   }
-   if(sub&&sub!=='sync'&&method==='GET')return reply(await store.projectFileDetail(projectId,sub));
-   if(sub&&sub!=='sync'&&method==='PATCH')return reply(await store.updateProjectFileMeta(user,projectId,sub,body));
-  }
-  const singleProjectFile=/^project-files\/([a-f0-9]{24})$/.exec(path);
-  if(singleProjectFile&&method==='GET')return reply(await store.projectFileById(singleProjectFile[1]));
-  if(path==='folder-connections'){
-   if(method==='GET')return reply(await store.listFolderConnections(url.searchParams));
-   if(method==='POST'){
-    await store.rate(`folder-connection:${user._id}`,60,60*60e3);
-    return reply(await store.createFolderConnection(user,body),201);
-   }
-  }
-  const folderConnRoute=/^folder-connections\/([a-f0-9]{24})(?:\/(sync))?$/.exec(path);
-  if(folderConnRoute){
-   const [,connId,sub]=folderConnRoute;
-   if(sub==='sync'&&method==='POST'){
-    await store.rate(`file-sync:${user._id}`,120,60*60e3);
-    return reply(await store.syncFolderConnection(user,connId,body));
-   }
-   if(!sub&&method==='DELETE')return reply(await store.deleteFolderConnection(user,connId));
-  }
   if(path==='review-requests'&&method==='POST'){
    requireAdmin(user);await store.rate(`review-request:${user._id}`,10,60*60e3);
    const [review,branding]=await Promise.all([store.createReviewRequest(user,body),store.getBranding()]);
@@ -439,13 +410,12 @@ const handler:RequestHandler=async(event)=>{
     // even when a teammate uploads while this request is in flight.
     const thread=activity?await store.reportActivity(id,offset,300,url.searchParams.get('comment')):await store.reportComments(id,offset);
     const report=await store.report(id);
-    const [mentionable,screenshots,fileContext,parentProof]=await Promise.all([
+    const [mentionable,screenshots,parentProof]=await Promise.all([
      user.guest?[]:store.mentionableUsers(report.projectId),
      activity?store.screenshotHistory(report):undefined,
-     report.fileFeedback?.fileId&&report.fileFeedback?.source!=='upload'?store.projectFileContext(report.projectId,String(report.fileFeedback.fileId)):Promise.resolve(null),
      report.proofId?store.proofSummary(String(report.proofId),report.fileFeedback?.fileId ?? reviewUploadId(report.page) ?? undefined):Promise.resolve(null)
     ]);
-    return reply({report,...thread,screenshots,fileContext,parentProof,profileBase:portal+'/users/',guest:!!user.guest,currentUserId:String(user._id),mentionable});
+    return reply({report,...thread,screenshots,parentProof,profileBase:portal+'/users/',guest:!!user.guest,currentUserId:String(user._id),mentionable});
    }
    if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot change feedback status or assignment');return reply(await store.updateReport(user,id,body));}
    if(method==='POST'&&sub==='comments'){
