@@ -498,10 +498,43 @@ test('proof comments, review guides and workflow invariants', async t => {
    });
   }
 
+  await t.test('a resolution during comment creation retains approvals and removes the late request', async () => {
+   const id = String((await create())._id);
+   const actor = String(admin._id);
+   await store.updateProof(admin, id, { assigneeIds: [actor], requiredApproverIds: [actor] });
+   await store.setProofApproval(admin, id, true);
+   await assert.rejects(store.addProofComment(async () => {
+    await store.updateProof(admin, id, { status: 'resolved' });
+    return admin;
+   }, id, 'Too late', { action: 'require_changes' }), { status: 409, code: 'PROOF_RESOLVED' });
+   const proof = await store.proof(id);
+   assert.equal(proof.status, 'resolved');
+   assert.equal(proof.approvals.length, 1);
+   assert.equal(await store.openProofChangeRequestCount(id), 0);
+  });
+
+  await t.test('completing a change before its workflow update leaves the previous status intact', async () => {
+   const id = String((await create())._id);
+   await store.updateProof(admin, id, { status: 'in_progress' });
+   const writer = new Store(store.db);
+   const original = writer['applyWorkflowUpdate'].bind(writer);
+   writer['applyWorkflowUpdate'] = async (...args) => {
+    const [change] = await store.proofRequestedChanges(id);
+    await store.setProofCommentChangeState(admin, id, String(change._id), true);
+    return original(...args);
+   };
+   const change = await writer.addProofComment(admin, id, 'Done already', { action: 'require_changes' });
+   await writer.setProofCommentChangeState(admin, id, String(change._id), false);
+   assert.equal((await store.proof(id)).status, 'in_progress');
+   assert.equal(await store.openProofChangeRequestCount(id), 0);
+   assert.equal((await store.proofActivity(id)).activity.filter(e => e.to === 'changes_required').length, 0);
+  });
+
   await t.test('restoration retries when a linked issue races the return to resolved', async () => {
    const proofId = String((await create())._id);
-   await store.updateProof(admin, proofId, { status: 'resolved' });
    const request = await store.addProofComment(admin, proofId, 'Check scale', { action: 'require_changes' });
+   // Preserve the restoration target on requests created before the resolved-proof guard.
+   await store.db.collection('proofs').updateOne({ _id: oid(proofId) }, { $set: { statusBeforeChangesRequired: 'resolved' } });
    const resolver = new Store(store.db);
    resolver.openProofIssueCount = async id => {
     const count = await store.openProofIssueCount(id);

@@ -687,7 +687,12 @@ test('proof requested-change comments, status restoration, and reconciliation un
    const markedDone = await store.updateProof(admin, proofId, { status: 'resolved' });
    assert.equal(markedDone.status, 'resolved');
 
-   // Reopening a checked-off item moves a Done proof back to changes_required and blocks Done again.
+   const closed = { status: 409, code: 'PROOF_RESOLVED', message: 'Reopen this proof before requesting changes' };
+   await assert.rejects(store.setProofCommentChangeState(bob, proofId, String(change2._id), false), closed);
+   await assert.rejects(store.addProofComment(bob, proofId, 'Late request', { action: 'require_changes' }), closed);
+   assert.equal(await store.openProofChangeRequestCount(proofId), 0);
+   assert.deepEqual(await store.proof(proofId), markedDone);
+   await store.updateProof(admin, proofId, { status: 'in_progress' });
    const reopenedChange = await store.setProofCommentChangeState(bob, proofId, String(change2._id), false);
    assert.equal(reopenedChange.changeResolvedAt, null);
    assert.equal((await store.proof(proofId)).status, 'changes_required');
@@ -698,7 +703,7 @@ test('proof requested-change comments, status restoration, and reconciliation un
 
    // Deleting the only open requested-change comment restores previous status cleanly.
    await store.deleteProofComment(bob, proofId, String(change2._id));
-   assert.equal((await store.proof(proofId)).status, 'resolved');
+   assert.equal((await store.proof(proofId)).status, 'in_progress');
 
    const ordinary = await store.addProofComment(admin, proofId, 'Looks good');
    await assert.rejects(store.setProofCommentChangeState(admin, proofId, String(ordinary._id), true),
@@ -751,7 +756,10 @@ test('proof requested-change comments, status restoration, and reconciliation un
    afterCount(store, () => writer.updateProof(admin, id, { status: 'resolved' }));
    assert.equal((await finish(String(pending._id))).status, 'resolved');
 
+   await store.updateProof(admin, id, { status: 'in_progress' });
    const third = await request('Review confirmation');
+   // Legacy requests could remember a resolved target.
+   await store.db.collection('proofs').updateOne({ _id: proof._id }, { $set: { statusBeforeChangesRequired: 'resolved' } });
    afterCount(store, () => writer.updateProof(admin, id, {
     assigneeIds: [String(admin._id)], requiredApproverIds: [String(admin._id)]
    }));
@@ -849,9 +857,10 @@ test('proof requested-change comments, status restoration, and reconciliation un
    });
 
    await sub.test('undoing an approval downgrade preserves the original resolved target', async () => {
-    const { store, id, request, insertRequest, afterEmptyCount } = await setup();
-    await store.updateProof(admin, id, { status: 'resolved', assigneeIds: [adminId] });
+    const { store, id, raw, request, insertRequest, afterEmptyCount } = await setup();
+    await store.updateProof(admin, id, { assigneeIds: [adminId] });
     const first = await request();
+    await proofs.updateOne({ _id: (await raw())._id }, { $set: { statusBeforeChangesRequired: 'resolved' } });
     await store.updateProof(admin, id, { requiredApproverIds: [adminId] });
     afterEmptyCount(insertRequest);
     await store.setProofCommentChangeState(admin, id, String(first._id), true);

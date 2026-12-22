@@ -102,8 +102,9 @@ const workflows={
  proof:{collection:'proofs',comments:'proofComments',activity:'proofActivity',key:'proofId',label:'proof',notFound:'Proof not found'}
 } as const;
 type Workflow=keyof typeof workflows;
-type WorkflowOptions={apiSubmitted?:boolean;revokeOwnApproval?:boolean;restore?:boolean;allowGuestStatusChange?:boolean};
+type WorkflowOptions={requestChanges?:boolean;apiSubmitted?:boolean;revokeOwnApproval?:boolean;restore?:boolean;allowGuestStatusChange?:boolean};
 const resolvedReviewError=()=>new Problem(409,'Reopen this proof before requesting a review','PROOF_RESOLVED');
+const resolvedProofChangeError=()=>new Problem(409,'Reopen this proof before requesting changes','PROOF_RESOLVED');
 const resolvedProofLinkError=()=>new Problem(409,'Reopen this proof before linking an open issue','PROOF_RESOLVED');
 
 export class Store {
@@ -1866,7 +1867,8 @@ export class Store {
  async setProofCommentChangeState(user:User,id:string,commentId:string,done:unknown){
   if(user.guest)throw new Problem(403,'Account required');
   if(typeof done!=='boolean')throw new Problem(400,'done must be a boolean');
-  await this.proof(id);
+  const proof=await this.proof(id);
+  if(!done&&proof.status==='resolved')throw resolvedProofChangeError();
   const now=new Date();
   const update=done
    ?{changeResolvedAt:now,changeResolvedBy:String(user._id)}
@@ -1889,7 +1891,7 @@ export class Store {
    }
    try{
     if(done)await this.applyWorkflowUpdate('proof',user,id,{},{restore:true});
-    else await this.applyWorkflowUpdate('proof',user,id,{status:'changes_required'},{revokeOwnApproval:true});
+    else await this.applyWorkflowUpdate('proof',user,id,{status:'changes_required'},{requestChanges:true,revokeOwnApproval:true});
    }catch(error){
     if(error instanceof Problem){
      await comments.updateOne(
@@ -2039,7 +2041,7 @@ export class Store {
  private async applyReportUpdate(user:User,id:string,input:any,options:WorkflowOptions={}){
   return this.applyWorkflowUpdate('report',user,id,input,options);
  }
- private async applyWorkflowUpdate(kind:Workflow,user:User,id:string,input:any,{apiSubmitted=false,revokeOwnApproval=false,restore=false,allowGuestStatusChange=false}:WorkflowOptions){
+ private async applyWorkflowUpdate(kind:Workflow,user:User,id:string,input:any,{requestChanges=false,apiSubmitted=false,revokeOwnApproval=false,restore=false,allowGuestStatusChange=false}:WorkflowOptions){
   const {collection,key,activity,label,notFound}=workflows[kind];
   const isProof=kind==='proof';
   if(isProof&&user.guest&&!allowGuestStatusChange)throw new Problem(403,'Account required');
@@ -2078,6 +2080,7 @@ export class Store {
   for(;;){
    const previous=await items.findOne({...this.scope,_id:itemId},{projection:{screenshot:0}});
    if(!previous)throw new Problem(404,notFound);
+   if(requestChanges&&previous.status==='resolved')throw resolvedProofChangeError();
    const prevAssignees=reportAssigneeIds(previous);
    const prevRequired=reportRequiredApproverIds(previous,prevAssignees);
    const prevApprovals=reportApprovals(previous,prevRequired);
@@ -2191,6 +2194,12 @@ export class Store {
    if(!result.matchedCount)continue;
    // Standalone MongoDB cannot atomically check comments and linked issues with the write.
    // Reconcile before emitting activity, invitations or notifications.
+   // A teammate may have completed the request before this status write.
+   // Explicit manual status changes do not depend on checklist entries.
+   if(requestChanges&&previous.status!=='changes_required'&&await openChanges()===0&&
+      await this.rollbackWorkflowUpdate(kind,previous,nextVersion,update,unset,false)){
+    return presentProof(previous);
+   }
    let conflict:Problem|undefined;
    if(restore||nextStatus==='resolved'){
     const [changes,issues]=await Promise.all([openChanges(),isProof?this.openProofIssueCount(id):0]);
@@ -2902,6 +2911,7 @@ export class Store {
  async addProofComment(author:User|(()=>Promise<User>),id:string,body:unknown,options:{replyToId?:unknown;action?:unknown;allowGuestAction?:boolean;unverifiedAuthor?:boolean}={}){
   const text=commentText(body),proof=await this.proof(id);
   const {replyToId,action,allowGuestAction,...source}=options;
+  if(action==='require_changes'&&proof.status==='resolved')throw resolvedProofChangeError();
   if(action!==undefined){
    if(action!=='require_changes'&&action!=='approve')throw new Problem(400,'Invalid comment action');
    if(replyToId!==undefined)throw new Problem(400,'Comment actions cannot be used on replies');
@@ -2930,7 +2940,7 @@ export class Store {
    try{
     if(action==='approve')await this.setProofApproval(user,id,true);
     else await this.applyProofUpdate(user,id,{status:'changes_required'},{
-     revokeOwnApproval:true,allowGuestStatusChange:allowGuestAction&&action==='require_changes'
+     requestChanges:true,revokeOwnApproval:true,allowGuestStatusChange:allowGuestAction&&action==='require_changes'
     });
    }catch(error){
     if(error instanceof Problem)await this.db.collection('proofComments').deleteOne({...this.scope,_id:comment._id});
