@@ -18,6 +18,7 @@
  font: 16px/1.55 ui-sans-serif, system-ui, sans-serif;
 }
 .marketing .highlight {
+ display: inline-block;
  position: relative;
  isolation: isolate;
 }

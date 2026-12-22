@@ -24,8 +24,8 @@
   <nav aria-label="Footer">
    {#if resolvedSiteOrigin}
     <div class="legal">
-     <a href={resolvedSiteOrigin + '/privacy'} target="_blank" rel="noopener noreferrer">Privacy Policy</a>
-     <a href={resolvedSiteOrigin + '/terms'} target="_blank" rel="noopener noreferrer">Terms and Conditions</a>
+     <a href={resolvedSiteOrigin + '/privacy'} target={embedded ? '_blank' : undefined} rel={embedded ? 'noopener noreferrer' : 'noreferrer'}>Privacy Policy</a>
+     <a href={resolvedSiteOrigin + '/terms'} target={embedded ? '_blank' : undefined} rel={embedded ? 'noopener noreferrer' : 'noreferrer'}>Terms and Conditions</a>
     </div>
    {/if}
    <slot />
