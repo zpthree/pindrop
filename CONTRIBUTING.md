@@ -32,6 +32,6 @@ For OAuth, MCP or deployment changes, run `npm run test:production` to build and
 
 ## Send a pull request
 
-Explain the problem, how to reproduce it, and which checks you ran. Include screenshots for visible changes using synthetic data. Update the relevant guide for changes to configuration or user workflows. Include the lockfile when dependencies change.
+Explain the problem, how to reproduce it, and which checks you ran. Include screenshots for visible changes using synthetic data. Note user-facing changes in [CHANGELOG.md](CHANGELOG.md) and update the relevant guide for changes to configuration or user workflows. Include the lockfile when dependencies change.
 
 Keep local configuration, mail captures, databases, and generated builds out of commits. For a potential vulnerability, use the [private reporting process](SECURITY.md).

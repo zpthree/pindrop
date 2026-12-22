@@ -20,8 +20,13 @@ test('billing returns to the requested workspace page without looping through on
 function assertFooter(html:string,embedded=false){
  const footers=html.match(/<footer\b[\s\S]*?<\/footer>/g)??[];
  assert.equal(footers.length,1);
- if(embedded)assert.doesNotMatch(html,/Created by|zachpatrick\.com|Zach Patrick/);
- else assert.match(footers[0],/Created by\s*<a[^>]*href="https:\/\/zachpatrick\.com\/"[^>]*>Zach Patrick<\/a>/);
+ if(embedded){
+  assert.doesNotMatch(html,/Created by|zachpatrick\.com|Zach Patrick/);
+  assert.doesNotMatch(footers[0],/href="\/changelog"/);
+ }else{
+  assert.match(footers[0],/Created by\s*<a[^>]*href="https:\/\/zachpatrick\.com\/"[^>]*>Zach Patrick<\/a>/);
+  assert.match(footers[0],/<a[^>]*href="\/changelog"[^>]*>Changelog<\/a>/);
+ }
  for(const [path,label] of [['/privacy','Privacy Policy'],['/terms','Terms and Conditions']]){
   const match=footers[0].match(new RegExp(`<a[^>]*href="${siteOrigin.replace(/\./g,'\\.')}${path}"[^>]*>${label}<\\/a>`));
   assert.ok(match,`${label} link missing from footer`);
@@ -67,6 +72,20 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   const accessHtml=await response.text();
   assertFooter(accessHtml);
   assert.match(accessHtml,/Request access/);
+  response=await fetch(origin+'/changelog',{redirect:'manual'});
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  const publicChangelog=await response.text();
+  assertFooter(publicChangelog);
+  assert.match(publicChangelog,/<h1[^>]*>[\s\S]*Changelog[\s\S]*<\/h1>/);
+  assert.match(publicChangelog,/href="\/login"[^>]*>Sign in<\/a>/);
+  assert.match(publicChangelog,/Local files, PDF review, and file revisions/);
+  response=await fetch(origin+'/changelog',{headers,redirect:'manual'});
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  const authedChangelog=await response.text();
+  assertFooter(authedChangelog);
+  assert.match(authedChangelog,/href="\/inbox"[^>]*>Back to workspace<\/a>/);
   response=await fetch(origin+'/signup',{redirect:'manual'});
   assert.equal(response.status,303);
   assert.equal(response.headers.get('location'),'/request-access');
@@ -149,6 +168,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    assert.ok(html.includes('href="/settings/profile"'),path);
    assert.ok(html.includes('href="/settings/organization"'),path);
    assert.ok(html.includes('href="/settings/api-access"'),path);
+   assert.match(html,/<a[^>]*href="\/changelog"[^>]*role="menuitem"/,path);
    if(path.startsWith('/settings/')) assert.ok(html.includes('href="/settings/mcp-access"'),path);
    if(path.startsWith('/settings/')) assert.ok(html.includes('href="/settings/white-labeling"'),path);
    assert.doesNotMatch(html,/Browser devices|extension setup|Chrome extension|settings\/(devices|invitations)|Extension &amp; devices/i,path);

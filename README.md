@@ -4,7 +4,7 @@ pindrop is a self-hosted feedback inbox for websites, images, and PDFs. A visito
 
 You can also send clients a link to review a set of pages or files. They can leave feedback without an account. Only your team can see the inbox.
 
-[Run locally](#run-locally) · [Collect feedback](#collect-feedback) · [Self-host](docs/deployment.md) · [API and MCP](docs/integrations.md) · [Contribute](CONTRIBUTING.md)
+[Run locally](#run-locally) · [Collect feedback](#collect-feedback) · [Self-host](docs/deployment.md) · [API and MCP](docs/integrations.md) · [Changelog](CHANGELOG.md) · [Contribute](CONTRIBUTING.md)
 
 ## Run locally
 

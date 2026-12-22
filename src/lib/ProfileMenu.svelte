@@ -194,6 +194,20 @@
  <hr />
 
  <div class="profile-group">
+  <a
+   href="/changelog"
+   role="menuitem"
+   class="profile-item"
+   class:current={pathname === '/changelog'}
+   aria-current={pathname === '/changelog' ? 'page' : undefined}
+  >
+   <span>Changelog</span>
+  </a>
+ </div>
+
+ <hr />
+
+ <div class="profile-group">
   <button
    type="button"
    role="menuitem"

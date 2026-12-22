@@ -9,6 +9,7 @@
  export let siteOrigin: string | null | undefined = undefined;
 
  $: resolvedSiteOrigin = siteOrigin !== undefined ? siteOrigin : (page.data.siteOrigin as string | null | undefined) ?? null;
+ $: onChangelog = page.url.pathname === '/changelog';
 </script>
 
 <footer class="marketing-bar dashed-divider compact" class:embedded>
@@ -22,6 +23,9 @@
    </div>
   {/if}
   <nav aria-label="Footer">
+   {#if !embedded}
+    <a href="/changelog" aria-current={onChangelog ? 'page' : undefined}>Changelog</a>
+   {/if}
    {#if resolvedSiteOrigin}
     <div class="legal">
      <a href={resolvedSiteOrigin + '/privacy'} target={embedded ? '_blank' : undefined} rel={embedded ? 'noopener noreferrer' : 'noreferrer'}>Privacy Policy</a>
