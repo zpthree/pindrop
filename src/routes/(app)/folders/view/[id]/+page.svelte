@@ -39,6 +39,7 @@
  } from '#lib/files/offline-queue.ts';
  import { pickedFilePaths } from '#lib/files/scanner.ts';
  import ProofFileRevisions from '#lib/files/components/ProofFileRevisions.svelte';
+ import { localMediaUrl } from '#lib/files/local-media.ts';
  import FileViewer from '#lib/files/viewer/FileViewer.svelte';
  import { feedbackFileId, type ViewerMediaSource } from '#lib/files/viewer/threads.ts';
 
@@ -288,8 +289,10 @@
     if (!currentMedia(sequence)) return;
     mediaSource = { status: 'ready', key, pdfData: bytes };
    } else if (file.mediaKind === 'image' || file.mediaKind === 'video' || file.mediaKind === 'audio') {
+    const url = await localMediaUrl(localFile);
+    if (!currentMedia(sequence)) return URL.revokeObjectURL(url);
     revokeObjectUrl();
-    objectUrl = URL.createObjectURL(localFile);
+    objectUrl = url;
     mediaSource = { status: 'ready', key, mediaUrl: objectUrl };
    } else {
     mediaSource = { status: 'ready', key };

@@ -1,3 +1,4 @@
+import { isSvg, localMediaUrl } from './local-media.js';
 import type { FileMediaKind } from '../file-feedback.js';
 
 const MAX_THUMB_DIM = 320;
@@ -89,10 +90,7 @@ export class LocalThumbnailCache {
  }
 
  private async renderImageThumbnail(file: File): Promise<string | null> {
-  // SVGs render cleanly and fast directly via object URL without rasterizing.
-  if (file.type === 'image/svg+xml' || file.name.toLowerCase().endsWith('.svg')) {
-   return URL.createObjectURL(file);
-  }
+  if (isSvg(file)) return localMediaUrl(file, MAX_THUMB_DIM);
   if (typeof createImageBitmap === 'function') {
    const bitmap = await createImageBitmap(file);
    try {

@@ -1,6 +1,7 @@
 <script lang="ts">
  import type { PublicBranding } from '#lib/branding.ts';
  import { classifyFile, inferMimeType } from '#lib/files/registry.ts';
+ import { localMediaUrl } from '#lib/files/local-media.ts';
  import FileViewer from '#lib/files/viewer/FileViewer.svelte';
  import type { ViewerFile, ViewerMediaSource } from '#lib/files/viewer/threads.ts';
 
@@ -46,9 +47,20 @@
    mediaSource = { status: 'ready', key };
    return;
   }
-  const mediaUrl = URL.createObjectURL(file);
-  mediaSource = { status: 'ready', key: mediaUrl, mediaUrl };
-  return () => URL.revokeObjectURL(mediaUrl);
+  let cancelled = false;
+  let mediaUrl: string | undefined;
+  mediaSource = { status: 'loading' };
+  localMediaUrl(file).then(url => {
+   if (cancelled) return URL.revokeObjectURL(url);
+   mediaUrl = url;
+   mediaSource = { status: 'ready', key: url, mediaUrl: url };
+  }).catch(() => {
+   if (!cancelled) mediaSource = { status: 'error', message: 'Could not load the local file.' };
+  });
+  return () => {
+   cancelled = true;
+   if (mediaUrl) URL.revokeObjectURL(mediaUrl);
+  };
  });
 </script>
 
