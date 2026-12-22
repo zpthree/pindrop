@@ -6,10 +6,12 @@ import {DEFAULT_BRANDING} from '#lib/branding.ts';
 import {loginDestination} from '#lib/app/api.ts';
 import {normalizeEmail,Problem,requireAdmin} from '#lib/server/policy.ts';
 import {bundledExtensionOrigin} from '#lib/server/bundled-extension.ts';
-import {allowDeviceRoute,allowedExtensionOrigins,deviceIdentity,primaryExtensionId,revokeDevice} from '#lib/server/extension-api.ts';
+import {allowDeviceRoute,allowedExtensionOrigins,deviceIdentity,revokeDevice} from '#lib/server/extension-api.ts';
 import {requestGate} from '#lib/server/security.ts';
 import {sendAccessRequest,sendAccessApproval,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
-import {isSiteOwner} from '#lib/server/organizations.ts';
+import {isSiteOwner,requiresSubscription} from '#lib/server/organizations.ts';
+import {asProblem,loadBillingAdapter} from '#lib/server/billing-adapter.ts';
+import {storageUsage} from '#lib/server/storage.ts';
 import {oid,presentUser,reviewUploadId} from '#lib/server/store.ts';
 import {reviewPageHref} from '#lib/review-email.ts';
 import {sessionCookieMaxAge} from '#lib/session-duration.ts';
@@ -46,12 +48,14 @@ const handler:RequestHandler=async(event)=>{
   const session=deviceOrigin?'':cookies.get('feedback_session')||'';
   if(path==='branding'&&method==='GET'){
    const identity=await root.identity(session);
-   return reply(identity?.active?await root.forOrganization(identity.active.id).getBranding():DEFAULT_BRANDING);
+   return reply(identity?.active&&await root.organizations.hasAccess(identity.active.id)
+    ?await root.forOrganization(identity.active.id).getBranding():DEFAULT_BRANDING);
   }
   if(path==='auth/logout'&&method==='POST'){
    await root.logout(session);cookies.delete('feedback_session',{path:'/'});return reply({ok:true});
   }
   if(path==='access-requests'&&method==='POST'){
+   if((await loadBillingAdapter()).isConfigured())throw new Problem(409,'Sign in to create your organization directly.');
    await root.rate(`access-request-ip:${event.getClientAddress()}`,5,15*60e3);
    const email=normalizeEmail(body.email);
    await root.rate(`access-request-email:${email}`,2,60*60e3);
@@ -115,6 +119,21 @@ const handler:RequestHandler=async(event)=>{
   const user=identity.user;
   const organization=identity.active;
   const teams=root.organizations;
+  if(method==='POST'&&(path==='billing/checkout'||path==='billing/portal')){
+   if(!organization||organization.role!=='admin')throw new Problem(403,'Organization admin required');
+   if(body.organizationId!==organization.id||body.userId!==String(user._id))throw new Problem(409,'Account changed. Refresh and try again.');
+   const adapter=await loadBillingAdapter();
+   if(!adapter.requiresSubscription(organization.id)||!adapter.isConfigured())throw new Problem(403,'Billing is unavailable for this organization.');
+   await root.rate('billing:'+user._id,10,60e3);
+   if(path==='billing/portal')return reply(await adapter.createPortal(root.db,{organizationId:organization.id,origin:portal}));
+   return reply(await adapter.createCheckout(root.db,{
+    organizationId:organization.id,email:user.email,interval:body.interval,
+    planId:body.planId!==undefined?body.planId:body.tier,origin:portal
+   }));
+  }
+  if(organization&&!await teams.hasAccess(organization.id)){
+   return reply({error:'An active subscription is required.',code:'SUBSCRIPTION_REQUIRED'},402);
+  }
   if(path==='organizations'&&method==='GET'){
    const team=organization?.role==='admin'?await teams.team(organization.id):null;
    const members=team?.members.filter(m=>!m.expiresAt||m.expiresAt>new Date()).map(({email,role,expiresAt})=>({email,role,expiresAt}));
@@ -125,7 +144,7 @@ const handler:RequestHandler=async(event)=>{
    await root.rate('organization:'+user._id,10,3600000);
    const id=await teams.create(user.email,body.name);
    await root.bindSessions(user,id);
-   return reply({id},201);
+   return reply({id,requiresSubscription:requiresSubscription(id)},201);
   }
   const action=/^organizations\/([a-f0-9]{24})\/(accept|members|rename|session-duration)$/.exec(path);
   if(action){
@@ -160,13 +179,17 @@ const handler:RequestHandler=async(event)=>{
    }
   }
   if(!organization)return reply({error:'Join or create an organization',code:'ORGANIZATION_REQUIRED'},403);
+  const queuedAccount=request.headers.get('X-Feedback-Account');
+  if(queuedAccount&&queuedAccount!==user._id+':'+organization.id)throw new Problem(409,'Account changed. Refresh before syncing offline feedback.');
   store=root.forOrganization(organization.id);
   await store.rate(`user:${user._id}`,180);
+  if(path==='storage'&&method==='GET')return reply(await storageUsage(store));
   if(path==='me'&&method==='PATCH')return reply({user:{...await store.updateProfile(user,body),feedbackView:store.feedbackViewOf(user)}});
   if(path==='me/feedback-view'&&method==='PATCH')return reply({feedbackView:await store.updateFeedbackView(user,body)});
   if(path==='me/feedback-view'&&method==='DELETE')return reply({feedbackView:await store.updateFeedbackView(user,null)});
   const siteOwner=!deviceOrigin&&isSiteOwner(user.email,organization);
-  if(path==='me'&&method==='GET')return reply({user:{...presentUser(user),feedbackView:store.feedbackViewOf(user)},organization,siteOwner});
+  if(path==='me'&&method==='GET')return reply({user:{...presentUser(user),feedbackView:store.feedbackViewOf(user)},organization,siteOwner,
+   showBilling:!deviceOrigin&&organization.role==='admin'&&requiresSubscription(organization.id)});
   if(path==='access-requests'&&method==='GET'){
    if(!siteOwner)throw new Problem(403,'Site owner access required');
    return reply(await teams.accessOverview(Number(url.searchParams.get('page')||1)));
@@ -220,6 +243,35 @@ const handler:RequestHandler=async(event)=>{
   }
   const projectSettings=/^projects\/([a-f0-9]{24})$/.exec(path);
   if(projectSettings&&method==='PATCH'){return reply(await store.updateProject(user,projectSettings[1],body));}
+  const projectFilesRoute=/^projects\/([a-f0-9]{24})\/files(?:\/(sync|[a-f0-9]{24}))?$/.exec(path);
+  if(projectFilesRoute){
+   const [,projectId,sub]=projectFilesRoute;
+   if(!sub&&method==='GET')return reply(await store.projectFiles(projectId,url.searchParams));
+   if(sub==='sync'&&method==='POST'){
+    await store.rate(`file-sync:${user._id}`,120,60*60e3);
+    return reply(await store.syncProjectFiles(user,projectId,body));
+   }
+   if(sub&&sub!=='sync'&&method==='GET')return reply(await store.projectFileDetail(projectId,sub));
+   if(sub&&sub!=='sync'&&method==='PATCH')return reply(await store.updateProjectFileMeta(user,projectId,sub,body));
+  }
+  const singleProjectFile=/^project-files\/([a-f0-9]{24})$/.exec(path);
+  if(singleProjectFile&&method==='GET')return reply(await store.projectFileById(singleProjectFile[1]));
+  if(path==='folder-connections'){
+   if(method==='GET')return reply(await store.listFolderConnections(url.searchParams));
+   if(method==='POST'){
+    await store.rate(`folder-connection:${user._id}`,60,60*60e3);
+    return reply(await store.createFolderConnection(user,body),201);
+   }
+  }
+  const folderConnRoute=/^folder-connections\/([a-f0-9]{24})(?:\/(sync))?$/.exec(path);
+  if(folderConnRoute){
+   const [,connId,sub]=folderConnRoute;
+   if(sub==='sync'&&method==='POST'){
+    await store.rate(`file-sync:${user._id}`,120,60*60e3);
+    return reply(await store.syncFolderConnection(user,connId,body));
+   }
+   if(!sub&&method==='DELETE')return reply(await store.deleteFolderConnection(user,connId));
+  }
   if(path==='review-requests'&&method==='POST'){
    requireAdmin(user);await store.rate(`review-request:${user._id}`,10,60*60e3);
    const [review,branding]=await Promise.all([store.createReviewRequest(user,body),store.getBranding()]);
@@ -241,6 +293,15 @@ const handler:RequestHandler=async(event)=>{
     await store.rate(`create-proof:${user._id}`,30,60*60e3);
     return reply(await store.createProof(user,body),201);
    }
+  }
+  const proofRevisions=/^proofs\/([a-f0-9]{24})\/file-revisions$/.exec(path);
+  if(proofRevisions){
+   if(method==='GET')return reply(await store.proofRevisionChoices(user,proofRevisions[1],url.searchParams.get('q')||''));
+   if(method==='POST')return reply(await store.addProofFileRevision(user,proofRevisions[1],body),201);
+  }
+  const proofReactionRoute=/^proofs\/([a-f0-9]{24})\/comments\/([a-f0-9]{24})\/reactions$/.exec(path);
+  if(proofReactionRoute&&method==='POST'){
+   return reply(await store.toggleProofCommentReaction(user,proofReactionRoute[1],proofReactionRoute[2],body.reaction,body.active));
   }
   const proofChangeRoute=/^proofs\/([a-f0-9]{24})\/comments\/([a-f0-9]{24})\/change$/.exec(path);
   if(proofChangeRoute&&method==='POST'){
@@ -307,10 +368,9 @@ const handler:RequestHandler=async(event)=>{
    if(method==='GET'){return reply(url.searchParams.get('paginated')==='1'?await store.reportPage(url.searchParams):await store.reports(url.searchParams));}
    if(method==='POST'){return reply(await store.createReport(user,body),201);}
   }
-  const commentChangeRoute=/^reports\/([a-f0-9]{24})\/comments\/([a-f0-9]{24})\/change$/.exec(path);
-  if(commentChangeRoute&&method==='POST'){
-   if(user.guest)throw new Problem(403,'Guest access cannot update requested changes');
-   return reply(await store.setCommentChangeState(user,commentChangeRoute[1],commentChangeRoute[2],body.done));
+  const commentReactionRoute=/^reports\/([a-f0-9]{24})\/comments\/([a-f0-9]{24})\/reactions$/.exec(path);
+  if(commentReactionRoute&&method==='POST'){
+   return reply(await store.toggleCommentReaction(user,commentReactionRoute[1],commentReactionRoute[2],body.reaction,body.active));
   }
   const commentRoute=/^reports\/([a-f0-9]{24})\/comments\/([a-f0-9]{24})$/.exec(path);
   if(commentRoute){
@@ -348,13 +408,13 @@ const handler:RequestHandler=async(event)=>{
     // even when a teammate uploads while this request is in flight.
     const thread=activity?await store.reportActivity(id,offset,300,url.searchParams.get('comment')):await store.reportComments(id,offset);
     const report=await store.report(id);
-    const [mentionable,screenshots,requestedChanges]=await Promise.all([
+    const [mentionable,screenshots,fileContext,parentProof]=await Promise.all([
      user.guest?[]:store.mentionableUsers(report.projectId),
      activity?store.screenshotHistory(report):undefined,
-     store.reportRequestedChanges(id)
+     report.fileFeedback?.fileId&&report.fileFeedback?.source!=='upload'?store.projectFileContext(report.projectId,String(report.fileFeedback.fileId)):Promise.resolve(null),
+     report.proofId?store.proofSummary(String(report.proofId),report.fileFeedback?.fileId ?? reviewUploadId(report.page) ?? undefined):Promise.resolve(null)
     ]);
-    const extensionId=report.page.startsWith('file:')?primaryExtensionId(bundledExtensionOrigin):undefined;
-    return reply({report,...thread,screenshots,requestedChanges,extensionId,profileBase:portal+'/users/',guest:!!user.guest,mentionable});
+    return reply({report,...thread,screenshots,fileContext,parentProof,profileBase:portal+'/users/',guest:!!user.guest,currentUserId:String(user._id),mentionable});
    }
    if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot change feedback status or assignment');return reply(await store.updateReport(user,id,body));}
    if(method==='POST'&&sub==='comments'){
@@ -364,8 +424,8 @@ const handler:RequestHandler=async(event)=>{
   }
   throw new Problem(404,'Endpoint not found');
  }catch(error){
-  const known=error instanceof Problem;
+  const known=asProblem(error);
   if(!known)console.error('Portal API failure',request.method,params.path?.split('/')[0],error instanceof Error?error.name:'unknown');
-  return json({error:known?error.message:'Service unavailable; check private server configuration'},{status:known?error.status:503,headers});}
+  return json({error:known?known.message:'Service unavailable; check private server configuration',...(known?.code?{code:known.code}:{})},{status:known?known.status:503,headers});}
 };
 export const GET=handler;export const POST=handler;export const PATCH=handler;export const DELETE=handler;export const OPTIONS=handler;

@@ -3,6 +3,7 @@ import {emailDueAt,schedules} from './notification-email.js';
 import {mentionIndex,mentionParts,mentionTokens,type Participant} from '../mentions.js';
 import {reviewTarget} from '../review-target.js';
 import {commentMentionText} from '../comment-markdown.js';
+import {isCommentReaction,normalizeCommentReactions} from '../reactions.js';
 import {defaultReviewHours,reviewGuideDays,reviewExpiry} from '../review-duration.js';
 import {DEFAULT_SESSION_DAYS,sessionExpiry} from '../session-duration.js';
 import {DEFAULT_BRANDING,normalizeHexColor,type PublicBranding} from '../branding.js';
@@ -10,20 +11,16 @@ import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {commentImageUrlFor,validateCommentImage} from './comment-images.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
 import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAccess} from './extension-access.js';
+import { withStorage } from './storage.js';
+import { isDuplicateKey, retryUpsert } from './mongo.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
-import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, requireAdmin, reportFilter, isStatus, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, feedbackViewInput, type ApiKeyScope, type FeedbackView } from './policy.js';
+import { normalizeEmail, Problem, textInput, canonicalPage, pinInput, pdfPinInput, filePinInput, fileMetaInput, fileSyncEntriesInput, requireAdmin, reportFilter, isStatus, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, feedbackViewInput, type ApiKeyScope, type FeedbackView } from './policy.js';
+import { proofFileHistory, indexProofRevisions, type ProofFileRevision, type FileScreenshotSource, type FileSourceKind, fileNameOf, parentFolderOf, projectFilePageUrl, SHA256_RE, type FileRevisionRecord, type SyncSummary } from '../file-feedback.js';
+import { classifyFile, inferMimeType, isMediaKind } from '../files/registry.js';
+import { connectionKey } from '../files/handles-db.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
 import { type Db, ObjectId, Binary } from 'mongodb';
 import { checkRecapture, currentScreenshot, screenshotInput } from './screenshots.js';
-// A competing insert may win the first upsert on a unique key. Only retry
-// duplicate-key errors, so an ambiguous write can never double-charge a rate.
-async function retryUpsert<T>(write:()=>Promise<T>):Promise<T>{
- try{return await write();}
- catch(cause){
-  if((cause as {code?:number})?.code!==11000)throw cause;
-  return write();
- }
-}
 
 export const hash = (value:string) => createHash('sha256').update(value).digest('hex');
 export const secret = () => randomBytes(32).toString('base64url');
@@ -56,8 +53,8 @@ export function reportApprovals(report:Record<string,any>,required?:string[]):Re
  }
  return result;
 }
-export function presentReport<T extends Record<string,any>>(report:T):Omit<T,'stateVersion'>&{assigneeIds:string[];assigneeId:string|null;requiredApproverIds:string[];approvals:ReportApproval[]}{
- const {stateVersion:_stateVersion,...rest}=report;
+export function presentReport<T extends Record<string,any>>(report:T):Omit<T,'stateVersion'|'clientMutationId'>&{assigneeIds:string[];assigneeId:string|null;requiredApproverIds:string[];approvals:ReportApproval[]}{
+ const {stateVersion:_stateVersion,clientMutationId:_mutation,...rest}=report;
  const assigneeIds=reportAssigneeIds(report);
  const requiredApproverIds=reportRequiredApproverIds(report,assigneeIds);
  const approvals=reportApprovals(report,requiredApproverIds);
@@ -81,10 +78,17 @@ type ReviewGuideRecord={
 export function canReviewPages(mode:unknown,visitorFeedback:unknown){
  return mode==='guide'||(mode==='visitor'&&visitorFeedback===true);
 }
+export function uploadPageUrl(id:string){
+ return new URL('/files/'+id,process.env.APP_ORIGIN||'http://localhost:5173').href;
+}
 export function reviewUploadId(page:string){
  const url=new URL(page);
  if(url.origin!==new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin)return null;
  return /^\/files\/([a-f0-9]{24})\/?$/.exec(url.pathname)?.[1]??null;
+}
+function earlierConnectedIds(revisions:ProofFileRevision[]=[]){
+ const latest=new Map(revisions.map(rev=>[rev.rootId,rev.fileId]));
+ return revisions.filter(rev=>rev.source==='local'&&latest.get(rev.rootId)!==rev.fileId).map(rev=>rev.fileId);
 }
 function normalizeProofPage(page:string){
  return reviewUploadId(page)&&!new URL(page).search?page.replace(/\/$/,''):page;
@@ -136,7 +140,6 @@ export class Store {
    ...['reporterId','assigneeId','assigneeIds','requiredApproverIds'].map(field=>this.db.collection('reports').createIndex({organizationId:1,[field]:1})),
    this.db.collection('comments').createIndex({reportId:1,createdAt:-1,_id:-1}),
    this.db.collection('comments').createIndex({organizationId:1,reportId:1,parentId:1,createdAt:-1,_id:-1}),
-   this.db.collection('comments').createIndex({organizationId:1,reportId:1,changeRequired:1,changeResolvedAt:1},{partialFilterExpression:{changeRequired:true,deletedAt:null}}),
    this.db.collection('notifications').createIndex({'delivery.dueAt':1,_id:1},{partialFilterExpression:{'delivery.dueAt':{$exists:true}}}),
    this.db.collection('notifications').createIndex({organizationId:1,recipientId:1,'delivery.dueAt':1},{partialFilterExpression:{'delivery.dueAt':{$exists:true}}}),
    this.db.collection('notifications').createIndex({'delivery.claim':1},{partialFilterExpression:{'delivery.claim':{$exists:true}}}),
@@ -154,6 +157,7 @@ export class Store {
    ...['links','sessions','devices','pairings','rates','invitations','extensionCodes','mcpGrants'].map(c=>this.db.collection(c).createIndex({expiresAt:1},{expireAfterSeconds:0})),
    this.db.collection('reports').createIndex({projectId:1,page:1,environment:1,createdAt:-1}),
    this.db.collection('reports').createIndex({projectId:1,externalId:1},{unique:true,partialFilterExpression:{externalId:{$type:'string'}}}),
+   this.db.collection('reports').createIndex({projectId:1,clientMutationId:1},{unique:true,partialFilterExpression:{clientMutationId:{$type:'string'}}}),
    this.db.collection('reports').createIndex({organizationId:1,proofId:1,status:1}),
    this.db.collection('proofs').createIndex({organizationId:1,requiredApproverIds:1}),
    this.db.collection('proofComments').createIndex({organizationId:1,projectId:1,authorId:1},{partialFilterExpression:{deletedAt:null}}),
@@ -163,8 +167,23 @@ export class Store {
    this.db.collection('proofComments').createIndex({organizationId:1,proofId:1,parentId:1,createdAt:-1,_id:-1}),
    this.db.collection('proofComments').createIndex({organizationId:1,proofId:1,changeRequired:1,changeResolvedAt:1},{partialFilterExpression:{changeRequired:true,deletedAt:null}}),
    this.db.collection('proofActivity').createIndex({organizationId:1,proofId:1,createdAt:-1,_id:-1}),
-   this.db.collection('commentImages').createIndex({organizationId:1,createdAt:-1,_id:-1})
+   this.db.collection('uploads').createIndex({organizationId:1}),
+   this.db.collection('commentImages').createIndex({organizationId:1,createdAt:-1,_id:-1}),
+   this.db.collection('folderConnections').createIndex({organizationId:1,projectId:1,proofId:1,createdAt:-1}),
+   this.db.collection('folderConnections').createIndex({organizationId:1,createdAt:-1}),
+   this.db.collection('projectFiles').createIndex({organizationId:1,projectId:1,status:1,updatedAt:-1}),
+   this.db.collection('projectFiles').createIndex({organizationId:1,projectId:1,connectionId:1,status:1}),
+   this.db.collection('projectFiles').createIndex({organizationId:1,proofId:1,status:1}),
+   this.db.collection('projectFiles').createIndex({organizationId:1,projectId:1,currentFingerprint:1}),
+   this.db.collection('reports').createIndex({organizationId:1,'fileFeedback.connectionId':1,status:1},{partialFilterExpression:{'fileFeedback.connectionId':{$exists:true}}}),
+   this.db.collection('reports').createIndex({organizationId:1,projectId:1,'fileFeedback.fileId':1,createdAt:-1})
   ]);
+  // Migrate single-root unique index to multi-connection unique index safely.
+  await this.db.collection('projectFiles').dropIndex('organizationId_1_projectId_1_relativePath_1').catch(()=>{});
+  await this.db.collection('projectFiles').createIndex(
+   {organizationId:1,projectId:1,connectionId:1,relativePath:1},
+   {unique:true,partialFilterExpression:{status:'active'}}
+  );
   await this.mergeVisitorUsers();
   await this.organizations.upgrade();
   await this.backfillCommentProjects();
@@ -262,7 +281,11 @@ export class Store {
   }catch(error){if((error as {code?:number}).code===11000)throw new Problem(409,'That username is already taken');throw error;}
  }
  feedbackViewOf(user:User):FeedbackView|null{
-  return user.feedbackViews?.[this.organizationId]??null;
+  const saved=user.feedbackViews?.[this.organizationId];
+  if(!saved)return null;
+  const {projectId='',status='',assigneeId='',q=''}=saved;
+  if(!projectId&&!status&&!assigneeId&&!q)return null;
+  return {projectId,status,assigneeId,q};
  }
  async updateFeedbackView(user:User,input:unknown):Promise<FeedbackView|null>{
   if(user.guest)throw new Problem(403,'A member account is required');
@@ -315,7 +338,7 @@ export class Store {
   const {type,width,height}=validateCommentImage(bytes);
   const name=(rawName||'').replace(/[\x00-\x1f\x7f]/g,'').trim().slice(0,200);
   const _id=new ObjectId();
-  await this.db.collection('commentImages').insertOne({
+  await withStorage(this,bytes.length,()=>this.db.collection('commentImages').insertOne({
    ...this.scope,
    _id,
    bytes:new Binary(bytes),
@@ -326,7 +349,7 @@ export class Store {
    ...(name?{name}:{}),
    createdBy:String(user._id),
    createdAt:new Date()
-  });
+  }));
   const id=String(_id);
   return {id,url:commentImageUrlFor(id),type,size:bytes.length,width,height};
  }
@@ -344,6 +367,23 @@ export class Store {
   catch(error){if((error as {code?:number}).code!==11000)throw error;}
   const counter=await counters.findOneAndUpdate({_id},{$inc:{value:1}},{returnDocument:'after'});
   if(!counter)throw new Error('Could not assign feedback number');
+  return counter.value;
+ }
+ private async nextFileFeedbackNumber(projectId:string,fileId:string,page:string){
+  const counters=this.db.collection<{_id:string;value:number}>('feedbackCounters');
+  const fileKey=hash(JSON.stringify([projectId,'projectFile',fileId]));
+  const pageKey=hash(JSON.stringify([projectId,page]));
+  const [latestFile,latestPage,fileCounter]=await Promise.all([
+   this.db.collection('reports').findOne({projectId,'fileFeedback.fileId':fileId,feedbackNumber:{$exists:true}},{sort:{feedbackNumber:-1},projection:{feedbackNumber:1}}),
+   this.db.collection('reports').findOne({projectId,page,feedbackNumber:{$exists:true}},{sort:{feedbackNumber:-1},projection:{feedbackNumber:1}}),
+   counters.findOne({_id:fileKey})
+  ]);
+  // Page is the unique numbering scope, even when two connections share a path.
+  const floor=Math.max(latestFile?.feedbackNumber||0,latestPage?.feedbackNumber||0,fileCounter?.value||0);
+  await retryUpsert(()=>counters.updateOne({_id:pageKey},{$max:{value:floor}},{upsert:true}));
+  const counter=await counters.findOneAndUpdate({_id:pageKey},{$inc:{value:1}},{returnDocument:'after'});
+  if(!counter)throw new Error('Could not assign feedback number');
+  await retryUpsert(()=>counters.updateOne({_id:fileKey},{$max:{value:counter.value}},{upsert:true}));
   return counter.value;
  }
  private codeHash(email:string,code:string) {
@@ -437,6 +477,52 @@ export class Store {
   ).toArray();
   return Object.fromEntries(files.map(file=>[String(file._id),file.name]));
  }
+ private currentProofFiles(projectId:string,proofId:string,revisions?:ProofFileRevision[]){
+  return {...this.scope,projectId,proofId,status:'active',connectionId:{$type:'string'},
+   _id:{$nin:earlierConnectedIds(revisions).map(oid)}};
+ }
+ async connectedReviewFiles(projectId:string,proofId:string,token:string){
+  if(!proofId)return [];
+  const proof=await this.db.collection('proofs').findOne(
+   {...this.scope,projectId,_id:oid(proofId),status:{$ne:'resolved'}},{projection:{fileRevisions:1}}
+  );
+  if(!proof)return [];
+  const files=await this.db.collection('projectFiles').find(
+   this.currentProofFiles(projectId,proofId,proof.fileRevisions),
+   {projection:{size:1,currentFingerprint:1,relativePath:1,connectionId:1}}
+  ).sort({relativePath:1}).toArray();
+  // A browser with the saved connection can follow the path one directory
+  // at a time. Keep names, connection IDs and raw fingerprints out of guide HTML.
+  return files.map(file=>{
+   const connection=connectionKey(this.organizationId,String(file.connectionId));
+   return {
+    key:hash(token+':'+file._id),digest:hash(token+':'+file.currentFingerprint),size:Number(file.size),
+    connection:hash(token+':'+connection),
+    path:String(file.relativePath).split('/').map(name=>hash(token+':'+connection+':'+name))
+   };
+  });
+ }
+ async submitConnectedReviewFeedback(token:string,key:string,fingerprint:string,input:Record<string,unknown>){
+  const invite=await this.invitation(token);
+  if(invite?.kind!=='review'||!invite.proofId||!SHA256_RE.test(fingerprint))throw new Problem(410,'This file review is no longer available.');
+  const {projectId,proofId}=invite;
+  const scoped=this.forOrganization(invite.organizationId);
+  const proof=await scoped.db.collection('proofs').findOne(
+   {...scoped.scope,projectId,_id:oid(proofId)},{projection:{fileRevisions:1,status:1}}
+  );
+  if(!proof||proof.status==='resolved')throw new Problem(410,'This proof is no longer open for review.');
+  const files=await scoped.db.collection('projectFiles').find({
+   ...scoped.currentProofFiles(projectId,proofId,proof.fileRevisions),currentFingerprint:fingerprint
+  },{projection:{relativePath:1,currentRevision:1}}).toArray();
+  const file=files.find(file=>hash(token+':'+file._id)===key);
+  if(!file)throw new Problem(410,'This file has changed or is no longer available. Reopen the review guide.');
+  const email=normalizeEmail(input.email);
+  return scoped.submitPageFeedback(()=>scoped.visitorUser(email,input.name),projectId,projectFilePageUrl(file.relativePath),{
+   title:input.title,description:input.description,requireChanges:input.requireChanges,separateIssue:input.separateIssue,
+   review:token,environment:'review',
+   fileFeedback:{fileId:String(file._id),fingerprint,revisionNumber:file.currentRevision,pin:filePinInput(input.pin)}
+  });
+ }
  async uploadGuestFeedback(projectId:string,page:string,input:any){
   const id=reviewUploadId(page);
   if(!id||new URL(page).search||!(await this.reviewFileNames(projectId,[page]))[id])throw new Problem(403,'File is not available');
@@ -450,7 +536,7 @@ export class Store {
   const proof=separateIssue?null:await this.findActiveProofForPage(projectId,page,input.review);
   if(proof&&!this.hasVisualFeedback(input)){
    const proofId=String(proof._id);
-   const body=this.formatProofFeedbackComment(input.title,input.description,page,proof);
+   const body=this.formatProofFeedbackComment(input.title,input.description,page,proof,input.fileFeedback?.fileId);
    const comment=await this.addProofComment(author,proofId,body,{
     action:input.requireChanges===true?'require_changes':undefined,
     ...(typeof author==='function'?{allowGuestAction:true,unverifiedAuthor:true}:{})
@@ -480,9 +566,11 @@ export class Store {
   ));
   return result!.seq;
  }
- private async prepareProofPages(projectId:string,rawPages:unknown,rawFileLabels:unknown,previousLabels?:Record<string,string>){
-  if(!Array.isArray(rawPages)||rawPages.length<1||rawPages.length>20)throw new Problem(400,'Provide 1–20 page URLs');
-  const pages=[...new Set<string>(rawPages.map((value:unknown)=>{
+ private async prepareProofPages(projectId:string,rawPages:unknown,rawFileLabels:unknown,previousLabels?:Record<string,string>,allowEmpty=false){
+  const list=rawPages===undefined&&allowEmpty?[]:rawPages;
+  if(!Array.isArray(list)||(!allowEmpty&&list.length<1)||list.length>20)throw new Problem(400,'Provide 1–20 page URLs');
+  if(!list.length)return {pages:[] as string[],fileLabels:{} as Record<string,string>};
+  const pages=[...new Set<string>(list.map((value:unknown)=>{
    const page=canonicalPage(typeof value==='string'?reviewTarget(value):value);
    return normalizeProofPage(page);
   }))];
@@ -510,9 +598,10 @@ export class Store {
   if(user.guest)throw new Problem(403,'Account required');
   const project=await this.project(input.projectId);
   const projectId=String(project._id);
-  const {pages,fileLabels}=await this.prepareProofPages(projectId,input.pages,input.fileLabels);
-  const notes=textInput(input.notes??'','review notes',2000,0);
   const titleInput=textInput(input.title??'','proof title',200,0);
+  const {pages,fileLabels}=await this.prepareProofPages(projectId,input.pages,input.fileLabels,undefined,Boolean(titleInput));
+  if(Object.keys(fileLabels).length)requireAdmin(user);
+  const notes=textInput(input.notes??'','review notes',2000,0);
   const title=titleInput||this.defaultProofTitle(project.name as string,pages,fileLabels);
   const now=new Date();
   const proofId=new ObjectId();
@@ -535,12 +624,16 @@ export class Store {
   }
   const project=await this.project(existingProof?existingProof.projectId:input.projectId);
   const projectId=String(project._id);
-  let pages:string[],fileLabels:Record<string,string>;
+  let pages:string[],fileLabels:Record<string,string>,connectedFiles=false;
   if(existingProof){
    if(input.pages!==undefined||input.fileLabels!==undefined){
     throw new Problem(400,'Edit proof pages on the proof before requesting a review');
    }
    pages=existingProof.pages as string[];
+   connectedFiles=!!await this.db.collection('projectFiles').findOne(
+    this.currentProofFiles(projectId,String(existingProof._id),existingProof.fileRevisions),{projection:{_id:1}}
+   );
+   if(!pages.length&&!connectedFiles)throw new Problem(400,'Add at least one page or file to this proof before sending a review guide');
    fileLabels={...(existingProof.fileLabels||{})};
   }else{
    ({pages,fileLabels}=await this.prepareProofPages(projectId,input.pages,input.fileLabels));
@@ -586,16 +679,18 @@ export class Store {
    const id=reviewUploadId(page);
    return id?fileLabels[id]:page;
   });
-  return {...invitation,proofId:String(proofId),proofNumber,title,projectName:project.name as string,visitorFeedback:project.visitorFeedback===true,pages,pageLabels,recipients,notes,uploadedFiles:fileCount>0,filesOnly};
+  return {...invitation,proofId:String(proofId),proofNumber,title,projectName:project.name as string,visitorFeedback:project.visitorFeedback===true,pages,pageLabels,recipients,notes,uploadedFiles:fileCount>0,filesOnly,connectedFiles};
  }
  async recordReviewDelivery(id:string,email:string,status:'sent'|'captured'|'failed'){
   await this.db.collection('invitations').updateOne({...this.scope,_id:oid(id)},{$push:{deliveries:{email,status,at:new Date()}}} as any);
  }
  async invitation(token:string) {
-  return this.db.collection('invitations').findOne({
+  const invite=await this.db.collection('invitations').findOne({
    hash:hash(token),revokedAt:{$exists:false},
    $or:[{expiresAt:{$gt:new Date()}},{kind:'review',reviewMode:{$in:['guide','files']},expiresAt:{$type:'null'}}]
   });
+  if(!invite||!await this.organizations.hasAccess(invite.organizationId))return null;
+  return invite;
  }
  private async visitorUser(email:string,name:unknown){
   if(email.endsWith('@guest.invalid'))throw new Problem(400,'Invalid email');
@@ -641,14 +736,14 @@ export class Store {
  }
  async visitorProject(id:string){
   const project=await this.db.collection('projects').findOne({_id:oid(id),visitorFeedback:true});
-  if(!project)throw new Problem(404,'Visitor feedback is not available for this project');return project;
+  if(!project||!await this.organizations.hasAccess(project.organizationId))throw new Problem(404,'Visitor feedback is not available for this project');return project;
  }
  async widgetIssues(id:string,currentPage:string){
   const project=await this.visitorProject(id);
   // Older projects promised private feedback. Only show new public submissions
   // there until an admin enables sharing the rest of the website issues.
   const reports=this.db.collection('reports').find({
-   organizationId:project.organizationId,projectId:id,page:/^https?:\/\//,environment:{$ne:'review'},status:{$ne:'resolved'},
+   organizationId:project.organizationId,projectId:id,page:/^https?:\/\//,fileFeedback:{$exists:false},environment:{$ne:'review'},status:{$ne:'resolved'},
    ...(project.shareWebsiteIssues===true?{}:{widgetPublic:true})
   },{projection:{_id:1,page:1,title:1,feedbackNumber:1,pin:1}}).sort({createdAt:-1,_id:-1});
   function pageKey(value:string){
@@ -684,7 +779,7 @@ export class Store {
   const project=await this.visitorProject(projectId);
   const report=await this.db.collection('reports').findOne({
    organizationId:project.organizationId,_id:oid(reportId),projectId,
-   page:/^https?:\/\//,environment:{$ne:'review'},status:{$ne:'resolved'},
+   page:/^https?:\/\//,fileFeedback:{$exists:false},environment:{$ne:'review'},status:{$ne:'resolved'},
    ...(project.shareWebsiteIssues===true?{}:{widgetPublic:true})
   },{projection:{screenshot:0}});
   if(!report)throw new Problem(404,'Issue not found');
@@ -849,6 +944,7 @@ export class Store {
  }
  async portalExtensionCode(user:User,projectId:string) {
   if(user.guest||!await this.organizations.role(this.organizationId,user.email))throw new Problem(403,'Workspace sign-in required');
+  if(!await this.organizations.hasAccess(this.organizationId))throw new Problem(402,'An active subscription is required.','SUBSCRIPTION_REQUIRED');
   await this.project(projectId);
   const token=secret(),expiresAt=new Date(Date.now()+7*86400e3);
   const invitation=await this.db.collection('invitations').insertOne({...this.scope,kind:'portal',hash:hash(token),projectId,rules:[user.email],createdBy:String(user._id),createdAt:new Date(),expiresAt});
@@ -874,6 +970,7 @@ export class Store {
   if(!challenge)return null;
   const invite=await this.db.collection('invitations').findOne({_id:challenge.invitationId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
   if(!invite||!grantsExtensionAccess(invite)||!approvedExtensionEmail(email,invite.rules))return null;
+  if(!await this.organizations.hasAccess(invite.organizationId))return null;
   if(invite.kind==='portal'&&!await this.organizations.role(invite.organizationId,email))return null;
   const user=await this.verifiedUser(email,'member');
   const token=secret(),id=new ObjectId();
@@ -892,6 +989,7 @@ export class Store {
   if(!device?.invitationId)return null;
   const invite=await this.db.collection('invitations').findOne({_id:device.invitationId,expiresAt:{$gt:new Date()},revokedAt:{$exists:false}});
   if(!invite||invite.organizationId!==device.organizationId)return null;
+  if(!await this.organizations.hasAccess(device.organizationId))return null;
   if(invite.kind==='portal'&&!await this.organizations.role(device.organizationId,device.email))return null;
   return invite.projectId===device.projectId&&grantsExtensionAccess(invite)&&approvedExtensionEmail(device.email,invite.rules)?device:null;
  }
@@ -1038,6 +1136,7 @@ export class Store {
   if(!creator||creator.guest||creator.mergedInto)return null;
   const role=await this.organizations.role(apiKey.organizationId,creator.email);
   if(!role||(!personal&&!oauth&&role!=='admin'))return null;
+  if(!await this.organizations.hasAccess(apiKey.organizationId))throw new Problem(402,'An active subscription is required.','SUBSCRIPTION_REQUIRED');
   const user={...await this.ensureProfile(creator),role};
   apiKey.lastUsedAt=now;
   const touch=keys.updateOne({_id:apiKey._id},{$max:{lastUsedAt:now}});
@@ -1210,9 +1309,9 @@ export class Store {
   report.reporterId=String(reporterUser._id);
   report.feedbackNumber=await this.nextFeedbackNumber(projectId,page);
   try{
-   await this.db.collection('reports').insertOne({...report,...(screenshot?{screenshot}:{})});
+   await withStorage(this,screenshot?.length()??0,()=>this.db.collection('reports').insertOne({...report,...(screenshot?{screenshot}:{})}));
   }catch(error){
-   if((error as {code?:number}).code===11000&&externalId){
+   if(isDuplicateKey(error)&&externalId){
     const existing=await this.db.collection('reports').findOne({...this.scope,projectId,externalId},{projection:{screenshot:0}});
     if(existing)return {report:presentReport(existing),created:false};
    }
@@ -1292,32 +1391,120 @@ export class Store {
   }
   return this.addComment(author,id,body,{apiSubmitted:true,unverifiedAuthor:input.author!=null});
  }
+ async updateExternalScreenshot(apiKey:ApiKey,creator:User,id:string,input:Record<string,unknown>){
+  await this.externalIssue(apiKey,id);
+  const saved=await this.updateScreenshot(creator,id,input,'mcp');
+  return 'created' in saved?saved:{...saved,created:true};
+ }
  async createReport(user:User|(()=>Promise<User>),input:any) {
   const projectId=textInput(input.projectId,'project ID',24);await this.project(projectId);
-  const page=canonicalPage(input.page);
+  let fileFeedback:Record<string,unknown>|undefined;
+  let page:string;
+  if(input.fileFeedback!==undefined&&input.fileFeedback!==null){
+   if(typeof input.fileFeedback!=='object'||Array.isArray(input.fileFeedback))throw new Problem(400,'Invalid file feedback metadata');
+   const fileId=textInput(input.fileFeedback.fileId,'file ID',24);
+   const pin=filePinInput(input.fileFeedback.pin);
+   if(input.fileFeedback.source==='upload'){
+    const upload=await this.db.collection('uploads').findOne({...this.scope,projectId,_id:oid(fileId)},{projection:{bytes:0}});
+    if(!upload)throw new Problem(404,'Uploaded file not found');
+    const descriptor=classifyFile(String(upload.name||''),String(upload.type||''));
+    fileFeedback={
+     source:'upload',
+     fileId:String(upload._id),
+     relativePath:String(upload.name||'Uploaded file'),
+     fingerprint:'',
+     revisionNumber:1,
+     mediaKind:descriptor.kind,
+     mimeType:String(upload.type||'application/octet-stream'),
+     ...(pin?{pin}:{})
+    };
+    page=uploadPageUrl(fileId);
+   }else{
+    const file=await this.db.collection('projectFiles').findOne({...this.scope,projectId,_id:oid(fileId)});
+    if(!file)throw new Problem(404,'Project file not found');
+    let revisionNumber=typeof file.currentRevision==='number'?file.currentRevision:1;
+    if(input.fileFeedback.revisionNumber!==undefined&&input.fileFeedback.revisionNumber!==null){
+     if(!Number.isSafeInteger(input.fileFeedback.revisionNumber)||input.fileFeedback.revisionNumber<1||input.fileFeedback.revisionNumber>revisionNumber){
+      throw new Problem(400,'Invalid file revision number');
+     }
+     revisionNumber=input.fileFeedback.revisionNumber;
+    }
+    let fingerprint=String(file.currentFingerprint||'');
+    if(input.fileFeedback.fingerprint!==undefined&&input.fileFeedback.fingerprint!==null&&input.fileFeedback.fingerprint!==''){
+     if(typeof input.fileFeedback.fingerprint!=='string'||!SHA256_RE.test(input.fileFeedback.fingerprint))throw new Problem(400,'Invalid file fingerprint');
+     fingerprint=input.fileFeedback.fingerprint;
+    }
+    fileFeedback={
+     fileId:String(file._id),
+     ...(file.connectionId?{connectionId:String(file.connectionId)}:{}),
+     ...(file.proofId?{proofId:String(file.proofId)}:{}),
+     relativePath:file.relativePath,
+     fingerprint,
+     revisionNumber,
+     mediaKind:file.mediaKind,
+     mimeType:file.mimeType,
+     ...(pin?{pin}:{})
+    };
+    page=projectFilePageUrl(file.relativePath);
+   }
+  }else{
+   page=canonicalPage(input.page);
+  }
   let proofId:string|null=null;
-  if(input.proofId!==undefined&&input.proofId!==null&&input.proofId!==''){
-   if(typeof input.proofId!=='string')throw new Problem(400,'Invalid proof ID');
-   const proof=await this.db.collection('proofs').findOne({...this.scope,_id:oid(input.proofId),projectId},{projection:{status:1}});
+  const requestedProofId=input.proofId!==undefined&&input.proofId!==null&&input.proofId!==''
+   ?input.proofId
+   :(input.proofId!==null&&input.separateIssue!==true&&fileFeedback?.proofId?fileFeedback.proofId:undefined);
+  let linkedProof;
+  if(requestedProofId!==undefined){
+   if(typeof requestedProofId!=='string')throw new Problem(400,'Invalid proof ID');
+   const proof=await this.db.collection('proofs').findOne({...this.scope,_id:oid(requestedProofId),projectId},{projection:{status:1,fileRevisions:1}});
    if(!proof)throw new Problem(404,'Proof not found');
    if(proof.status==='resolved')throw resolvedProofLinkError();
-   proofId=String(proof._id);
+   linkedProof=proof;
   }else if(input.proofId!==null&&input.separateIssue!==true){
-   const activeProof=await this.findActiveProofForPage(projectId,page);
-   if(activeProof)proofId=String(activeProof._id);
+   linkedProof=await this.findActiveProofForPage(projectId,page);
   }
-  const report:any={...this.scope,_id:new ObjectId(),projectId,proofId,page,environment:textInput(input.environment,'environment',80),title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status:'open',assigneeId:null,assigneeIds:[],requiredApproverIds:[],approvals:[],createdAt:new Date(),updatedAt:new Date()};
+  if(linkedProof){
+   proofId=String(linkedProof._id);
+   if(fileFeedback?.source==='upload'){
+    const revision=linkedProof.fileRevisions?.find((rev:ProofFileRevision)=>rev.fileId===fileFeedback.fileId);
+    if(revision)fileFeedback.revisionNumber=revision.number;
+   }
+  }
+  const environment=fileFeedback&&(!input.environment||!String(input.environment).trim())?'files':textInput(input.environment,'environment',80);
+  const report:any={...this.scope,_id:new ObjectId(),projectId,proofId,page,environment,title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status:'open',assigneeId:null,assigneeIds:[],requiredApproverIds:[],approvals:[],createdAt:new Date(),updatedAt:new Date()};
+  const clientMutationId=input.clientMutationId!==undefined&&input.clientMutationId!==null&&input.clientMutationId!==''
+   ?textInput(input.clientMutationId,'clientMutationId',200):undefined;
+  if(clientMutationId){
+   const existing=await this.db.collection('reports').findOne({...this.scope,projectId,clientMutationId},{projection:{screenshot:0}});
+   if(existing)return presentReport(existing);
+  }
+  if(fileFeedback)report.fileFeedback=fileFeedback;
   if(input.pdfPin!==undefined){if(!page.startsWith('file:'))throw new Problem(400,'PDF pins require a local file URL');report.pdfPin=pdfPinInput(input.pdfPin);}
-  const {screenshot,...capture}=screenshotInput(input,report.pdfPin);
+  const filePin=fileFeedback?.pin as {x:number;y:number;width?:number;height?:number}|undefined;
+  const fileShotInput=filePin&&input.screenshot&&input.screenshotPin===undefined&&(fileFeedback?.mediaKind==='pdf'||fileFeedback?.mediaKind==='image')
+   ?{...input,screenshotPin:{x:filePin.x,y:filePin.y,...(filePin.width!==undefined&&filePin.height!==undefined?{width:filePin.width,height:filePin.height}:{})}}
+   :input;
+  const {screenshot,...capture}=screenshotInput(fileShotInput,report.pdfPin);
   Object.assign(report,capture);
   report.visitorSubmitted=typeof user==='function';
   if(report.visitorSubmitted&&input.widgetPublic===true)report.widgetPublic=true;
   if(report.visitorSubmitted&&typeof input.publicAuthorName==='string'&&input.publicAuthorName)report.publicAuthorName=input.publicAuthorName;
   if(typeof user==='function')user=await user();
   report.reporterId=String(user._id);
-  report.feedbackNumber=await this.nextFeedbackNumber(projectId,page);
+  report.feedbackNumber=fileFeedback&&fileFeedback.source!=='upload'
+   ?await this.nextFileFeedbackNumber(projectId,String(fileFeedback.fileId),page)
+   :await this.nextFeedbackNumber(projectId,page);
   // Binary is embedded in the same bounded document: report and screenshot are atomic.
-  await this.db.collection('reports').insertOne({...report,...(screenshot?{screenshot}:{})});
+  try{
+   await withStorage(this,screenshot?.length()??0,()=>this.db.collection('reports').insertOne({...report,...(clientMutationId?{clientMutationId}:{}),...(screenshot?{screenshot}:{})}));
+  }catch(error){
+   if(isDuplicateKey(error)&&clientMutationId){
+    const existing=await this.db.collection('reports').findOne({...this.scope,projectId,clientMutationId},{projection:{screenshot:0}});
+    if(existing)return presentReport(existing);
+   }
+   throw error;
+  }
   if(proofId&&await this.isProofResolved(proofId)){
    // A proof may have closed after the lookup but before insertion.
    const undo=await this.db.collection('reports').deleteOne({...this.scope,_id:report._id,proofId,status:'open',stateVersion:{$exists:false}});
@@ -1401,7 +1588,14 @@ export class Store {
  private async populateMentions(comments:Record<string,any>[]) {
   const ids=comments.flatMap(comment=>(comment.mentions||[]).filter((person:any)=>!person.guest&&!person.username&&/^[a-f0-9]{24}$/.test(person._id)).map((person:any)=>oid(person._id)));
   const people=new Map((ids.length?await this.directory(ids,false):[]).map(user=>[String(user._id),user.username]));
-  for(const comment of comments)comment.mentions=(comment.mentions||[]).map((person:any)=>person.guest?person:({...person,username:person.username||people.get(person._id)}));
+  for(const comment of comments){
+   comment.mentions=(comment.mentions||[]).map((person:any)=>person.guest?person:({...person,username:person.username||people.get(person._id)}));
+   if(comment.reactions!==undefined){
+    const normalized=normalizeCommentReactions(comment.reactions);
+    if(Object.keys(normalized).length)comment.reactions=normalized;
+    else delete comment.reactions;
+   }
+  }
  }
  // Account profiles are shared only with teams the account has joined or
  // explicitly paired with. A domain rule or typed project email isn't proof.
@@ -1545,10 +1739,10 @@ export class Store {
   const text=commentText(body),report=options.report??await this.report(id);
   const {replyToId,action,skipMentions,report:_report,...source}=options;
   if(action!==undefined){
-   if(action!=='require_changes'&&action!=='approve')throw new Problem(400,'Invalid comment action');
+   if(action!=='approve')throw new Problem(400,'Invalid comment action');
    if(typeof user==='function'||user.guest)throw new Problem(403,'Account required');
    if(replyToId!==undefined)throw new Problem(400,'Comment actions cannot be used on replies');
-   if(action==='approve'&&!report.requiredApproverIds.includes(String(user._id))){
+   if(!report.requiredApproverIds.includes(String(user._id))){
     throw new Problem(403,'Only required approvers can approve this issue');
    }
   }
@@ -1563,13 +1757,11 @@ export class Store {
   const author=typeof user==='function'?await user():user;
   const mentions=skipMentions?[]:await this.commentMentions(report.projectId,text);
   const now=new Date();
-  const changeFields=action==='require_changes'?{changeRequired:true,changeResolvedAt:null,changeResolvedBy:null}:{};
-  const comment={...this.scope,_id:new ObjectId(),reportId:id,authorId:String(author._id),body:text,mentions,createdAt:now,...changeFields,...source,...thread};
+  const comment={...this.scope,_id:new ObjectId(),reportId:id,authorId:String(author._id),body:text,mentions,createdAt:now,...source,...thread};
   await this.db.collection('comments').insertOne({...comment,projectId:report.projectId});
-  if(action){
+  if(action==='approve'){
    try{
-    if(action==='approve')await this.setApproval(author,id,true);
-    else await this.applyReportUpdate(author,id,{status:'changes_required'},{revokeOwnApproval:true});
+    await this.setApproval(author,id,true);
    }catch(error){
     // Approval requirements or the report itself may have changed since validation.
     if(error instanceof Problem)await this.db.collection('comments').deleteOne({...this.scope,_id:comment._id});
@@ -1611,40 +1803,16 @@ export class Store {
   if(kind==='report')await this.syncCommentNotifications(item,comment);
   return comment;
  }
- async openChangeRequestCount(id:string){
-  return this.db.collection('comments').countDocuments({
-   ...this.scope,reportId:id,deletedAt:null,changeRequired:true,changeResolvedAt:null
-  });
- }
- async reportRequestedChanges(id:string){
-  const items=await this.db.collection('comments').find(
-   {...this.scope,reportId:id,deletedAt:null,changeRequired:true},
-   {projection:{projectId:0}}
-  ).sort({createdAt:1,_id:1}).toArray();
-  await this.populateMentions(items);
-  return items;
- }
- async setCommentChangeState(user:User,id:string,commentId:string,done:unknown){
-  const comment=await this.changeRequestState('report',user,id,commentId,done);
-  return {comment,report:await this.report(id)};
- }
  async setProofCommentChangeState(user:User,id:string,commentId:string,done:unknown){
-  return this.changeRequestState('proof',user,id,commentId,done);
- }
- private async changeRequestState(kind:Workflow,user:User,id:string,commentId:string,done:unknown){
-  const {key,collection}=workflows[kind];
   if(user.guest)throw new Problem(403,'Account required');
   if(typeof done!=='boolean')throw new Problem(400,'done must be a boolean');
-  const item=await this[kind](id);
-  if(!done&&kind==='report'&&item.status==='resolved'&&item.proofId&&await this.isProofResolved(item.proofId)){
-   throw resolvedProofLinkError();
-  }
+  await this.proof(id);
   const now=new Date();
   const update=done
    ?{changeResolvedAt:now,changeResolvedBy:String(user._id)}
    :{changeResolvedAt:null,changeResolvedBy:null};
-  const comments=this.db.collection(workflows[kind].comments);
-  const filter={...this.scope,[key]:id,_id:oid(commentId),deletedAt:null,changeRequired:true};
+  const comments=this.db.collection('proofComments');
+  const filter={...this.scope,proofId:id,_id:oid(commentId),deletedAt:null,changeRequired:true};
   const projection={projectId:0};
   for(;;){
    const previous=await comments.findOneAndUpdate(
@@ -1660,8 +1828,8 @@ export class Store {
     return existing;
    }
    try{
-    if(done)await this.applyWorkflowUpdate(kind,user,id,{},{restore:true});
-    else await this.applyWorkflowUpdate(kind,user,id,{status:'changes_required'},{revokeOwnApproval:true});
+    if(done)await this.applyWorkflowUpdate('proof',user,id,{},{restore:true});
+    else await this.applyWorkflowUpdate('proof',user,id,{status:'changes_required'},{revokeOwnApproval:true});
    }catch(error){
     if(error instanceof Problem){
      await comments.updateOne(
@@ -1671,11 +1839,45 @@ export class Store {
     }
     throw error;
    }
-   await this.db.collection(collection).updateOne({...this.scope,_id:oid(id)},{$max:{updatedAt:now}});
+   await this.db.collection('proofs').updateOne({...this.scope,_id:oid(id)},{$max:{updatedAt:now}});
    const comment:typeof previous={...previous,...update};
    await this.populateMentions([comment]);
    return comment;
   }
+ }
+ async toggleCommentReaction(user:User,id:string,commentId:string,reaction:unknown,active?:unknown){
+  return this.updateThreadCommentReaction('report',user,id,commentId,reaction,active);
+ }
+ async toggleProofCommentReaction(user:User,id:string,commentId:string,reaction:unknown,active?:unknown){
+  return this.updateThreadCommentReaction('proof',user,id,commentId,reaction,active);
+ }
+ private async updateThreadCommentReaction(kind:Workflow,user:User,id:string,commentId:string,reaction:unknown,active?:unknown){
+  if(!isCommentReaction(reaction))throw new Problem(400,'Invalid reaction');
+  if(active!==undefined&&typeof active!=='boolean')throw new Problem(400,'active must be a boolean');
+  const {key,comments:collectionName}=workflows[kind];
+  await this[kind](id);
+  const userId=String(user._id);
+  const filter={...this.scope,[key]:id,_id:oid(commentId),deletedAt:null};
+  const field=`reactions.${reaction}`;
+  const update=active===true
+   ?{$addToSet:{[field]:userId}}
+   :active===false
+    ?{$pull:{[field]:userId}}
+    :[{$set:{reactions:{$mergeObjects:[
+     {$cond:[{$eq:[{$type:'$reactions'},'object']},'$reactions',{}]},
+     {[reaction]:{$cond:[
+      {$in:[userId,{$cond:[{$isArray:`$${field}`},`$${field}`,[]]}]},
+      {$setDifference:[{$cond:[{$isArray:`$${field}`},`$${field}`,[]]},[userId]]},
+      {$setUnion:[{$cond:[{$isArray:`$${field}`},`$${field}`,[]]},[userId]]}
+     ]}}
+    ]}}}];
+  const updated=await this.db.collection(collectionName).findOneAndUpdate(
+   filter,
+   update as any,
+   {returnDocument:'after',projection:{_id:1,reactions:1}}
+  );
+  if(!updated)throw new Problem(404,'Comment not found');
+  return {commentId:String(updated._id),reactions:normalizeCommentReactions(updated.reactions)};
  }
  async deleteComment(user:User,id:string,commentId:string) {
   return this.deleteThreadComment('report',user,id,commentId);
@@ -1692,15 +1894,15 @@ export class Store {
   // Strip the content first. Retain a content-free root even if a reply is still in flight.
   const previous=await comments.findOneAndUpdate(
    {...filter,_id:oid(commentId),authorId:String(user._id),deletedAt:null},
-   {$set:{deletedAt},$unset:{body:'',mentions:'',authorId:'',editedAt:'',changeRequired:'',changeResolvedAt:'',changeResolvedBy:''}},
+   {$set:{deletedAt},$unset:{body:'',mentions:'',authorId:'',editedAt:'',changeRequired:'',changeResolvedAt:'',changeResolvedBy:'',reactions:''}},
    {returnDocument:'before',projection:{parentId:1,changeRequired:1,changeResolvedAt:1}}
   );
   if(!previous)throw new Problem(404,'Comment not found');
   if(previous.parentId)await comments.deleteOne({...filter,_id:previous._id});
   if(kind==='report')await this.db.collection('notifications').deleteMany({...filter,commentId,kind:'mention'});
   await this.db.collection(collection).updateOne({...this.scope,_id:oid(id)},{$max:{updatedAt:deletedAt}});
-  if(previous.changeRequired&&!previous.changeResolvedAt){
-   await this.applyWorkflowUpdate(kind,user,id,{},{restore:true});
+  if(kind==='proof'&&previous.changeRequired&&!previous.changeResolvedAt){
+   await this.applyWorkflowUpdate('proof',user,id,{},{restore:true});
   }
  }
  async previewMentions(user:User,id:string,body:unknown,commentId?:unknown){
@@ -1800,7 +2002,7 @@ export class Store {
   }
   const itemId=oid(id);
   const items=this.db.collection(collection);
-  const openChanges=()=>isProof?this.openProofChangeRequestCount(id):this.openChangeRequestCount(id);
+  const openChanges=()=>isProof?this.openProofChangeRequestCount(id):Promise.resolve(0);
   const changesRequired=(open:number)=>new Problem(409,`All requested changes must be finished before this ${label} can be marked done (${open} open)`,'CHANGES_REQUIRED');
   const openIssuesRequired=(open:number)=>new Problem(409,`All linked issues must be resolved or unlinked before this proof can be marked done (${open} open)`,'OPEN_ISSUES_REQUIRED');
   let activeMemberIds:Set<string>|undefined;
@@ -1875,7 +2077,8 @@ export class Store {
     }
    }
    const preparedPages=editPages?await this.prepareProofPages(
-    previous.projectId,input.pages===undefined?previous.pages:input.pages,input.fileLabels,previous.fileLabels
+    previous.projectId,input.pages===undefined?previous.pages:input.pages,input.fileLabels,previous.fileLabels,
+    Boolean(!(previous.pages?.length)||await this.db.collection('projectFiles').findOne({...this.scope,proofId:id,status:'active'},{projection:{_id:1}}))
    ):null;
    const now=new Date();
    const nextVersion=this.nextStateVersion(previous);
@@ -1883,13 +2086,23 @@ export class Store {
    const unset:Record<string,string>={};
    if(nextTitle!==undefined)update.title=nextTitle;
    if(nextNotes!==undefined)update.notes=nextNotes;
-   if(preparedPages)Object.assign(update,preparedPages);
+   if(preparedPages){
+    const histories=indexProofRevisions(previous.fileRevisions);
+    for(const fileId of Object.keys(preparedPages.fileLabels)){
+     if(!Object.hasOwn(previous.fileLabels??{},fileId))requireAdmin(user);
+     const history=histories.get(fileId);
+     if(history&&history.at(-1)!.fileId!==fileId)throw new Problem(409,'This file is an earlier revision. Refresh the proof.');
+    }
+    Object.assign(update,preparedPages);
+   }
    if(restore||input.status!==undefined){
     update.status=nextStatus;
-    if(nextStatus==='changes_required'&&previous.status!=='changes_required'){
-     update.statusBeforeChangesRequired=previous.status;
-    }else if(nextStatus!=='changes_required'&&previous.statusBeforeChangesRequired!==undefined){
-     unset.statusBeforeChangesRequired='';
+    if(isProof){
+     if(nextStatus==='changes_required'&&previous.status!=='changes_required'){
+      update.statusBeforeChangesRequired=previous.status;
+     }else if(nextStatus!=='changes_required'&&previous.statusBeforeChangesRequired!==undefined){
+      unset.statusBeforeChangesRequired='';
+     }
     }
    }
    const linkId=hasProofId?nextProofId:!isProof&&reopened?previous.proofId:null;
@@ -1910,7 +2123,7 @@ export class Store {
    }
    const ops:Record<string,unknown>={$set:update};
    if(Object.keys(unset).length)ops.$unset=unset;
-   const result=await items.updateOne(this.workflowCasFilter(itemId,previous,['statusBeforeChangesRequired']),ops);
+   const result=await items.updateOne(this.workflowCasFilter(itemId,previous,isProof?['statusBeforeChangesRequired']:[]),ops);
    if(!result.matchedCount)continue;
    // Standalone MongoDB cannot atomically check comments and linked issues with the write.
    // Reconcile before emitting activity, invitations or notifications.
@@ -2122,17 +2335,47 @@ export class Store {
   );
   return {ok:true,unreadCount:0};
  }
- async updateScreenshot(user:User,id:string,input:Record<string,unknown>,source:'extension'|'widget') {
+ private async screenshotSource(report:Record<string,any>,input:unknown):Promise<FileScreenshotSource> {
+  if(!report.fileFeedback||!input||typeof input!=='object')throw new Problem(400,'Invalid file screenshot source');
+  const {proofId,fileId,pageNumber}=input as Record<string,unknown>;
+  if(report.proofId&&report.proofId!==proofId)throw new Problem(400,'Screenshot must come from the same proof');
+  const scope={...this.scope,projectId:report.projectId};
+  const proof=await this.db.collection('proofs').findOne({...scope,_id:oid(proofId)},{projection:{fileRevisions:1}});
+  const revision=proofFileHistory(proof?.fileRevisions,report.fileFeedback.fileId).find(r=>r.fileId===fileId);
+  if(!revision)throw new Problem(400,'Choose a revision of the same file');
+  const upload=revision.source==='upload';
+  const file=await this.db.collection(upload?'uploads':'projectFiles').findOne(
+   {...scope,_id:oid(fileId)},{projection:{type:1,mediaKind:1}}
+  );
+  if(!file)throw new Problem(404,'Screenshot source file not found');
+  const kind=upload?classifyFile(revision.name,file.type).kind:file.mediaKind;
+  const source={fileId:revision.fileId,revisionNumber:revision.number};
+  if(kind==='pdf'){
+   if(typeof pageNumber!=='number'||!Number.isSafeInteger(pageNumber)||pageNumber<1||pageNumber>100000)throw new Problem(400,'Invalid PDF page number');
+   return {...source,pageNumber};
+  }
+  if(pageNumber!==undefined||!['image','video'].includes(kind))throw new Problem(400,'Invalid file screenshot source');
+  return source;
+ }
+ async updateScreenshot(user:User,id:string,input:Record<string,unknown>,source:'extension'|'widget'|'files'|'mcp') {
   if(user.guest)throw new Problem(403,'Account required');
   if(source==='widget'){
    const report=await this.report(id);
-   if(!report.pin||report.pdfPin||!/^https?:/.test(report.page)||input.widgetPage!==report.page||input.projectId!==report.projectId){
-    throw new Problem(403,'Capture the pinned page with the extension or widget.');
+   if(!report.fileFeedback){
+    if(!report.pin||report.pdfPin||!/^https?:/.test(report.page)||input.widgetPage!==report.page||input.projectId!==report.projectId){
+     throw new Problem(403,'Capture the pinned page with the extension or widget.');
+    }
+    await this.visitorProject(report.projectId);
    }
-   await this.visitorProject(report.projectId);
   }
+  const externalId=source==='mcp'&&input.externalId!==undefined?textInput(input.externalId,'externalId',200):undefined;
+  const {undoVersion}=input;
+  const undo=undoVersion!==undefined;
   const capture=screenshotInput(input);
-  if(!capture.screenshot)throw new Problem(400,'Capture a screenshot');
+  if(!undo&&!capture.screenshot)throw new Problem(400,'Capture a screenshot');
+  if(undo&&(typeof undoVersion!=='number'||!Number.isSafeInteger(undoVersion)||undoVersion<2||capture.screenshot||input.screenshotSource!==undefined)){
+   throw new Problem(400,'Invalid screenshot version to undo');
+  }
   const reports=this.db.collection('reports');
   const history=this.db.collection('screenshotHistory');
   const filter={...this.scope,_id:oid(id)};
@@ -2142,22 +2385,54 @@ export class Store {
   for(;;){
    const report=await reports.findOne(filter);
    if(!report)throw new Problem(404,'Report not found');
-   checkRecapture(report,capture);
-   const previous=report.screenshot ? currentScreenshot(report) : null;
-   if(previous){
-    const key={...this.scope,reportId:id,version:previous.version};
-    await retryUpsert(()=>history.updateOne(key,{$setOnInsert:{...previous,screenshot:report.screenshot}},{upsert:true}));
+   if(source==='mcp'&&report.fileFeedback)throw new Problem(400,'File feedback screenshots must be updated from the file viewer.');
+   if(externalId){
+    if(report.screenshotExternalId===externalId)return {...currentScreenshot(report),created:false};
+    const priorMatch=await history.findOne<ReturnType<typeof currentScreenshot>>(
+     {...this.scope,reportId:id,externalId},
+     {projection:{_id:0,version:1,authorId:1,createdAt:1,screenshotPin:1,screenshotSource:1,viewport:1}}
+    );
+    if(priorMatch)return {...priorMatch,created:false};
    }
+   if((undo||input.screenshotSource!==undefined)&&(source==='extension'||source==='mcp'||!report.fileFeedback)){
+    throw new Problem(403,'File feedback required');
+   }
+   checkRecapture(report,capture,source);
+   const screenshotSource=input.screenshotSource===undefined?null:await this.screenshotSource(report,input.screenshotSource);
+   const original=report.fileFeedback;
+   const samePage=!screenshotSource||(screenshotSource.fileId===original.fileId&&
+    (!original.pin?.pageNumber||original.pin.pageNumber===screenshotSource.pageNumber));
+   let image={
+    ...capture,...(original?{screenshotSource}:{}),
+    screenshotPin:samePage?capture.screenshotPin??null:null,viewport:capture.viewport??null
+   };
+   if(undo){
+    // Restore as another version. Never undo a newer update from a different tab or teammate.
+    if(report.screenshotVersion!==undoVersion||report.screenshotAuthorId!==authorId)throw new Problem(409,'The screenshot has changed. Refresh and try again.');
+    const prior=await history.findOne({...this.scope,reportId:id,version:undoVersion-1});
+    if(!prior?.screenshot)throw new Problem(409,'Previous screenshot unavailable');
+    image={hasScreenshot:true,screenshot:prior.screenshot,screenshotSource:prior.screenshotSource??null,
+     screenshotPin:prior.screenshotPin??null,viewport:prior.viewport??null};
+   }
+   const previous=report.screenshot ? currentScreenshot(report) : null;
    const version=(previous?.version??0)+1;
    const createdAt=new Date();
    const update={
-    ...capture,screenshotVersion:version,screenshotCreatedAt:createdAt,screenshotAuthorId:authorId,
-    screenshotPin:capture.screenshotPin??null,viewport:capture.viewport??null
+    ...image,screenshotExternalId:externalId??null,screenshotVersion:version,screenshotCreatedAt:createdAt,screenshotAuthorId:authorId
    };
-   const result=await reports.updateOne({...filter,screenshotVersion:report.screenshotVersion??null},
-    {$set:update,$max:{updatedAt:createdAt}});
-   if(!result.matchedCount)continue;
-   await this.db.collection('reportActivity').insertOne({...this.scope,reportId:id,kind:'screenshot',version,authorId,createdAt});
+   const result=await withStorage(this,image.screenshot?.length()??0,async()=>{
+    if(previous){
+     const key={...this.scope,reportId:id,version:previous.version};
+     await retryUpsert(()=>history.updateOne(key,{$setOnInsert:{
+      ...previous,screenshot:report.screenshot,...(report.screenshotExternalId?{externalId:report.screenshotExternalId}:{})
+     }},{upsert:true}));
+    }
+    const updated=await reports.updateOne({...filter,screenshotVersion:report.screenshotVersion??null},
+     {$set:update,$max:{updatedAt:createdAt}});
+    return updated.matchedCount?updated:null;
+   });
+   if(!result)continue;
+   await this.db.collection('reportActivity').insertOne({...this.scope,reportId:id,kind:'screenshot',version,authorId,createdAt,...(source==='mcp'?{apiSubmitted:true}:{})});
    return currentScreenshot(update);
   }
  }
@@ -2167,7 +2442,7 @@ export class Store {
   if(current.version===1)return [current];
   const older=await this.db.collection('screenshotHistory').find({
    ...this.scope,reportId:String(report._id),version:{$lt:current.version}
-  },{projection:{_id:0,version:1,authorId:1,createdAt:1,screenshotPin:1,viewport:1}}).sort({version:-1}).toArray();
+  },{projection:{_id:0,version:1,authorId:1,createdAt:1,screenshotPin:1,screenshotSource:1,viewport:1}}).sort({version:-1}).toArray();
   return [current,...older];
  }
  async screenshot(id:string,version?:number) {
@@ -2259,15 +2534,18 @@ export class Store {
   return this.getBranding();
  }
  hasVisualFeedback(input:any){
-  return Boolean(input?.pin||input?.pdfPin||input?.screenshot);
+  return Boolean(input?.pin||input?.pdfPin||input?.screenshot||input?.fileFeedback?.pin);
  }
- formatProofFeedbackComment(title:unknown,description:unknown,page:string,proof:Record<string,any>){
+ formatProofFeedbackComment(title:unknown,description:unknown,page:string,proof:Record<string,any>,connectedFileId?:string){
   const summary=textInput(title,'summary',200).replace(/[\r\n]+/g,' ');
   const details=textInput(description??'','details',4500,0);
   const uploadId=reviewUploadId(page);
-  const pageLabel=uploadId?(proof.fileLabels?.[uploadId]||'Uploaded file'):page;
+  const fileId=uploadId||connectedFileId;
+  const revision=fileId&&proof.fileRevisions?.find((rev:ProofFileRevision)=>rev.fileId===fileId);
+  const fileLabel=uploadId?(proof.fileLabels?.[uploadId]||'Uploaded file'):connectedFileId?decodeURIComponent(new URL(page).pathname.slice(1)):null;
+  const pageLabel=revision?`Revision ${revision.number} · ${fileLabel}`:fileLabel||page;
   const body=details?`**${summary}**\n\n${details}`:`**${summary}**`;
-  if((proof.pages?.length??0)<=1)return body;
+  if(!revision&&!connectedFileId&&(proof.pages?.length??0)<=1)return body;
   // Keep all of the feedback even when a long URL would exceed the comment limit.
   const labelLimit=5000-body.length-'Page: \n\n'.length;
   const label=pageLabel.length>labelLimit?pageLabel.slice(0,labelLimit-1)+'…':pageLabel;
@@ -2314,7 +2592,9 @@ export class Store {
   const docs=await this.db.collection('proofs').find(filter).sort({createdAt:-1,_id:-1}).limit(200).toArray();
   if(!docs.length)return [];
   const ids=docs.map(d=>String(d._id));
-  const [issueCounts,changeCounts]=await Promise.all([
+  const earlierFiles=docs.flatMap(doc=>earlierConnectedIds(doc.fileRevisions)).map(oid);
+  const hiddenConnections=await this.historicalConnections(ids,earlierFiles);
+  const [issueCounts,changeCounts,connectionCounts,connectedFileCounts]=await Promise.all([
    this.db.collection('reports').aggregate([
     {$match:{...this.scope,proofId:{$in:ids}}},
     {$group:{_id:'$proofId',total:{$sum:1},open:{$sum:{$cond:[{$ne:['$status','resolved']},1,0]}}}}
@@ -2322,10 +2602,20 @@ export class Store {
    this.db.collection('proofComments').aggregate([
     {$match:{...this.scope,proofId:{$in:ids},deletedAt:null,changeRequired:true,changeResolvedAt:null}},
     {$group:{_id:'$proofId',open:{$sum:1}}}
+   ]).toArray(),
+   this.db.collection('folderConnections').aggregate([
+    {$match:{...this.scope,proofId:{$in:ids},$or:[{kind:'folder'},{_id:{$nin:hiddenConnections.map(oid)}}]}},
+    {$group:{_id:'$proofId',count:{$sum:1}}}
+   ]).toArray(),
+   this.db.collection('projectFiles').aggregate([
+    {$match:{...this.scope,proofId:{$in:ids},status:'active',_id:{$nin:earlierFiles}}},
+    {$group:{_id:'$proofId',count:{$sum:1}}}
    ]).toArray()
   ]);
   const issueMap=new Map(issueCounts.map(r=>[String(r._id),{total:r.total as number,open:r.open as number}]));
   const changeMap=new Map(changeCounts.map(r=>[String(r._id),r.open as number]));
+  const connMap=new Map(connectionCounts.map(r=>[String(r._id),r.count as number]));
+  const fileMap=new Map(connectedFileCounts.map(r=>[String(r._id),r.count as number]));
   return docs.map(doc=>{
    const id=String(doc._id);
    const counts=issueMap.get(id)??{total:0,open:0};
@@ -2333,7 +2623,9 @@ export class Store {
     ...presentProof(doc),
     totalIssueCount:counts.total,
     openIssueCount:counts.open,
-    openChangeCount:changeMap.get(id)??0
+    openChangeCount:changeMap.get(id)??0,
+    connectionCount:connMap.get(id)??0,
+    connectedFileCount:fileMap.get(id)??0
    };
   });
  }
@@ -2341,6 +2633,19 @@ export class Store {
   const doc=await this.db.collection('proofs').findOne({...this.scope,_id:oid(id)});
   if(!doc)throw new Problem(404,'Proof not found');
   return presentProof(doc);
+ }
+ async proofSummary(id:string,fileId?:string){
+  if(!/^[a-f0-9]{24}$/.test(id))return null;
+  const doc=await this.db.collection('proofs').findOne(
+   {...this.scope,_id:oid(id)},
+   {projection:{title:1,proofNumber:1,status:1,...(fileId?{fileRevisions:1}:{})}}
+  );
+  if(!doc)return null;
+  const history=fileId?proofFileHistory(doc.fileRevisions,fileId):[];
+  return {
+   _id:String(doc._id),title:doc.title,proofNumber:doc.proofNumber,status:doc.status,
+   ...(history.length?{fileRevision:history.find(rev=>rev.fileId===fileId)!.number,revisionCount:history.length}:{})
+  };
  }
  async openProofIssueCount(id:string){
   return this.db.collection('reports').countDocuments({...this.scope,proofId:id,status:{$ne:'resolved'}});
@@ -2361,26 +2666,44 @@ export class Store {
  async proofActivity(id:string,offset=0,limit=300,focus?:string|null){
   return this.activityTimeline('proof',id,offset,limit,focus);
  }
+ private async historicalConnections(proofIds:string[],earlierFiles:ObjectId[]):Promise<string[]>{
+  if(!earlierFiles.length)return [];
+  const rows=await this.db.collection('projectFiles').aggregate([
+   {$match:{...this.scope,proofId:{$in:proofIds},connectionId:{$type:'string'}}},
+   {$group:{_id:'$connectionId',historicalOnly:{$min:{$in:['$_id',earlierFiles]}}}},
+   {$match:{historicalOnly:true}}
+  ]).toArray();
+  return rows.map(row=>String(row._id));
+ }
  async proofDetail(user:User,id:string,offset=0,limit=300,focus?:string|null){
   const thread=await this.proofActivity(id,offset,limit,focus);
   const proof=await this.proof(id);
-  const [linkedIssues,requestedChanges,mentionable,invitation]=await Promise.all([
+  const [linkedIssues,requestedChanges,mentionable,invitation,proofFolders]=await Promise.all([
    this.db.collection('reports').find({...this.scope,proofId:id},{projection:{screenshot:0}}).sort({createdAt:-1,_id:-1}).toArray(),
    this.proofRequestedChanges(id),
    user.guest?[]:this.mentionableUsers(proof.projectId),
    proof.invitationId&&/^[a-f0-9]{24}$/.test(proof.invitationId)
     ?this.db.collection('invitations').findOne({...this.scope,_id:oid(proof.invitationId)},{projection:{expiresAt:1,revokedAt:1,rules:1}})
-    :Promise.resolve(null)
+    :Promise.resolve(null),
+   this.listFolderConnections(new URLSearchParams({projectId:proof.projectId,proofId:id}))
   ]);
   const issues=linkedIssues.map(presentReport);
+  const earlier=new Set(earlierConnectedIds(proof.fileRevisions));
+  const connectedFiles=proofFolders.files.filter(file=>!earlier.has(String(file._id)));
+  const hidden=new Set(await this.historicalConnections([id],[...earlier].map(oid)));
+  const connections=proofFolders.connections.filter(conn=>conn.kind==='folder'||!hidden.has(String(conn._id)));
   return {
    proof:{
     ...proof,
     totalIssueCount:issues.length,
     openIssueCount:issues.filter(item=>item.status!=='resolved').length,
-    openChangeCount:requestedChanges.filter((item:any)=>!item.changeResolvedAt).length
+    openChangeCount:requestedChanges.filter((item:any)=>!item.changeResolvedAt).length,
+    connectionCount:connections.length,
+    connectedFileCount:connectedFiles.filter((f:any)=>f.status==='active').length
    },
    linkedIssues:issues,
+   connections,
+   connectedFiles,
    ...thread,
    requestedChanges,
    mentionable,
@@ -2392,6 +2715,84 @@ export class Store {
     active:!invitation.revokedAt&&(!invitation.expiresAt||new Date(invitation.expiresAt)>new Date())
    }:null
   };
+ }
+ async proofRevisionChoices(user:User,id:string,query:string){
+  if(user.guest)throw new Problem(403,'Account required');
+  const proof=await this.proof(id);
+  const used=(proof.fileRevisions??[]).map((rev:ProofFileRevision)=>oid(rev.fileId));
+  const match=new RegExp(textInput(query,'filename',200,0).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'i');
+  const scope={...this.scope,projectId:proof.projectId};
+  const uploadIds=Object.keys(proof.fileLabels??{}).map(oid);
+  const [uploads,locals]=await Promise.all([
+   this.db.collection('uploads').find({
+    ...scope,_id:{$nin:used,...(user.role==='admin'?{}:{$in:uploadIds})},name:match
+   },{projection:{name:1,size:1,createdAt:1}}).sort({_id:-1}).limit(100).toArray(),
+   this.db.collection('projectFiles').find({
+    ...scope,proofId:id,status:'active',_id:{$nin:used},relativePath:match
+   },{projection:{relativePath:1,size:1,createdAt:1}}).sort({_id:-1}).limit(100).toArray()
+  ]);
+  return [
+   ...locals.map(f=>({source:'local',fileId:String(f._id),name:f.relativePath,size:f.size,createdAt:f.createdAt})),
+   ...uploads.map(f=>({source:'upload',fileId:String(f._id),name:f.name,size:f.size,createdAt:f.createdAt}))
+  ];
+ }
+ async addProofFileRevision(user:User,id:string,input:any){
+  if(user.guest)throw new Problem(403,'Account required');
+  const proof=await this.db.collection('proofs').findOne({...this.scope,_id:oid(id)});
+  if(!proof)throw new Problem(404,'Proof not found');
+  if(proof.status==='resolved')throw new Problem(409,'Reopen this proof before adding a revision');
+  const currentId=String(oid(input.currentFileId));
+  const fileId=String(oid(input.fileId));
+  if(input.source!=='local'&&input.source!=='upload')throw new Problem(400,'Choose a connected file or upload');
+  const revisions:ProofFileRevision[]=proof.fileRevisions??[];
+  const history=proofFileHistory(revisions,currentId);
+  if(history.length&&history.at(-1)!.fileId!==currentId)throw new Problem(409,'A newer revision is available. Refresh the proof.');
+  if(currentId===fileId||revisions.some(rev=>rev.fileId===fileId)){
+   throw new Problem(409,'This file is already part of a revision history on this proof.');
+  }
+  const pages:string[]=proof.pages;
+  const currentSource=pages.some(page=>reviewUploadId(page)===currentId)?'upload':'local';
+  const scope={...this.scope,projectId:proof.projectId};
+  const lookup=async(fileId:string,source:FileSourceKind,current:boolean)=>{
+   if(source==='upload'){
+    if(!current&&!pages.some(page=>reviewUploadId(page)===fileId))requireAdmin(user);
+    const file=await this.db.collection('uploads').findOne({...scope,_id:oid(fileId)},{projection:{name:1,createdAt:1,createdBy:1}});
+    if(!file)throw new Problem(404,'Uploaded file not found in this project');
+    return {fileId,source,name:String(file.name),addedAt:file.createdAt,addedBy:String(file.createdBy)};
+   }
+   const file=await this.db.collection('projectFiles').findOne({
+    ...scope,proofId:id,_id:oid(fileId),...(current?{}:{status:'active'})
+   },{projection:{relativePath:1,createdAt:1,lastSyncedBy:1}});
+   if(!file)throw new Problem(404,'Connected file not found on this proof');
+   return {fileId,source,name:String(file.relativePath),addedAt:file.createdAt,addedBy:String(file.lastSyncedBy)};
+  };
+  const [current,next]=await Promise.all([lookup(currentId,currentSource,true),lookup(fileId,input.source,false)]);
+  const now=new Date();
+  const rootId=history[0]?.rootId??currentId;
+  if(!history.length)revisions.push({...current,rootId,number:1});
+  const revision:ProofFileRevision={...next,rootId,number:(history.length||1)+1,addedAt:now,addedBy:String(user._id)};
+  revisions.push(revision);
+
+  // Only the current upload is a review page. Reusing another page on the
+  // same proof folds that page into the history without duplicating it.
+  const nextPages=pages.filter(page=>reviewUploadId(page)!==fileId);
+  const labels={...proof.fileLabels};
+  const label=labels[currentId];
+  delete labels[currentId];
+  const index=nextPages.findIndex(page=>reviewUploadId(page)===currentId);
+  if(index>=0)nextPages.splice(index,1);
+  if(next.source==='upload'){
+   nextPages.splice(index>=0?index:nextPages.length,0,uploadPageUrl(fileId));
+   labels[fileId]=label&&label!==current.name?label:labels[fileId]||next.name;
+  }
+  const prepared=await this.prepareProofPages(proof.projectId,nextPages,labels,undefined,true);
+  const result=await this.db.collection('proofs').updateOne(
+   this.workflowCasFilter(proof._id,proof),
+   {$set:{...prepared,fileRevisions:revisions,updatedAt:now,stateVersion:this.nextStateVersion(proof)}}
+  );
+  if(!result.matchedCount)throw new Problem(409,'The proof changed. Refresh it before adding a revision.');
+  await this.syncProofInvitations(id,prepared);
+  return revision;
  }
  async updateProof(user:User,id:string,input:any){
   return this.applyProofUpdate(user,id,input);
@@ -2457,6 +2858,682 @@ export class Store {
   }
   await this.db.collection('proofs').updateOne({...this.scope,_id:proof._id},{$max:{updatedAt:now}});
   return comment;
+ }
+ private appendRevision(existing:FileRevisionRecord[]|undefined,entry:FileRevisionRecord){
+  const next=[...(Array.isArray(existing)?existing:[]),entry];
+  return next.length<=100?next:[next[0],...next.slice(-99)];
+ }
+ private async fileFeedbackStats(projectId:string,fileIds:string[]){
+  if(!fileIds.length)return new Map<string,{total:number;open:number;byRevision:Record<string,number>}>();
+  const rows=await this.db.collection('reports').aggregate([
+   {$match:{...this.scope,projectId,'fileFeedback.fileId':{$in:fileIds}}},
+   {$group:{
+    _id:{fileId:'$fileFeedback.fileId',revision:{$ifNull:['$fileFeedback.revisionNumber',1]}},
+    total:{$sum:1},
+    open:{$sum:{$cond:[{$ne:['$status','resolved']},1,0]}}
+   }}
+  ]).toArray();
+  const map=new Map<string,{total:number;open:number;byRevision:Record<string,number>}>();
+  for(const row of rows){
+   const fileId=String(row._id.fileId);
+   const rev=String(row._id.revision);
+   const stats=map.get(fileId)??{total:0,open:0,byRevision:{}};
+   stats.total+=row.total;
+   stats.open+=row.open;
+   stats.byRevision[rev]=(stats.byRevision[rev]||0)+row.total;
+   map.set(fileId,stats);
+  }
+  return map;
+ }
+ async projectFiles(projectId:string,params?:URLSearchParams){
+  const project=await this.project(projectId);
+  const filter:Record<string,unknown>={...this.scope,projectId};
+  const status=params?.get('status');
+  if(status==='active'||status==='deleted')filter.status=status;
+  const kind=params?.get('kind');
+  if(kind&&kind!=='all'){
+   if(!isMediaKind(kind))throw new Problem(400,'Invalid file type filter');
+   filter.mediaKind=kind;
+  }
+  const query=params?.get('q')?.trim();
+  if(query){
+   const pattern=textInput(query,'search',200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+   filter.$or=[{relativePath:{$regex:pattern,$options:'i'}},{name:{$regex:pattern,$options:'i'}}];
+  }
+  const docs=await this.db.collection<Record<string,any>>('projectFiles').find(filter,{projection:{revisions:{$slice:-20}}}).sort({status:1,relativePath:1}).toArray();
+  const stats=await this.fileFeedbackStats(projectId,docs.map(doc=>String(doc._id)));
+  const files:Record<string,any>[]=docs.map(doc=>{
+   const counts=stats.get(String(doc._id));
+   return {
+    ...doc,
+    openFeedbackCount:counts?.open??0,
+    totalFeedbackCount:counts?.total??0,
+    feedbackByRevision:counts?.byRevision??{}
+   };
+  });
+  return {
+   project:{_id:project._id,name:project.name,folderMeta:project.folderMeta??null},
+   files
+  };
+ }
+ private async reconcileScopedFiles(
+  user:User,
+  projectId:string,
+  scope:{connectionId:string|null;proofId:string|null},
+  input:any
+ ){
+  if(user.guest)throw new Problem(403,'A member account is required to sync project folders');
+  const entries=fileSyncEntriesInput(input?.entries);
+  const scanComplete=input?.scanComplete!==false;
+  const confirmEmpty=input?.confirmEmpty===true;
+  let partial=input?.partial===true||!scanComplete;
+  let rootLabel:string|undefined;
+  if(input?.rootLabel!==undefined&&input?.rootLabel!==null&&input?.rootLabel!==''){
+   const raw=textInput(input.rootLabel,'folder name',120);
+   if(/[\\/]/.test(raw)||raw==='.'||raw==='..')throw new Problem(400,'Folder name must not contain path separators');
+   rootLabel=raw;
+  }
+  const collection=this.db.collection('projectFiles');
+  const scopeFilter=scope.connectionId
+   ?{...this.scope,projectId,connectionId:scope.connectionId}
+   :{
+    ...this.scope,projectId,
+    $and:[
+     {$or:[{connectionId:null},{connectionId:{$exists:false}}]},
+     {$or:[{proofId:null},{proofId:{$exists:false}}]},
+     {connectionDeleted:{$ne:true}}
+    ]
+   };
+  const existingDocs=await collection.find(scopeFilter).toArray();
+  const activeByPath=new Map<string,Record<string,any>>();
+  const deletedDocs:Record<string,any>[]=[];
+  for(const doc of existingDocs){
+   if(doc.status==='deleted')deletedDocs.push(doc);
+   else activeByPath.set(doc.relativePath,doc);
+  }
+  // Defense-in-depth against disconnected/unmounted network shares appearing transiently empty:
+  // never interpret an empty scan over an existing populated directory as bulk deletion unless explicitly confirmed.
+  let requiresEmptyConfirmation=false;
+  if(!partial&&entries.length===0&&activeByPath.size>0&&!confirmEmpty){
+   partial=true;
+   requiresEmptyConfirmation=true;
+  }
+  const incomingByPath=new Map(entries.map(entry=>[entry.relativePath,entry]));
+  const now=new Date();
+  const actorId=String(user._id);
+  const summary:SyncSummary={added:0,modified:0,renamed:0,deleted:0,restored:0,unchanged:0};
+
+  // Precompute unmatched fingerprints so unambiguous rename chains (a -> b, b -> c) preserve both file identities.
+  const preliminaryDisappearedFps=new Set<string>();
+  const preliminaryNewFps=new Set<string>();
+  if(!partial){
+   for(const [path,doc] of activeByPath)if(!incomingByPath.has(path))preliminaryDisappearedFps.add(doc.currentFingerprint);
+   for(const [path,entry] of incomingByPath)if(!activeByPath.has(path))preliminaryNewFps.add(entry.fingerprint);
+  }
+  const deferredChainPaths=new Set<string>();
+
+  // Pass 1: Still-present active files (unchanged or modified in place).
+  for(const [relativePath,existing] of activeByPath){
+   const incoming=incomingByPath.get(relativePath);
+   if(!incoming)continue;
+   const mimeType=inferMimeType(relativePath,incoming.mimeType);
+   const mediaKind=classifyFile(relativePath,mimeType).kind;
+   const nextMeta=incoming.meta?{...(existing.meta||{}),...incoming.meta}:existing.meta;
+   if(existing.currentFingerprint===incoming.fingerprint){
+    summary.unchanged++;
+    const setFields:Record<string,unknown>={lastSeenAt:now,lastSyncedBy:actorId};
+    if(existing.size!==incoming.size)setFields.size=incoming.size;
+    if(existing.lastModified!==incoming.lastModified)setFields.lastModified=incoming.lastModified;
+    if(existing.mimeType!==mimeType)setFields.mimeType=mimeType;
+    if(existing.mediaKind!==mediaKind)setFields.mediaKind=mediaKind;
+    if(incoming.meta)setFields.meta=nextMeta;
+    await collection.updateOne({_id:existing._id},{$set:setFields});
+   }else if(!partial&&preliminaryDisappearedFps.has(incoming.fingerprint)&&preliminaryNewFps.has(existing.currentFingerprint)){
+    deferredChainPaths.add(relativePath);
+   }else{
+    summary.modified++;
+    const nextRevision=(existing.currentRevision||1)+1;
+    const rev:FileRevisionRecord={
+     revision:nextRevision,event:'modified',relativePath,fingerprint:incoming.fingerprint,
+     size:incoming.size,lastModified:incoming.lastModified,mimeType,detectedAt:now,detectedBy:actorId
+    };
+    const revisions=this.appendRevision(existing.revisions,rev);
+    await collection.updateOne({_id:existing._id},{$set:{
+     mimeType,mediaKind,size:incoming.size,lastModified:incoming.lastModified,
+     currentFingerprint:incoming.fingerprint,currentRevision:nextRevision,
+     ...(nextMeta?{meta:nextMeta}:{}),revisions,updatedAt:now,lastSeenAt:now,lastSyncedBy:actorId
+    }});
+   }
+  }
+
+  const disappearedActive=partial?[]:[...activeByPath.values()].filter(doc=>!incomingByPath.has(doc.relativePath)||deferredChainPaths.has(doc.relativePath));
+  const newEntries=entries.filter(entry=>!activeByPath.has(entry.relativePath)||deferredChainPaths.has(entry.relativePath));
+
+  // Pass 2: Match renames/moves (disappeared active file + new path with identical SHA-256 fingerprint).
+  const matchedRenames:Array<{doc:Record<string,any>;entry:typeof entries[number]}>=[];
+  const matchedDisappearedIds=new Set<string>();
+  const matchedNewPaths=new Set<string>();
+  if(!partial&&disappearedActive.length&&newEntries.length){
+   const byFingerprint=new Map<string,Record<string,any>[]>();
+   for(const doc of disappearedActive){
+    const bucket=byFingerprint.get(doc.currentFingerprint)??[];
+    bucket.push(doc);
+    byFingerprint.set(doc.currentFingerprint,bucket);
+   }
+   for(const entry of newEntries){
+    const candidates=byFingerprint.get(entry.fingerprint);
+    if(!candidates?.length)continue;
+    const entryName=fileNameOf(entry.relativePath);
+    const entryFolder=parentFolderOf(entry.relativePath);
+    let bestIdx=candidates.findIndex(c=>c.name===entryName);
+    if(bestIdx===-1)bestIdx=candidates.findIndex(c=>c.folder===entryFolder);
+    if(bestIdx===-1)bestIdx=0;
+    const [matched]=candidates.splice(bestIdx,1);
+    matchedRenames.push({doc:matched,entry});
+    matchedDisappearedIds.add(String(matched._id));
+    matchedNewPaths.add(entry.relativePath);
+   }
+  }
+
+  // Pass 3: Mark remaining disappeared active files as deleted (before applying renames so freed paths are clear).
+  for(const doc of disappearedActive){
+   if(matchedDisappearedIds.has(String(doc._id)))continue;
+   summary.deleted++;
+   const rev:FileRevisionRecord={
+    revision:doc.currentRevision||1,event:'deleted',relativePath:doc.relativePath,
+    fingerprint:doc.currentFingerprint,size:doc.size,lastModified:doc.lastModified,
+    mimeType:doc.mimeType,detectedAt:now,detectedBy:actorId
+   };
+   const revisions=this.appendRevision(doc.revisions,rev);
+   await collection.updateOne({_id:doc._id},{$set:{
+    status:'deleted',deletedAt:now,updatedAt:now,lastSyncedBy:actorId,revisions
+   }});
+  }
+
+  // Apply matched renames (park colliding source paths first so rename chains never hit the unique index).
+  if(matchedRenames.length){
+   const targetPaths=new Set(matchedRenames.map(r=>r.entry.relativePath));
+   for(const {doc} of matchedRenames){
+    if(targetPaths.has(doc.relativePath)){
+     await collection.updateOne({_id:doc._id},{$set:{relativePath:`__rename_tmp__/${doc._id}`}});
+    }
+   }
+   for(const {doc,entry} of matchedRenames){
+    summary.renamed++;
+    const mimeType=inferMimeType(entry.relativePath,entry.mimeType);
+    const mediaKind=classifyFile(entry.relativePath,mimeType).kind;
+    const nextRevision=(doc.currentRevision||1)+1;
+    const previousPaths=[...new Set([...(Array.isArray(doc.previousPaths)?doc.previousPaths:[]),doc.relativePath])].slice(-50);
+    const rev:FileRevisionRecord={
+     revision:nextRevision,event:'renamed',relativePath:entry.relativePath,previousPath:doc.relativePath,
+     fingerprint:entry.fingerprint,size:entry.size,lastModified:entry.lastModified,mimeType,detectedAt:now,detectedBy:actorId
+    };
+    const revisions=this.appendRevision(doc.revisions,rev);
+    const nextMeta=entry.meta?{...(doc.meta||{}),...entry.meta}:doc.meta;
+    await collection.updateOne({_id:doc._id},{$set:{
+     relativePath:entry.relativePath,name:fileNameOf(entry.relativePath),folder:parentFolderOf(entry.relativePath),
+     mimeType,mediaKind,size:entry.size,lastModified:entry.lastModified,
+     currentRevision:nextRevision,previousPaths,...(nextMeta?{meta:nextMeta}:{}),
+     revisions,updatedAt:now,lastSeenAt:now,lastSyncedBy:actorId
+    }});
+   }
+  }
+
+  // Pass 4: Restore previously deleted files or insert brand-new files.
+  const remainingDeleted=[...deletedDocs];
+  for(const entry of newEntries){
+   if(matchedNewPaths.has(entry.relativePath))continue;
+   const mimeType=inferMimeType(entry.relativePath,entry.mimeType);
+   const mediaKind=classifyFile(entry.relativePath,mimeType).kind;
+   let deletedIdx=remainingDeleted.findIndex(d=>d.relativePath===entry.relativePath);
+   if(deletedIdx===-1){
+    const sameFp=remainingDeleted.filter(d=>d.currentFingerprint===entry.fingerprint);
+    if(sameFp.length===1)deletedIdx=remainingDeleted.indexOf(sameFp[0]);
+   }
+   if(deletedIdx!==-1){
+    const [restored]=remainingDeleted.splice(deletedIdx,1);
+    summary.restored++;
+    const nextRevision=(restored.currentRevision||1)+1;
+    const moved=restored.relativePath!==entry.relativePath;
+    const previousPaths=moved
+     ?[...new Set([...(Array.isArray(restored.previousPaths)?restored.previousPaths:[]),restored.relativePath])].slice(-50)
+     :(Array.isArray(restored.previousPaths)?restored.previousPaths:[]);
+    const rev:FileRevisionRecord={
+     revision:nextRevision,event:'restored',relativePath:entry.relativePath,
+     ...(moved?{previousPath:restored.relativePath}:{}),
+     fingerprint:entry.fingerprint,size:entry.size,lastModified:entry.lastModified,mimeType,detectedAt:now,detectedBy:actorId
+    };
+    const revisions=this.appendRevision(restored.revisions,rev);
+    const nextMeta=entry.meta?{...(restored.meta||{}),...entry.meta}:restored.meta;
+    await collection.updateOne({_id:restored._id},{$set:{
+     status:'active',deletedAt:null,relativePath:entry.relativePath,name:fileNameOf(entry.relativePath),
+     folder:parentFolderOf(entry.relativePath),mimeType,mediaKind,size:entry.size,lastModified:entry.lastModified,
+     currentFingerprint:entry.fingerprint,currentRevision:nextRevision,previousPaths,
+     ...(nextMeta?{meta:nextMeta}:{}),revisions,updatedAt:now,lastSeenAt:now,lastSyncedBy:actorId
+    }});
+   }else{
+    summary.added++;
+    const rev:FileRevisionRecord={
+     revision:1,event:'created',relativePath:entry.relativePath,fingerprint:entry.fingerprint,
+     size:entry.size,lastModified:entry.lastModified,mimeType,detectedAt:now,detectedBy:actorId
+    };
+    await collection.insertOne({
+     ...this.scope,_id:new ObjectId(),projectId,
+     connectionId:scope.connectionId,proofId:scope.proofId,
+     relativePath:entry.relativePath,
+     name:fileNameOf(entry.relativePath),folder:parentFolderOf(entry.relativePath),
+     mimeType,mediaKind,size:entry.size,lastModified:entry.lastModified,
+     currentFingerprint:entry.fingerprint,currentRevision:1,status:'active',previousPaths:[],
+     ...(entry.meta?{meta:entry.meta}:{}),revisions:[rev],
+     createdAt:now,updatedAt:now,deletedAt:null,lastSeenAt:now,lastSyncedBy:actorId
+    });
+   }
+  }
+
+  const activeCount=await collection.countDocuments({...scopeFilter,status:'active'});
+  return {summary,partial,requiresEmptyConfirmation,preservedActiveCount:requiresEmptyConfirmation?activeByPath.size:0,activeCount,rootLabel,now,actorId};
+ }
+ async syncProjectFiles(user:User,projectId:string,input:any){
+  const project=await this.project(projectId);
+  const outcome=await this.reconcileScopedFiles(user,projectId,{connectionId:null,proofId:null},input);
+  const nextFolderMeta={
+   ...(project.folderMeta||{}),
+   ...(outcome.rootLabel?{rootLabel:outcome.rootLabel}:{}),
+   lastSyncedAt:outcome.now,
+   lastSyncedBy:outcome.actorId,
+   fileCount:outcome.activeCount
+  };
+  await this.db.collection('projects').updateOne({...this.scope,_id:oid(projectId)},{$set:{folderMeta:nextFolderMeta}});
+  const listing=await this.projectFiles(projectId);
+  return {
+   summary:outcome.summary,partial:outcome.partial,requiresEmptyConfirmation:outcome.requiresEmptyConfirmation,
+   preservedActiveCount:outcome.preservedActiveCount,...listing
+  };
+ }
+ async createFolderConnection(user:User,input:any){
+  if(user.guest)throw new Problem(403,'A member account is required to connect folders');
+  const projectId=textInput(input?.projectId,'project ID',24);
+  await this.project(projectId);
+  let proofId:string|null=null;
+  if(input?.proofId!==undefined&&input?.proofId!==null&&input?.proofId!==''){
+   const proof=await this.proof(textInput(input.proofId,'proof ID',24));
+   if(proof.projectId!==projectId)throw new Problem(400,'Proof belongs to a different project');
+   proofId=String(proof._id);
+  }
+  const rawLabel=textInput(input?.label,'connection name',120);
+  if(/[\\/]/.test(rawLabel)||rawLabel==='.'||rawLabel==='..')throw new Problem(400,'Connection name must not contain path separators');
+  const kind=input?.kind==='files'?'files':'folder';
+  const now=new Date();
+  const doc={
+   ...this.scope,_id:new ObjectId(),projectId,proofId,label:rawLabel,kind,
+   createdBy:String(user._id),createdAt:now,updatedAt:now,lastSyncedAt:null as Date|null,
+   lastSyncedBy:null as string|null,fileCount:0
+  };
+  await this.db.collection('folderConnections').insertOne(doc);
+  return doc;
+ }
+ async syncFolderConnection(user:User,connectionId:string,input:any){
+  const conn=await this.db.collection<Record<string,any>>('folderConnections').findOne({...this.scope,_id:oid(connectionId)});
+  if(!conn)throw new Problem(404,'Folder connection not found');
+  const projectId=String(conn.projectId);
+  await this.project(projectId);
+  const outcome=await this.reconcileScopedFiles(user,projectId,{connectionId:String(conn._id),proofId:conn.proofId??null},input);
+  const setFields:Record<string,unknown>={
+   lastSyncedAt:outcome.now,lastSyncedBy:outcome.actorId,updatedAt:outcome.now,fileCount:outcome.activeCount
+  };
+  if(outcome.rootLabel)setFields.label=outcome.rootLabel;
+  await this.db.collection('folderConnections').updateOne({_id:conn._id},{$set:setFields});
+  const listing=await this.listFolderConnections(new URLSearchParams({connectionId:String(conn._id)}));
+  return {
+   summary:outcome.summary,partial:outcome.partial,requiresEmptyConfirmation:outcome.requiresEmptyConfirmation,
+   preservedActiveCount:outcome.preservedActiveCount,connection:listing.connections[0]??null,files:listing.files
+  };
+ }
+ async deleteFolderConnection(user:User,connectionId:string){
+  if(user.guest)throw new Problem(403,'A member account is required to remove folder connections');
+  const conn=await this.db.collection<Record<string,any>>('folderConnections').findOne({...this.scope,_id:oid(connectionId)});
+  if(!conn)throw new Problem(404,'Folder connection not found');
+  const cid=String(conn._id);
+  const scope={...this.scope,projectId:conn.projectId};
+  const files=await this.db.collection('projectFiles').find({...scope,connectionId:cid},{projection:{_id:1}}).toArray();
+  const fileIds=files.map(f=>String(f._id));
+  const referencedIds=fileIds.length
+   ?new Set(await this.db.collection('reports').distinct('fileFeedback.fileId',{...scope,'fileFeedback.fileId':{$in:fileIds}}))
+   :new Set<string>();
+  if(conn.proofId){
+   const proof=await this.db.collection('proofs').findOne({...scope,_id:oid(conn.proofId)},{projection:{fileRevisions:1}});
+   for(const rev of proof?.fileRevisions??[])referencedIds.add(rev.fileId);
+  }
+  const removable=files.filter(f=>!referencedIds.has(String(f._id))).map(f=>f._id);
+  const preserve=files.filter(f=>referencedIds.has(String(f._id))).map(f=>f._id);
+  if(removable.length)await this.db.collection('projectFiles').deleteMany({...scope,connectionId:cid,_id:{$in:removable}});
+  if(preserve.length){
+   const now=new Date();
+   const actorId=String(user._id);
+   const retained=await this.db.collection('projectFiles').find({...scope,connectionId:cid,_id:{$in:preserve}}).toArray();
+   if(retained.length)await this.db.collection('projectFiles').bulkWrite(retained.map(file=>{
+    const rev:FileRevisionRecord={
+     revision:file.currentRevision||1,event:'deleted',relativePath:file.relativePath,
+     fingerprint:file.currentFingerprint,size:file.size,lastModified:file.lastModified,
+     mimeType:file.mimeType,detectedAt:now,detectedBy:actorId
+    };
+    return {updateOne:{
+     filter:{...scope,_id:file._id,connectionId:cid},
+     update:{$set:{connectionId:null,connectionDeleted:true,updatedAt:now,...(file.status==='active'?{
+      status:'deleted',deletedAt:now,lastSyncedBy:actorId,revisions:this.appendRevision(file.revisions,rev)
+     }:{})}}
+    }};
+   }));
+  }
+  await this.db.collection('folderConnections').deleteOne({...scope,_id:conn._id});
+  return {ok:true,removedFiles:removable.length,preservedAnnotatedFiles:preserve.length};
+ }
+ async listFolderConnections(params?:URLSearchParams){
+  const connFilter:Record<string,unknown>={...this.scope};
+  const fileFilter:Record<string,unknown>={...this.scope};
+  const projectId=params?.get('projectId');
+  if(projectId){
+   if(!/^[a-f0-9]{24}$/.test(projectId))throw new Problem(400,'Invalid project ID');
+   connFilter.projectId=projectId;
+   fileFilter.projectId=projectId;
+  }
+  const proofId=params?.get('proofId');
+  if(proofId){
+   if(!/^[a-f0-9]{24}$/.test(proofId))throw new Problem(400,'Invalid proof ID');
+   connFilter.proofId=proofId;
+   fileFilter.proofId=proofId;
+  }
+  const connectionId=params?.get('connectionId');
+  if(connectionId){
+   if(!/^[a-f0-9]{24}$/.test(connectionId))throw new Problem(400,'Invalid connection ID');
+   connFilter._id=oid(connectionId);
+   fileFilter.connectionId=connectionId;
+  }
+  const status=params?.get('status');
+  if(status==='active'||status==='deleted')fileFilter.status=status;
+  const kind=params?.get('kind');
+  if(kind&&kind!=='all'){
+   if(!isMediaKind(kind))throw new Problem(400,'Invalid file type filter');
+   fileFilter.mediaKind=kind;
+  }
+  const query=params?.get('q')?.trim();
+  if(query){
+   const pattern=textInput(query,'search',200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+   fileFilter.$or=[{relativePath:{$regex:pattern,$options:'i'}},{name:{$regex:pattern,$options:'i'}}];
+  }
+
+  const [connDocs,fileDocs,projectsList]=await Promise.all([
+   this.db.collection<Record<string,any>>('folderConnections').find(connFilter).sort({createdAt:-1,_id:-1}).limit(200).toArray(),
+   this.db.collection<Record<string,any>>('projectFiles').find(fileFilter,{projection:{revisions:{$slice:-20}}}).sort({status:1,relativePath:1}).limit(2000).toArray(),
+   this.projects()
+  ]);
+  const projectNameById=new Map(projectsList.map((p:any)=>[String(p._id),String(p.name)]));
+  const proofIds=[...new Set([
+   ...connDocs.map(c=>c.proofId).filter((v):v is string=>typeof v==='string'&&/^[a-f0-9]{24}$/.test(v)),
+   ...fileDocs.map(f=>f.proofId).filter((v):v is string=>typeof v==='string'&&/^[a-f0-9]{24}$/.test(v))
+  ])];
+  const proofDocs=proofIds.length
+   ?await this.db.collection('proofs').find({...this.scope,_id:{$in:proofIds.map(oid)}},{projection:{title:1,proofNumber:1,status:1}}).toArray()
+   :[];
+  const proofById=new Map(proofDocs.map(p=>[String(p._id),{title:String(p.title),proofNumber:p.proofNumber as number,status:String(p.status)}]));
+  const connById=new Map(connDocs.map(c=>[String(c._id),c]));
+
+  // Aggregate feedback counts across all returned files in one query.
+  const allFileIds=fileDocs.map(f=>String(f._id));
+  const feedbackMap=new Map<string,{total:number;open:number;byRevision:Record<string,number>}>();
+  if(allFileIds.length){
+   const rows=await this.db.collection('reports').aggregate([
+    {$match:{...this.scope,'fileFeedback.fileId':{$in:allFileIds}}},
+    {$group:{
+     _id:{fileId:'$fileFeedback.fileId',revision:{$ifNull:['$fileFeedback.revisionNumber',1]}},
+     total:{$sum:1},
+     open:{$sum:{$cond:[{$ne:['$status','resolved']},1,0]}}
+    }}
+   ]).toArray();
+   for(const row of rows){
+    const fid=String(row._id.fileId);
+    const rev=String(row._id.revision);
+    const stats=feedbackMap.get(fid)??{total:0,open:0,byRevision:{}};
+    stats.total+=row.total;
+    stats.open+=row.open;
+    stats.byRevision[rev]=(stats.byRevision[rev]||0)+row.total;
+    feedbackMap.set(fid,stats);
+   }
+  }
+
+  // Connection totals cover the whole connection, independent of search and file pagination.
+  const connectionIds=[...connById.keys()];
+  const [fileTotals,feedbackTotals]=connectionIds.length?await Promise.all([
+   this.db.collection('projectFiles').aggregate([
+    {$match:{...this.scope,...(projectId?{projectId}:{}),connectionId:{$in:connectionIds}}},
+    {$group:{_id:'$connectionId',active:{$sum:{$cond:[{$eq:['$status','active']},1,0]}},
+     deleted:{$sum:{$cond:[{$eq:['$status','deleted']},1,0]}}}}
+   ]).toArray(),
+   this.db.collection('reports').aggregate([
+    {$match:{...this.scope,...(projectId?{projectId}:{}),'fileFeedback.connectionId':{$in:connectionIds}}},
+    {$group:{_id:'$fileFeedback.connectionId',total:{$sum:1},open:{$sum:{$cond:[{$ne:['$status','resolved']},1,0]}}}}
+   ]).toArray()
+  ]):[[],[]];
+  const fileCounts=new Map(fileTotals.map(row=>[String(row._id),row]));
+  const feedbackCounts=new Map(feedbackTotals.map(row=>[String(row._id),row]));
+  const files:Record<string,any>[]=fileDocs.map(doc=>{
+   const fid=String(doc._id);
+   const cid=doc.connectionId?String(doc.connectionId):null;
+   const pid=doc.proofId?String(doc.proofId):null;
+   const counts=feedbackMap.get(fid)??{total:0,open:0,byRevision:{}};
+   const conn=cid?connById.get(cid):null;
+   const proof=pid?proofById.get(pid):null;
+   return {
+    ...doc,
+    connectionId:cid,
+    proofId:pid,
+    connectionLabel:conn?.label??undefined,
+    connectionKind:conn?.kind??undefined,
+    projectName:projectNameById.get(String(doc.projectId))??'Project',
+    proofTitle:proof?.title??null,
+    proofNumber:proof?.proofNumber??null,
+    openFeedbackCount:counts.open,
+    totalFeedbackCount:counts.total,
+    feedbackByRevision:counts.byRevision
+   };
+  });
+
+  const connections:Record<string,any>[]=connDocs.map(conn=>{
+   const cid=String(conn._id);
+   const pid=conn.proofId?String(conn.proofId):null;
+   const proof=pid?proofById.get(pid):null;
+   const fileCount=fileCounts.get(cid),feedbackCount=feedbackCounts.get(cid);
+   return {
+    ...conn,
+    projectName:projectNameById.get(String(conn.projectId))??'Project',
+    proofTitle:proof?.title??null,
+    proofNumber:proof?.proofNumber??null,
+    activeFileCount:fileCount?.active??0,
+    deletedFileCount:fileCount?.deleted??0,
+    openFeedbackCount:feedbackCount?.open??0,
+    totalFeedbackCount:feedbackCount?.total??0
+   };
+  });
+
+  return {connections,files};
+ }
+ private async attachCommentCounts(rawReports:Record<string,any>[]):Promise<Record<string,any>[]>{
+  const reportIds=rawReports.map(r=>String(r._id));
+  const commentCounts=new Map<string,number>();
+  if(reportIds.length){
+   const counts=await this.db.collection('comments').aggregate([
+    {$match:{...this.scope,reportId:{$in:reportIds},deletedAt:null}},
+    {$group:{_id:'$reportId',count:{$sum:1}}}
+   ]).toArray();
+   for(const row of counts)commentCounts.set(String(row._id),row.count);
+  }
+  return rawReports.map(report=>({
+   ...presentReport(report),
+   commentCount:commentCounts.get(String(report._id))??0
+  }));
+ }
+ private async fileViewerReports(projectId:string,fileId:string,source:FileSourceKind,history:ProofFileRevision[],proofId?:string):Promise<Record<string,any>[]>{
+  const files=history.length?history:[{fileId,source}];
+  // Older upload notes only have a page URL. Connected files must match by ID,
+  // since two connections can have the same relative path.
+  const uploads=new Map(files.filter(f=>f.source==='upload').map(f=>[uploadPageUrl(f.fileId),f.fileId]));
+  const query=this.db.collection<Record<string,any>>('reports').find({
+   ...this.scope,projectId,
+   ...(proofId?{proofId:{$in:[proofId,null]}}:{}),
+   $or:[
+    {'fileFeedback.fileId':{$in:files.map(f=>f.fileId)}},
+    ...(uploads.size?[{'fileFeedback.fileId':null,page:{$in:[...uploads.keys()]}}]:[])
+   ]
+  },{projection:{screenshot:0}}).sort({createdAt:-1,_id:-1});
+  // A limit across the entire history could hide older revisions, including
+  // the thread requested by a direct link.
+  if(!history.length)query.limit(500);
+  const reports=await this.attachCommentCounts(await query.toArray());
+  return history.length?reports.map(report=>({
+   ...report,revisionFileId:report.fileFeedback?.fileId??uploads.get(report.page)
+  })):reports;
+ }
+ private async connectedFileFeedback(file:Record<string,any>){
+  const projectId=String(file.projectId);
+  const fileId=String(file._id);
+  const proof=file.proofId?await this.db.collection('proofs').findOne(
+   {...this.scope,projectId,_id:oid(file.proofId)},
+   {projection:{title:1,proofNumber:1,status:1,fileRevisions:1}}
+  ):null;
+  const history=proofFileHistory(proof?.fileRevisions,fileId);
+  const reports=await this.fileViewerReports(projectId,fileId,'local',history,file.proofId);
+  return {
+   reports,history,
+   proof:proof?{_id:String(proof._id),title:String(proof.title),proofNumber:proof.proofNumber,status:String(proof.status)}:null
+  };
+ }
+ async projectFileDetail(projectId:string,fileId:string){
+  await this.project(projectId);
+  const file=await this.db.collection('projectFiles').findOne({...this.scope,projectId,_id:oid(fileId)});
+  if(!file)throw new Problem(404,'Project file not found');
+  return {file,...await this.connectedFileFeedback(file)};
+ }
+ async uploadDetail(uploadId:string,options?:{proofId?:string}){
+  const upload=await this.db.collection<Record<string,any>>('uploads').findOne(
+   {...this.scope,_id:oid(uploadId)},
+   {projection:{bytes:0}}
+  );
+  if(!upload)throw new Problem(404,'File not found');
+  const id=String(upload._id);
+  const projectId=String(upload.projectId);
+  const page=uploadPageUrl(id);
+  const project=await this.project(projectId);
+  const proofQuery=options?.proofId&&/^[a-f0-9]{24}$/.test(options.proofId)
+   ?this.db.collection<Record<string,any>>('proofs').findOne(
+    {...this.scope,_id:oid(options.proofId),projectId,$or:[{pages:page},{'fileRevisions.fileId':id}]},
+    {projection:{title:1,proofNumber:1,status:1,fileLabels:1,fileRevisions:1,pages:1}}
+   )
+   :Promise.resolve(null);
+  const [explicitProof,activeProof,mentionable,baseUsers]=await Promise.all([
+   proofQuery,
+   this.findActiveProofForPage(projectId,page),
+   this.mentionableUsers(projectId),
+   this.users()
+  ]);
+  let proof=explicitProof??activeProof;
+  if(!proof){
+   proof=await this.db.collection<Record<string,any>>('proofs').findOne(
+    {...this.scope,projectId,$or:[{pages:page},{'fileRevisions.fileId':id}]},
+    {sort:{createdAt:-1,_id:-1},projection:{title:1,proofNumber:1,status:1,fileLabels:1,fileRevisions:1,pages:1}}
+   );
+  }
+  const history=proofFileHistory(proof?.fileRevisions,id);
+  const reports=await this.fileViewerReports(projectId,id,'upload',history,proof?String(proof._id):undefined);
+  const knownIds=new Set(baseUsers.map(u=>String(u._id)));
+  const extraIds=[...new Set(
+   reports.flatMap(r=>[r.reporterId,...(r.assigneeIds||[])])
+  )].filter((uid):uid is string=>typeof uid==='string'&&/^[a-f0-9]{24}$/.test(uid)&&!knownIds.has(uid));
+  const users=extraIds.length?[...baseUsers,...(await this.users(extraIds.map(oid)))]:baseUsers;
+  const descriptor=classifyFile(String(upload.name||''),String(upload.type||''));
+  const displayName=String(proof?.fileLabels?.[id]||upload.name||'Uploaded file');
+  const file={
+   _id:id,
+   source:'upload' as const,
+   projectId,
+   proofId:proof&&proof.status!=='resolved'?String(proof._id):null,
+   projectName:String(project.name),
+   proofTitle:proof?.title??null,
+   proofNumber:proof?.proofNumber??null,
+   relativePath:String(upload.name||displayName),
+   name:displayName,
+   mimeType:String(upload.type||'application/octet-stream'),
+   mediaKind:descriptor.kind,
+   size:typeof upload.size==='number'?upload.size:0,
+   currentRevision:history.find(rev=>rev.fileId===id)?.number??1,
+   currentFingerprint:'',
+   status:'active' as const
+  };
+  return {
+   file,
+   history,
+   canRevise:!!proof&&proof.status!=='resolved'&&proof.pages.includes(page),
+   proof:proof?{_id:String(proof._id),title:String(proof.title||''),proofNumber:proof.proofNumber as number,status:String(proof.status)}:null,
+   activeProof:activeProof?{_id:String(activeProof._id),title:String(activeProof.title||''),proofNumber:activeProof.proofNumber as number,status:String(activeProof.status)}:null,
+   project:{_id:String(project._id),name:String(project.name)},
+   reports,
+   mentionable,
+   users
+  };
+ }
+ async projectFileById(fileId:string){
+  const file=await this.db.collection<Record<string,any>>('projectFiles').findOne({...this.scope,_id:oid(fileId)});
+  if(!file)throw new Problem(404,'Project file not found');
+  const projectId=String(file.projectId);
+  const [project,{history,reports,proof},conn,mentionable]=await Promise.all([
+   this.project(projectId),
+   this.connectedFileFeedback(file),
+   file.connectionId&&/^[a-f0-9]{24}$/.test(String(file.connectionId))
+    ?this.db.collection<Record<string,any>>('folderConnections').findOne({...this.scope,_id:oid(String(file.connectionId))})
+    :null,
+   this.mentionableUsers(projectId)
+  ]);
+  const enrichedFile={
+   ...file,
+   connectionId:file.connectionId?String(file.connectionId):null,
+   proofId:file.proofId?String(file.proofId):null,
+   connectionLabel:conn?.label??undefined,
+   connectionKind:conn?.kind??undefined,
+   projectName:String(project.name),
+   proofTitle:proof?.title??null,
+   proofNumber:proof?.proofNumber??null
+  };
+  return {
+   file:enrichedFile,
+   history,
+   connection:conn,
+   proof,
+   project:{_id:String(project._id),name:String(project.name),folderMeta:project.folderMeta??null},
+   reports,
+   mentionable
+  };
+ }
+ async projectFileContext(projectId:string,fileId:string){
+  if(!/^[a-f0-9]{24}$/.test(fileId))return null;
+  const file=await this.db.collection('projectFiles').findOne(
+   {...this.scope,projectId,_id:oid(fileId)},
+   {projection:{relativePath:1,name:1,mediaKind:1,currentRevision:1,currentFingerprint:1,status:1,deletedAt:1,previousPaths:1,proofId:1,connectionId:1}}
+  );
+  return file??null;
+ }
+ async updateProjectFileMeta(user:User,projectId:string,fileId:string,input:any){
+  if(user.guest)throw new Problem(403,'A member account is required');
+  await this.project(projectId);
+  const meta=fileMetaInput(input?.meta??input);
+  if(!meta)throw new Problem(400,'No file metadata provided');
+  const updates:Record<string,unknown>={};
+  for(const [key,val] of Object.entries(meta))updates[`meta.${key}`]=val;
+  const updated=await this.db.collection('projectFiles').findOneAndUpdate(
+   {...this.scope,projectId,_id:oid(fileId)},
+   {$set:updates},
+   {returnDocument:'after'}
+  );
+  if(!updated)throw new Problem(404,'Project file not found');
+  return updated;
  }
  async rate(key:string,max:number,windowMs=60e3) {
   const bucket=Math.floor(Date.now()/windowMs);const id=hash(`${key}:${bucket}`);

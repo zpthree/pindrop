@@ -1,4 +1,5 @@
 <script lang="ts">
+ import StorageIndicator from '#lib/app/StorageIndicator.svelte';
  import NotificationSettings from '#lib/app/NotificationSettings.svelte';
  import { invalidate } from '$app/navigation';
  import { api } from '#lib/app/api.ts';
@@ -87,6 +88,15 @@
  </form>
  <FormMessages error={$action.error} notice={$action.notice} />
 </section>
+
+{#if data.showBilling}
+ <section class="settings-section subsection">
+  <h2>Billing</h2>
+  <p class="section-lead">View your subscription, update payment details or download invoices.</p>
+  {#if data.storage}<StorageIndicator storage={data.storage} />{/if}
+  <a class="secondary" href="/billing">Manage billing</a>
+ </section>
+{/if}
 
 <section class="settings-section subsection" id="session-duration" aria-labelledby="session-duration-heading">
  <h2 id="session-duration-heading">Session duration</h2>

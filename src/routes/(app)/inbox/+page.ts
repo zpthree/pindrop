@@ -1,6 +1,6 @@
 import {loadApi,withPeople,requestedPage,checkLastPage} from '#lib/app/api.ts';
 import type {PageLoad} from './$types';
-const filterKeys=['projectId','status','assigneeId','q','environment'] as const;
+const filterKeys=['projectId','status','assigneeId','q'] as const;
 export const load:PageLoad=async({fetch,url,parent,depends})=>{
  const {user,users}=await parent();depends('app:reports');
  const hasUrlFilters=filterKeys.some(key=>url.searchParams.has(key));
@@ -11,8 +11,7 @@ export const load:PageLoad=async({fetch,url,parent,depends})=>{
   projectId:read('projectId'),
   status:rawStatus==='unresolved'?'':rawStatus,
   assigneeId:read('assigneeId'),
-  q:read('q').trim().slice(0,200),
-  environment:read('environment').trim().slice(0,100)
+  q:read('q').trim().slice(0,200)
  };
  const params=new URLSearchParams(Object.entries(filters).filter(([,value])=>value));
  if(!filters.status)params.set('status','unresolved');

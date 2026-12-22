@@ -16,7 +16,9 @@ Use a host with Docker Compose and either [Cloudflare Tunnel](#cloudflare-tunnel
 | Setting | How to choose it |
 | --- | --- |
 | `APP_ENV` | Use `production` for real email delivery. |
-| `APP_ORIGIN` | Use the full public origin, such as `https://feedback.example.com`, without a path or trailing slash. Compose also passes this as `ORIGIN`. |
+| `APP_ORIGIN` | Use the full public origin, such as `https://app.example.com`, without a path or trailing slash. Compose also passes this as `ORIGIN`. |
+| `SITE_ORIGIN` | Optional separate marketing site origin, such as `https://example.com`. When set, the app footer links to `${SITE_ORIGIN}/privacy` and `${SITE_ORIGIN}/terms` and the sign-in wordmark links back to `SITE_ORIGIN`. |
+| `BILLING_ADAPTER` | Optional path or package specifier for an external runtime billing plugin implementing `BillingAdapter`. Leave blank for standard approval-only self-hosting. |
 | `APP_PORT` | Compose host port, default `3000`. For example, `APP_PORT=8080` publishes the app at `127.0.0.1:8080`. The container still listens on port 3000. |
 | `XFF_DEPTH` | Compose sets `ADDRESS_HEADER=x-forwarded-for`. The default depth of `1` uses the rightmost address for per-client rate limits. If multiple trusted proxies append addresses, set the depth to the number of trusted hops. The edge proxy must discard incoming client-supplied values. |
 | `AUTH_CODE_SECRET` | Generate at least 32 random bytes in a password manager or secret store. Use the same private value on every instance. Rotation invalidates outstanding codes. |
@@ -42,7 +44,7 @@ Run `docker compose up -d --build` and check `docker compose logs --tail=50 clou
 
 ### Approve a new organization
 
-1. A visitor chooses **Request access** on the homepage. The app saves one request per email address and sends the configured inbox a notification. Requests are unverified. You can still review them if notification delivery fails.
+1. A visitor opens `/request-access` (linked from `/login`) and submits their email address. The app saves one request per email address and sends the configured inbox a notification. Requests are unverified. You can still review them if notification delivery fails.
 2. Sign in as the site owner and open **Site settings → Access requests** from the profile menu. Check the organization and member totals, then approve or decline the request. Only the site owner can see this page or make decisions.
 3. Approval emails the applicant a link to the sign-in page. They must verify the approved address before creating one private organization. If the email fails, direct them to `/login`. Revoke an unused approval on the same settings page.
 

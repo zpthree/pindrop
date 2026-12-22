@@ -14,11 +14,12 @@
   if (!channel) return;
   channel.onmessage = () => {
    const route = page.route.id;
-   if (route === '/oauth/authorize' || (route === '/files/[id]' && page.data.account)) {
+   if (route === '/oauth/authorize' || (route === '/files/[id]' && page.data.account) ||
+       (route === '/join/[token]' && page.data.connectedFiles?.length)) {
     // Discard drafts and private previews before the new session loads.
     document.body.replaceChildren();
     location.replace(location.href);
-   } else if (route?.startsWith('/(app)/') || route === '/organizations') location.reload();
+   } else if (route?.startsWith('/(app)/') || route === '/organizations' || route === '/billing') location.reload();
   };
   return () => { channel.onmessage = null; };
  });

@@ -55,6 +55,11 @@ const sections: Record<string, PageHeader> = {
   heading: 'Proofs',
   subtitle: 'Create a proof for pages or files, then request reviews and track linked issues.'
  },
+ folders: {
+  title: 'Files',
+  heading: 'Connected files',
+  subtitle: 'Overview of all local and shared folders and files connected across your projects and proofs.'
+ },
  notifications: { title: 'Notifications', subtitle: 'Mentions, assignments, and new issues.' },
  projects: { title: 'Projects', subtitle: 'Manage project members and visitor feedback.' },
  users: { title: 'User profile', subtitle: 'Projects and feedback this person participates in.' }

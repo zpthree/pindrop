@@ -1,5 +1,5 @@
 <script lang="ts">
- import { responseData } from './api';
+ import { proofFileTypes, uploadProofFile } from './proof-upload';
  import type { ProofUpload } from './proof-pages';
 
  export let canUpload: boolean;
@@ -28,15 +28,8 @@
   try {
    if (files.length + itemCount > 20) throw new Error('Choose up to 20 pages and files.');
    for (const file of files) {
-    if (file.size > 10 * 1024 * 1024) throw new Error(file.name + ' must be 10 MB or smaller.');
-    const response = await fetch('/api/uploads?' + new URLSearchParams({ projectId: targetProject, name: file.name }), {
-     method: 'POST',
-     headers: { 'Content-Type': 'application/octet-stream' },
-     body: file
-    });
-    const result = await responseData(response);
-    if (!response.ok) throw new Error(result.error || 'Could not upload file');
-    uploads = [...uploads, { ...result, label: result.name, projectId: targetProject }];
+    const uploaded = await uploadProofFile(targetProject, file);
+    uploads = [...uploads, uploaded];
    }
   } catch (cause) {
    error = (cause as Error).message;
@@ -69,7 +62,7 @@
     </label>
    </div>
   {/each}
-  <input hidden bind:this={filePicker} type="file" aria-label="Images or PDFs" multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf" onchange={upload} />
+  <input hidden bind:this={filePicker} type="file" aria-label="Images or PDFs" multiple accept={proofFileTypes} onchange={upload} />
   <button
    type="button"
    class="secondary add"

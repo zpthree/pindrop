@@ -1,28 +1,33 @@
 <script lang="ts">
  import './marketing.css';
+ import { page } from '$app/state';
  import BrandMark from './BrandMark.svelte';
  import type { PublicBranding } from './branding';
 
  export let branding: PublicBranding | undefined = undefined;
- export let marketing = false;
  export let embedded = false;
+ export let siteOrigin: string | null | undefined = undefined;
+
+ $: resolvedSiteOrigin = siteOrigin !== undefined ? siteOrigin : (page.data.siteOrigin as string | null | undefined) ?? null;
 </script>
 
-<footer class="marketing-bar dashed-divider" class:compact={!marketing} class:embedded>
+<footer class="marketing-bar dashed-divider compact" class:embedded>
  <div class="bar-inner">
-  {#if !embedded || marketing || branding}
+  {#if !embedded || branding}
    <div class="identity">
-    {#if marketing || branding}
-     <a class="footer-brand" href={marketing ? '/' : '/inbox'}><BrandMark {branding} size="sm" /></a>
+    {#if branding}
+     <a class="footer-brand" href="/inbox"><BrandMark {branding} size="sm" /></a>
     {/if}
     {#if !embedded}<span>Created by <a href="https://zachpatrick.com/" target="_blank" rel="noopener noreferrer">Zach Patrick</a></span>{/if}
    </div>
   {/if}
   <nav aria-label="Footer">
-   <div class="legal">
-    <a href="/privacy" target={embedded ? '_blank' : undefined} rel="noreferrer">Privacy Policy</a>
-    <a href="/terms" target={embedded ? '_blank' : undefined} rel="noreferrer">Terms and Conditions</a>
-   </div>
+   {#if resolvedSiteOrigin}
+    <div class="legal">
+     <a href={resolvedSiteOrigin + '/privacy'} target="_blank" rel="noopener noreferrer">Privacy Policy</a>
+     <a href={resolvedSiteOrigin + '/terms'} target="_blank" rel="noopener noreferrer">Terms and Conditions</a>
+    </div>
+   {/if}
    <slot />
   </nav>
  </div>
