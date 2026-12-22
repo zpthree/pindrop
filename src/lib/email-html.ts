@@ -80,11 +80,16 @@ function layout(brand: string, preheader: string, title: string, content: string
 </html>`;
 }
 
-export function loginHtml(brand: string, link: string, code?: string) {
+export function loginHtml(brand: string, link: string, code?: string, signup = false) {
  const expiry = code ? 'Your link and code expire in 15 minutes.' : 'Your link expires in 15 minutes.';
- return layout(brand, expiry, 'Welcome back',
-  `<p style="${paragraph}">Use this one-time link to sign in.</p>
-   ${button('Sign in to ' + brand, link)}
+ const title = signup ? 'Verify your email' : 'Welcome back';
+ const copy = signup
+  ? 'Use this one-time link to verify your email and continue setting up your team.'
+  : 'Use this one-time link to sign in.';
+ const cta = signup ? 'Verify email' : 'Sign in to ' + brand;
+ return layout(brand, expiry, title,
+  `<p style="${paragraph}">${copy}</p>
+   ${button(cta, link)}
    ${code ? `<p style="${paragraph};margin-top:24px">Or enter this one-time code</p>${codeBlock(code)}` : ''}
    <p style="${small};margin-top:16px">${expiry}<br>Only the latest email works.</p>`,
   'If you didn’t request this email, you can safely ignore it.', link);

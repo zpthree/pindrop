@@ -10,11 +10,13 @@ import {randomUUID} from 'node:crypto';
 function cleanAppName(appName?:string){
  return (appName||DEFAULT_BRANDING.appName).replace(/[\r\n<>"]/g,' ').trim()||DEFAULT_BRANDING.appName;
 }
-export async function sendLogin(email:string,token:string,origin:string,code?:string,appName?:string,next?:string) {
+export async function sendLogin(email:string,token:string,origin:string,code?:string,appName?:string,next?:string,signup=false) {
  const brand=cleanAppName(appName);
  const link=`${origin}/?login=${encodeURIComponent(token)}`+(next?'&next='+encodeURIComponent(next):'');
- const text=`Open this single-use link within 15 minutes:\n${link}`+(code?`\n\nOr enter this one-time code: ${code}\nThe link and code expire together in 15 minutes. Requesting another email replaces both.`:'');
- return deliver(email,{subject:`Sign in to ${brand}`,appName:brand,text,html:loginHtml(brand,link,code),link,code});
+ const intro=signup?'Open this single-use link within 15 minutes to verify your email:':'Open this single-use link within 15 minutes:';
+ const text=`${intro}\n${link}`+(code?`\n\nOr enter this one-time code: ${code}\nThe link and code expire together in 15 minutes. Requesting another email replaces both.`:'');
+ const subject=signup?`Verify your email for ${brand}`:`Sign in to ${brand}`;
+ return deliver(email,{subject,appName:brand,text,html:loginHtml(brand,link,code,signup),link,code});
 }
 export async function sendAccessRequest(email:string,origin:string) {
  const recipient=normalizeEmail(process.env.ACCESS_REQUEST_EMAIL?.trim() || process.env.BOOTSTRAP_ADMIN_EMAIL);

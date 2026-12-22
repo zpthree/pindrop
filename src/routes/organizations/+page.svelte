@@ -5,6 +5,7 @@
  import FormMessages from '#lib/app/FormMessages.svelte';
  import '#lib/app/dashboard.css';
  import AppHeader from '#lib/app/AppHeader.svelte';
+ import OnboardingSteps from '#lib/app/OnboardingSteps.svelte';
  import { api, signOut } from '#lib/app/api.ts';
  import type { PageData } from './$types';
 
@@ -33,6 +34,9 @@
   <button class="secondary" disabled={$action.busy} onclick={() => action.run(signOut)}>Log out</button>
  </AppHeader>
  <main>
+  {#if data.signup && data.canCreate && !data.invitations.length}
+   <OnboardingSteps current={2} align="start" />
+  {/if}
   <h1>{data.invitations.length || !data.canCreate ? 'Join your team' : 'Create an organization'}</h1>
   <p>Signed in as <strong>{data.email}</strong>. Each account can belong to one organization.</p>
   <FormMessages error={$action.error} />

@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Binary, MongoClient, ObjectId } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { formatBytes } from '../src/lib/billing.js';
+import { loginHtml } from '../src/lib/email-html.js';
 import {
  getBillingAdapter, loadBillingAdapter, noopBillingAdapter, setBillingAdapter,
  type BillingAdapter
@@ -45,6 +46,16 @@ test('formatBytes uses decimal units and promotes rounded values at unit boundar
  assert.equal(formatBytes(999_995), '1 MB');
  assert.equal(formatBytes(999_999_999), '1 GB');
  assert.equal(formatBytes(10_000_000_000), '10 GB');
+});
+
+test('loginHtml uses verification copy for signup intent and sign-in copy by default', () => {
+ const signin = loginHtml('pindrop', 'https://app.usepindrop.com/?login=tok', '123456');
+ assert.match(signin, /Welcome back/);
+ assert.match(signin, /Sign in to pindrop/);
+ const signup = loginHtml('pindrop', 'https://app.usepindrop.com/?login=tok', '123456', true);
+ assert.match(signup, /Verify your email/);
+ assert.match(signup, /Verify email/);
+ assert.doesNotMatch(signup, /Welcome back/);
 });
 
 test('default mode uses noopBillingAdapter with unlimited storage and fails closed on invalid BILLING_ADAPTER', async () => {
@@ -212,16 +223,37 @@ export default {
    assert.ok(app.exitCode === null && i < 150, 'Vite failed to serve requests');
    await delay(100);
   }
-  // Access requests disabled when billing adapter is configured.
-  assert.equal((await req('', '/request-access')).status, 303);
+  // Access requests redirect to /signup when billing adapter is configured.
+  const requestAccessRes = await req('', '/request-access');
+  assert.equal(requestAccessRes.status, 303);
+  assert.equal(requestAccessRes.headers.get('location'), '/signup');
   assert.equal((await req('', '/api/access-requests', { email: founderEmail })).status, 409);
+
+  // Dedicated /signup flow and cross-linking with /login.
+  const signupRes = await req('', '/signup');
+  assert.equal(signupRes.status, 200);
+  const signupHtml = await signupRes.text();
+  assert.match(signupHtml, /Start your[\s\S]*free trial/);
+  assert.match(signupHtml, /Continue with email/);
+  assert.match(signupHtml, /aria-label="Setup steps"/);
+  assert.match(signupHtml, /href="\/login"/);
+  const loginHtmlRes = await (await req('', '/login')).text();
+  assert.match(loginHtmlRes, /Send sign-in code/);
+  assert.match(loginHtmlRes, /href="\/signup"/);
 
   const owner = await login(ownerEmail);
   assert.equal((await req(owner.cookie, '/inbox')).status, 200);
   assert.equal((await req(owner.cookie, '/billing')).status, 303);
+  const ownerSignup = await req(owner.cookie, '/signup');
+  assert.equal(ownerSignup.status, 303);
+  assert.equal(ownerSignup.headers.get('location'), '/inbox');
 
   const founder = await login(founderEmail);
+  const founderSignupBeforeOrg = await req(founder.cookie, '/signup');
+  assert.equal(founderSignupBeforeOrg.status, 303);
+  assert.equal(founderSignupBeforeOrg.headers.get('location'), '/organizations');
   const setupHtml = await (await req(founder.cookie, '/organizations')).text();
+  assert.match(setupHtml, /aria-label="Setup steps"/);
   assert.match(setupHtml, /Starter/);
   assert.match(setupHtml, /\$15 a month or \$150 a year/);
 
@@ -229,9 +261,14 @@ export default {
   assert.equal(created.status, 201);
   const orgId: string = (await created.json()).id;
 
+  const founderSignupUnpaid = await req(founder.cookie, '/signup');
+  assert.equal(founderSignupUnpaid.status, 303);
+  assert.equal(founderSignupUnpaid.headers.get('location'), '/billing');
+
   assert.equal((await req(founder.cookie, '/api/projects')).status, 402);
   assert.equal((await req(founder.cookie, '/inbox')).status, 303);
   const billingHtml = await (await req(founder.cookie, '/billing')).text();
+  assert.match(billingHtml, /aria-label="Setup steps"/);
   assert.match(billingHtml, /Continue to MockPay/);
 
   const checkoutRes = await req(founder.cookie, '/api/billing/checkout', {
