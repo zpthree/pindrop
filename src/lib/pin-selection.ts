@@ -52,9 +52,9 @@ export function selectArea(root:Document|HTMLElement,layer:ShadowRoot|HTMLElemen
   let target:Element=root instanceof HTMLElement?root:start.target;
   cancel();
   // A drag can span several siblings. Anchor it to a containing element.
-  while(target.parentElement){
+  while(!(root instanceof HTMLElement)&&target.parentElement){
    const r=target.getBoundingClientRect();
-   if(r.left<=left&&r.top<=top&&r.right>=left+width&&r.bottom>=top+height)break;
+   if(r.left-.5<=left&&r.top-.5<=top&&r.right+.5>=left+width&&r.bottom+.5>=top+height)break;
    target=target.parentElement;
   }
   const style=getComputedStyle(target);

@@ -24,13 +24,15 @@
  let task: RenderTask | undefined;
  let version = 0;
  let destroyed = false;
+ let mounted = false;
 
  $: needed = near || retain;
  let pageDoc = doc;
  let pageNumber = number;
- $: updatePage(doc, number, zoom, needed);
+ $: updatePage(doc, number, zoom, needed, mounted);
 
- function updatePage(nextDoc: PDFDocumentProxy, nextNumber: number, scale: number, needed: boolean) {
+ function updatePage(nextDoc: PDFDocumentProxy, nextNumber: number, scale: number, needed: boolean, mounted: boolean) {
+  if (!mounted || destroyed) return;
   if (pageDoc !== nextDoc || pageNumber !== nextNumber) {
    release();
    pageDoc = nextDoc;
@@ -42,17 +44,22 @@
   else release();
  }
 
- function release() {
-  version++;
-  task?.cancel();
+ async function release() {
+  const current = ++version;
+  const activeTask = task;
+  const activePage = page;
+  const activeCanvas = canvas;
+  page = undefined;
+  activeTask?.cancel();
   if (rendered) ready(pageNumber, null);
   rendered = false;
-  if (canvas) {
-   canvas.width = 0;
-   canvas.height = 0;
+  // Keep the task visible to a replacement render until it releases the canvas.
+  if (activeTask) await activeTask.promise.catch(() => {});
+  if (activePage !== page) activePage?.cleanup();
+  if (current === version && activeCanvas) {
+   activeCanvas.width = 0;
+   activeCanvas.height = 0;
   }
-  page?.cleanup();
-  page = undefined;
  }
 
  async function render(scale: number) {
@@ -65,7 +72,10 @@
    if (previous) await previous.promise.catch(() => {});
    if (current !== version || destroyed) return;
    const loaded = page || (await doc.getPage(number));
-   if (current !== version || destroyed) return;
+   if (current !== version || destroyed) {
+    if (loaded !== page) loaded.cleanup();
+    return;
+   }
    page = loaded;
    const natural = page.getViewport({ scale: 1 });
    width = natural.width;
@@ -126,16 +136,17 @@
  }
 
  onMount(() => {
+  mounted = true;
   const root = sheet.closest('.workspace');
   const observer = new IntersectionObserver(
    (entries) => {
-    near = entries[0].isIntersecting;
+    near = entries.at(-1)?.isIntersecting ?? false;
    },
    { root, rootMargin: '800px' }
   );
   observer.observe(sheet);
   const tracker = new IntersectionObserver(
-   (entries) => visible(number, entries[0].intersectionRatio),
+   (entries) => visible(number, entries.at(-1)?.intersectionRatio ?? 0),
    { root, threshold: [0, 0.1, 0.25, 0.5, 0.75, 1] }
   );
   tracker.observe(sheet);

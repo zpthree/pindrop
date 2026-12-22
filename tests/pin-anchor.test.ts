@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {findPinAnchor,selectorForPin} from '../src/lib/pin-anchor';
-import {viewportPin} from '../src/lib/pin-selection';
+import {selectArea,viewportPin} from '../src/lib/pin-selection';
 import {issueLocationUrl,readIssueLocation} from '../src/lib/issue-location';
 import {pinInput,pdfPinInput,screenshotPinInput} from '../src/lib/server/policy';
 
@@ -76,4 +76,32 @@ test('selection bounds must have two positive dimensions inside the anchor',()=>
   assert.throws(()=>pinInput(pin),/selection bounds/);
   assert.throws(()=>screenshotPinInput(pin),/selection bounds/);
  }
+});
+
+test('dragging to a fractional right or bottom edge stays anchored to the media surface',t=>{
+ class Surface extends EventTarget {
+  parentElement:Surface|null=null;
+  hasPointerCapture(){return false;}
+  getBoundingClientRect(){return {left:0,top:0,width:10.4,height:10.4,right:10.4,bottom:10.4};}
+ }
+ const globals={
+  window:new EventTarget(),Element:Surface,HTMLElement:Surface,Document:class {},
+  document:{createElement:()=>({style:{},remove(){}})},getComputedStyle:()=>({})
+ };
+ Object.assign(globalThis,globals);
+ t.after(()=>{for(const key of Object.keys(globals))Reflect.deleteProperty(globalThis,key);});
+ const surface=new Surface();
+ surface.parentElement=new Surface();
+ const node=surface as unknown as HTMLElement;
+ const selections:Element[]=[];
+ const selection=selectArea(node,node,()=>true,(target)=>selections.push(target),'red');
+ // 2.3 + (10.4 - 2.3) rounds above 10.4.
+ for(const [x,y] of [[12,8],[8,12],[12,12]]){
+  for(const [type,clientX,clientY] of [['pointerdown',2.3,2.3],['pointerup',x,y]] as const){
+   surface.dispatchEvent(Object.assign(new Event(type),{pointerId:1,isPrimary:true,button:0,clientX,clientY}));
+  }
+ }
+ selection.destroy();
+ assert.equal(selections.length,3);
+ for(const anchor of selections)assert.equal(anchor,node);
 });
