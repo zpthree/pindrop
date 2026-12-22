@@ -420,9 +420,10 @@ export class Store {
   if(!link)return null;
   return this.loginSession(link.email,adminEmail);
  }
- async consumeLogin(token:string, adminEmail:string) {
+ async consumeLogin(token:string, adminEmail:string, {requireEligible=false}:{requireEligible?:boolean}={}) {
   const link=await this.db.collection('links').findOneAndDelete({hash:hash(token),expiresAt:{$gt:new Date()},$or:[{attempts:{$lt:5}},{attempts:{$exists:false}}]});
   if(!link) return null;
+  if(requireEligible&&!await this.organizations.canSignIn(link.email))throw new Problem(403,'Use an approved or invited email address');
   return this.loginSession(link.email,adminEmail);
  }
  private async loginSession(email:string,adminEmail:string) {

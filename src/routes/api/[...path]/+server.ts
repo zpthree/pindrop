@@ -97,7 +97,7 @@ const handler:RequestHandler=async(event)=>{
     auth=await store.consumeCode(email,body.code,process.env.BOOTSTRAP_ADMIN_EMAIL||'');
    }else{
     if(typeof body.token!=='string'||!body.token||body.token.length>100)return invalid();
-    auth=await store.consumeLogin(body.token,process.env.BOOTSTRAP_ADMIN_EMAIL||'');
+    auth=await store.consumeLogin(body.token,process.env.BOOTSTRAP_ADMIN_EMAIL||'',{requireEligible:true});
    }
    if(!auth)return invalid();
    if(!await store.organizations.canSignIn(auth.user.email)){await store.logout(auth.token);throw new Problem(403,'Use an approved or invited email address');}
