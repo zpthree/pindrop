@@ -59,7 +59,10 @@ export async function readBoundedText(request:Request,maxBytes:number){
     const {done,value}=await reader.read();
     if(done)break;
     total+=value.length;
-    if(total>maxBytes)break;
+    if(total>maxBytes){
+     await reader.cancel().catch(()=>{});
+     break;
+    }
     chunks.push(value);
    }
   }catch(error){
@@ -157,7 +160,8 @@ export function serializeComment(comment:Record<string,any>){
   apiSubmitted:!!comment.apiSubmitted,
   unverifiedAuthor:!!comment.unverifiedAuthor,
   body:comment.body as string,
-  mentions:comment.mentions||[],
+  mentions:(comment.mentions||[]).map(({_id,username,firstName,lastName,guest}:Record<string,unknown>)=>
+   ({_id,username,firstName,lastName,guest})),
   parentId:comment.parentId,replyToId:comment.replyToId,editedAt:comment.editedAt,
   ...commentReactionFields(comment),
   createdAt:comment.createdAt

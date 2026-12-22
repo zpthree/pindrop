@@ -460,7 +460,7 @@ test('church team only sees its website, including direct URLs, API keys and fil
   await denied(bearer,'/api/reports/'+issue._id);
   assert.equal((await api(owner,'me')).user.role,'admin');
   assert.equal((await api(owner,'reports/'+issue._id)).report.title,'Confidential issue');
-  await denied(owner,'/api/devices');
+  assert.deepEqual(await api(owner,'devices'), []);
   assert.equal((await api(owner,'notifications')).total,0);
   await denied(owner,'/api/notifications/'+notification._id,'PATCH',{read:true});
   await denied(bearer,'/api/me');

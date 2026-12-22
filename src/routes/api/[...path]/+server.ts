@@ -4,7 +4,7 @@ import type {RequestHandler} from './$types';
 import {json} from '@sveltejs/kit';
 import {getStore} from '#lib/server/db.ts';
 import {DEFAULT_BRANDING} from '#lib/branding.ts';
-import {loginDestination} from '#lib/app/api.ts';
+import {isBrowserCallback,loginDestination} from '#lib/app/api.ts';
 import {normalizeEmail,Problem,requireAdmin} from '#lib/server/policy.ts';
 import {allowDeviceRoute,allowedExtensionOrigins,deviceIdentity,revokeDevice} from '#lib/server/extension-api.ts';
 import {requestGate} from '#lib/server/security.ts';
@@ -81,7 +81,7 @@ const handler:RequestHandler=async(event)=>{
    if(!await store.organizations.canSignIn(email))return reply({ok:true});
    const challenge=await store.issueChallenge(email);
    const signupIntent=body.intent==='signup'&&(await loadBillingAdapter()).isConfigured();
-   await sendLogin(email,challenge.token,portal,challenge.code,DEFAULT_BRANDING.appName,body.next?loginDestination(body.next):undefined,signupIntent);return reply({ok:true});
+   await sendLogin(email,challenge.token,portal,challenge.code,DEFAULT_BRANDING.appName,body.next&&!isBrowserCallback(body.next)?loginDestination(body.next):undefined,signupIntent);return reply({ok:true});
   }
   if(['auth/consume','auth/code'].includes(path)&&method==='POST'){
    await store.rate(`consume:${event.getClientAddress()}`,30,15*60e3);
@@ -367,6 +367,10 @@ const handler:RequestHandler=async(event)=>{
    return reply(await store.listReviewGuides(user));
   }
   if(/^invitations\/[a-f0-9]{24}$/.test(path)&&method==='DELETE'){await store.revokeInvitation(user,path.split('/')[1]);return reply({ok:true});}
+  if(path==='devices'&&method==='GET')return reply(await store.listDevices(user));
+  if(/^devices\/[a-f0-9]{24}$/.test(path)&&method==='DELETE'){
+   await store.revoke(user,path.split('/')[1]);return reply({ok:true});
+  }
   if(path==='mcp-keys'){
    if(method==='GET')return reply(await store.listMcpKeys(user,url.searchParams.get('scope')==='organization'));
    if(method==='POST'){

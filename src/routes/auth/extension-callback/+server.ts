@@ -77,10 +77,19 @@ export const GET:RequestHandler=async event=>{
    });
    if(!response.ok)throw new Error();
    const {token,user}=await response.json();
+   const finish=()=>{
+    if(!location.hash)return;
+    history.replaceState(null,'',location.pathname+location.search);
+    removeEventListener('pagehide',finish);
+    removeEventListener('beforeunload',finish);
+    button.textContent='Extension connected';
+    status.textContent='You can close this tab.';
+   };
+   status.textContent='Finishing handoff…';
+   addEventListener('pagehide',finish);
+   addEventListener('beforeunload',finish);
    location.replace('#'+new URLSearchParams({token,user}));
-   button.textContent='Extension connected';
-   status.textContent='You can close this tab.';
-   setTimeout(()=>history.replaceState(null,'',location.pathname+location.search),5000);
+   setTimeout(finish,1500);
   }catch{
    button.textContent='Connection failed';
    status.className='error';

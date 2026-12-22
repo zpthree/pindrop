@@ -26,6 +26,19 @@ test('workspace members can sign in to an extension with a short-lived, single-u
   assert.equal(await store.session(device.token),null);
   assert.equal(String((await store.device(device.token))!.userId),String(member._id));
   assert.ok(Math.abs(device.expiresAt.getTime()-Date.now()-7*86400e3)<5000);
+  const devices=store.db.collection('devices');
+  const other='2'.repeat(24);
+  const {insertedId:adminDevice}=await devices.insertOne({...store.scope,userId:admin._id,hash:'admin',expiresAt:null});
+  await devices.insertMany([
+   {...store.scope,userId:member._id,hash:'expired',expiresAt:new Date(0)},
+   {organizationId:other,userId:member._id,hash:'other',expiresAt:null}
+  ]);
+  const own=await store.listDevices(member);
+  assert.deepEqual(own.map(item=>String(item._id)),[device.id]);
+  assert.deepEqual(Object.keys(own[0]).sort(),['_id','createdAt','email','expiresAt','name','userId']);
+  assert.equal((await store.listDevices(admin)).length,2);
+  await assert.rejects(store.revoke(member,String(adminDevice)),{status:404});
+  await assert.rejects(store.forOrganization(other).revoke(admin,device.id),{status:404});
   await store.revoke(member,device.id);assert.equal(await store.device(device.token),null);
   const expired=await store.portalExtensionCode(member,id);
   await store.db.collection<any>('extensionCodes').updateOne({_id:hash(member.email)},{$set:{expiresAt:new Date(0)}});

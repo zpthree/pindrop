@@ -1,3 +1,5 @@
+import {hash} from '../src/lib/server/store.js';
+import {runInNewContext} from 'node:vm';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
@@ -14,7 +16,7 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
  const mailDir=await mkdtemp(join(tmpdir(),'pindrop-auth-'));
  const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5177','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',MAILPIT_API_URL:'',DEV_FILE_MAIL:'true',DEV_MAIL_DIR:mailDir,PRIVATE_DEV_SETUP:'true',CHROME_EXTENSION_IDS:testExtensionId,AUTH_CODE_SECRET:'synthetic-api-test-only-pepper-32-bytes',APP_ORIGIN:portalOrigin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'auth_api',ALLOWED_EMAIL_DOMAINS:'example.test',BOOTSTRAP_ADMIN_EMAIL:'admin@example.test',ACCESS_REQUEST_EMAIL:'intake@example.test'},stdio:'ignore'});
  async function post(path:string,body:any,source=portalOrigin){return fetch(origin+'/api/'+path,{method:'POST',headers:{Origin:source,'Content-Type':'application/json'},body:JSON.stringify(body)});}
- async function delivery(email:string){const before=new Set(await readdir(mailDir).catch(()=>[]));const r=await post('auth/request',{email});assert.equal(r.status,200);assert.deepEqual(await r.json(),{ok:true});const file=(await readdir(mailDir)).find(f=>!before.has(f))!;assert.ok(file);return JSON.parse(await readFile(mailDir+'/'+file,'utf8'));}
+ async function delivery(email:string,next?:string){const before=new Set(await readdir(mailDir).catch(()=>[]));const r=await post('auth/request',{email,next});assert.equal(r.status,200);assert.deepEqual(await r.json(),{ok:true});const file=(await readdir(mailDir)).find(f=>!before.has(f))!;assert.ok(file);return JSON.parse(await readFile(mailDir+'/'+file,'utf8'));}
  try{
   let ready=false;for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(r=>setTimeout(r,100));}assert.ok(ready,'isolated app ready');
   const tooLarge=async(response:Response)=>{
@@ -87,6 +89,9 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   const project=await fetch(origin+'/api/projects',{method:'POST',headers:{Origin:portalOrigin,Cookie:sessionCookie,'Content-Type':'application/json'},body:JSON.stringify({name:'Preview'})});
   assert.equal(project.status,201);
   const callback='/auth/extension-callback?state='+'a'.repeat(64);
+  const extensionMail=await delivery('admin@example.test',callback);
+  assert.equal(new URL(extensionMail.link).searchParams.has('next'),false);
+  assert.ok(!extensionMail.text.includes('extension-callback'));
   const login=await fetch(origin+callback,{redirect:'manual'});
   assert.equal(login.status,303);
   assert.equal(login.headers.get('location'),'/login?next='+encodeURIComponent(callback));
@@ -117,6 +122,32 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.match(html,/Connect extension/);
   assert.match(html,/admin\\u0040example\.test/);
   assert.ok(!html.includes('admin@example.test'));
+  const script=[...html.matchAll(/<script nonce="[^"]+">([\s\S]*?)<\/script>/g)].at(-1)![1];
+  for(const event of ['timeout','pagehide','beforeunload']){
+   const handlers=new Map<string,()=>void>();
+   const button={} as {onclick:()=>Promise<void>};
+   const status={textContent:''};
+   const location={pathname:'/auth/extension-callback',search:callback.slice(callback.indexOf('?')),hash:'',
+    replace(hash:string){this.hash=hash;}};
+   runInNewContext(script,{
+    document:{getElementById:()=>({}),querySelector:(selector:string)=>selector==='button'?button:status},
+    fetch:async()=>Response.json({token:'sensitive',user:'test'}),URLSearchParams,location,
+    history:{replaceState:(_:unknown,_title:string,url:string)=>{
+     assert.equal(url,callback);
+     assert.equal(status.textContent,'Finishing handoff…');
+     location.hash='';
+    }},
+    addEventListener:(name:string,fn:()=>void)=>handlers.set(name,fn),
+    removeEventListener:(name:string)=>handlers.delete(name),
+    setTimeout:(fn:()=>void,ms:number)=>{assert.equal(ms,1500);handlers.set('timeout',fn);}
+   });
+   await button.onclick();
+   assert.match(location.hash,/^#token=sensitive/);
+   assert.equal(status.textContent,'Finishing handoff…');
+   handlers.get(event)!();
+   assert.equal(location.hash,'');
+   assert.equal(status.textContent,'You can close this tab.');
+  }
   assert.match(page.headers.get('content-security-policy')!,/default-src 'none'/);
   assert.equal(page.headers.get('referrer-policy'),'no-referrer');
   assert.match(page.headers.get('cache-control')!,/no-store/);
@@ -142,6 +173,17 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.equal((await deviceGet('projects')).status,401);
   assert.equal((await deviceGet('me','Origin',otherDevice.token)).status,200);
   assert.equal((await fetch(origin+'/api/me',{headers:web})).status,200);
+  const lost=await (await mint()).json();
+  const devices=await (await fetch(origin+'/api/devices',{headers:web})).json();
+  assert.equal(devices.length,2);
+  assert.deepEqual(Object.keys(devices[0]).sort(),['_id','createdAt','email','expiresAt','kind','userId']);
+  const lostId=(await db.collection('devices').findOne({hash:hash(lost.token)}))!._id;
+  assert.ok(devices.some((item:any)=>item._id===String(lostId)));
+  const revokeDevice=(headers:Record<string,string>)=>fetch(origin+'/api/devices/'+lostId,{method:'DELETE',headers,body:'{}'});
+  assert.equal((await deviceGet('devices','Origin',lost.token)).status,403);
+  assert.equal((await revokeDevice({...web,Origin:testExtensionOrigin,Authorization:'Bearer '+lost.token})).status,403);
+  assert.equal((await revokeDevice(web)).status,200);
+  assert.equal((await deviceGet('me','Origin',lost.token)).status,401);
   // Missing, invalid and revoked device credentials share the logout budget.
   await db.collection('rates').deleteMany({});
   assert.equal((await fetch(origin+'/api/me',{headers:{Origin:testExtensionOrigin}})).status,401);

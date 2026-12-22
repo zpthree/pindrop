@@ -7,7 +7,19 @@ import {spawn} from 'node:child_process';
 import {Store,oid} from '../src/lib/server/store.js';
 import {apiKeyExpiry,apiKeyScopesInput,metadataInput,optionalExternalUrl} from '../src/lib/server/policy.js';
 import {Problem} from '../src/lib/server/policy.js';
-import {authenticateApiRequest,extractApiKey,serializeIssue,openApiSpec} from '../src/lib/server/public-api.js';
+import {authenticateApiRequest,extractApiKey,readBoundedText,serializeIssue,openApiSpec} from '../src/lib/server/public-api.js';
+
+test('oversized streamed requests cancel the source even when cancellation fails',async()=>{
+ let cancelled=false;
+ const body=new ReadableStream({
+  start(controller){controller.enqueue(new Uint8Array(5));},
+  cancel(){cancelled=true;throw new Error('Already disconnected');}
+ });
+ const init:RequestInit & {duplex:'half'}={method:'POST',body,duplex:'half'};
+ await assert.rejects(readBoundedText(new Request('http://localhost/',init),4),{status:413,code:'PAYLOAD_TOO_LARGE'});
+ assert.ok(cancelled);
+ assert.equal(body.locked,false);
+});
 
 test('API key policy helpers validate scopes, expiry, URLs, metadata, and auth headers',()=>{
  const pdfPin={x:.2,y:.4,pageNumber:3,documentId:'a'.repeat(64)};
@@ -278,6 +290,8 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.deepEqual(Object.keys(receipt).sort(),['id','issueId']);
   assert.equal(receipt.issueId,createdBody.issue.id);
 
+  const mention={_id:String(member.user._id),username:'member',firstName:'Team',lastName:'Member',guest:false};
+  await store.db.collection('comments').updateOne({_id:oid(receipt.id)},{$set:{mentions:[{...mention,email:member.user.email}]}});
   const detailRes=await fetch(origin+'/api/v1/issues/'+createdBody.issue.id,{headers:{Authorization:'Bearer '+readOnly.token}});
   assert.equal(detailRes.status,200);
   const detail=await detailRes.json();
@@ -285,6 +299,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.equal(detail.comments.length,1);
   assert.equal(detail.comments[0].unverifiedAuthor,true);
   assert.equal(detail.comments[0].id,receipt.id);
+  assert.deepEqual(detail.comments[0].mentions,[mention]);
   assert.equal(detail.comments[0].body,'Customer confirmed this happens every time.');
 
   const reply=await store.addComment(member.user,receipt.issueId,'Reply',{replyToId:receipt.id});

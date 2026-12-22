@@ -1056,6 +1056,12 @@ export class Store {
   const ids=new Set([homeProjectId,...invitations.map(invite=>invite.projectId)]);
   return this.db.collection('projects').find({...this.scope,$or:[{_id:{$in:[...ids].map(id=>oid(id))}},{memberEmails:user.email}]}).toArray();
  }
+ async listDevices(user:User) {
+  return this.db.collection('devices').find(
+   {...this.scope,...(user.role==='admin'?{}:{userId:user._id}),$or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]},
+   {projection:{_id:1,kind:1,name:1,email:1,userId:1,createdAt:1,expiresAt:1}}
+  ).sort({createdAt:-1,_id:-1}).toArray();
+ }
  async revoke(user:User,id:string) {
   const result=await this.db.collection('devices').deleteOne({...this.scope,_id:oid(id),...(user.role==='admin'?{}:{userId:user._id})});
   if(!result.deletedCount)throw new Problem(404,'Device not found');
