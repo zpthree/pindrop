@@ -1,3 +1,33 @@
+<script module lang="ts">
+ import { tick as menuTick } from 'svelte';
+
+ export async function focusMenuItem(button: HTMLButtonElement | null, key = 'Home') {
+  await menuTick();
+  const items = Array.from(button?.parentElement?.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]:enabled') ?? []);
+  if (!items.length) return;
+  const current = items.findIndex(item => item === document.activeElement);
+  const last = items.length - 1;
+  const next = key === 'Home' ? 0 : key === 'End' ? last :
+   key === 'ArrowUp' ? (current <= 0 ? last : current - 1) : (current + 1) % items.length;
+  items[next].focus();
+ }
+
+ export function menuKey(event: KeyboardEvent, button: HTMLButtonElement | null, setOpen: (open: boolean) => void) {
+  if (event.key === 'Tab') {
+   setOpen(false);
+   button?.focus();
+  } else if (event.key === 'Escape') {
+   event.preventDefault();
+   setOpen(false);
+   button?.focus();
+  } else if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+   event.preventDefault();
+   setOpen(true);
+   void focusMenuItem(button, event.key);
+  }
+ }
+</script>
+
 <script lang="ts">
  import '#lib/app/dashboard.css';
  import './canvas.css';
@@ -1179,11 +1209,14 @@
 <svelte:window
  onkeydown={(event) => {
   const target = event.target as HTMLElement | null;
-  if (event.defaultPrevented || target?.closest('dialog')) return;
+  if (event.defaultPrevented || target?.closest('dialog, [role="dialog"], [role="menu"], [aria-haspopup="menu"][aria-expanded="true"]')) return;
   if (target !== pageInputEl && target?.closest('input, textarea, select, [contenteditable]')) return;
   if (event.key === 'Escape') {
-   if (zoomMenuOpen) zoomMenuOpen = false;
-   else if (pageInputFocused) {
+   if (zoomMenuOpen) {
+    event.preventDefault();
+    zoomMenuOpen = false;
+    zoomPickerEl?.focus();
+   } else if (pageInputFocused) {
     pageInput = String(pageNumber);
     pageInputEl?.blur();
    } else if (placing) placing = false;
@@ -1470,9 +1503,16 @@
        type="button"
        class="magnification-btn"
        aria-label={`Zoom level, ${Math.round(zoom * 100)}%`}
+       aria-haspopup="menu"
        aria-expanded={zoomMenuOpen}
        aria-controls="viewer-zoom-levels"
-       onclick={() => (zoomMenuOpen = !zoomMenuOpen)}
+       onkeydown={event => {
+        if (zoomMenuOpen || event.key !== 'Escape') menuKey(event, zoomPickerEl, open => zoomMenuOpen = open);
+       }}
+       onclick={() => {
+        zoomMenuOpen = !zoomMenuOpen;
+        if (zoomMenuOpen) void focusMenuItem(zoomPickerEl);
+       }}
       >
        <span class="scale-value">{Math.round(zoom * 100)}%</span>
        <svg class="ico chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
@@ -1488,10 +1528,11 @@
       </button>
 
       {#if zoomMenuOpen}
-       <div class="zoom-levels" id="viewer-zoom-levels" role="menu" aria-label="Zoom options">
+       <div class="zoom-levels" id="viewer-zoom-levels" role="menu" aria-label="Zoom options" tabindex="-1"
+        onkeydown={event => menuKey(event, zoomPickerEl, open => zoomMenuOpen = open)}>
         <button
          type="button"
-         role="menuitemradio"
+         role="menuitemradio" tabindex="-1"
          aria-checked={zoomMode === 'page'}
          aria-current={zoomMode === 'page' ? 'true' : undefined}
          onclick={() => {
@@ -1506,7 +1547,7 @@
         </button>
         <button
          type="button"
-         role="menuitemradio"
+         role="menuitemradio" tabindex="-1"
          class="fit-divider"
          aria-checked={zoomMode === 'width'}
          aria-current={zoomMode === 'width' ? 'true' : undefined}
@@ -1524,7 +1565,7 @@
          {@const isSelected = !zoomMode && Math.round(zoom * 100) === level}
          <button
           type="button"
-          role="menuitemradio"
+          role="menuitemradio" tabindex="-1"
           aria-checked={isSelected}
           aria-current={isSelected ? 'true' : undefined}
           onclick={() => {

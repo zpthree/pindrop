@@ -1,6 +1,7 @@
 <script lang="ts">
  import { onDestroy, onMount } from 'svelte';
  import { invalidate } from '$app/navigation';
+ import FeedbackDialog from '#lib/app/FeedbackDialog.svelte';
  import { useConfirmation } from '#lib/app/ConfirmationDialog.svelte';
  import { api } from '#lib/app/api.ts';
  import EmptyState from '#lib/app/EmptyState.svelte';
@@ -947,7 +948,10 @@
  <title>Connected files · {data.branding?.appName || 'pindrop'}</title>
 </svelte:head>
 
-<svelte:window onkeydown={(e) => { if (e.key === 'Escape' && dialog) dialog = ''; }} />
+<svelte:window onkeydown={(e) => {
+ if (e.defaultPrevented || (e.target as HTMLElement | null)?.closest('dialog')) return;
+ if (e.key === 'Escape' && dialog) dialog = '';
+}} />
 
 {#if !projects.length}
  <EmptyState title="No projects yet" body="Create a project first to connect local folders or files." showGlyph={!data.branding?.logoUrl} />
@@ -1222,19 +1226,10 @@
   </section>
  </div>
 
- <!-- Dialog overlays (Connect, Manage sources, Mobile rail) -->
  {#if dialog}
-  <!-- svelte-ignore a11y_no_static_element_interactions a11y_click_events_have_key_events -->
-  <div class="mask" onclick={(e) => { if (e.target === e.currentTarget) dialog = ''; }}>
+  <FeedbackDialog title={dialog === 'connect' ? 'Connect folder or files' : dialog === 'manage' ? 'Connections' : 'Browse files'}
+   wide={dialog === 'manage'} onClose={() => dialog = ''}>
    {#if dialog === 'connect'}
-    <div role="dialog" aria-modal="true" aria-label="Connect folder or files" class="dialog">
-     <header class="dialog-head">
-      <h2>Connect</h2>
-      <button type="button" class="icon-btn" aria-label="Close" onclick={() => (dialog = '')}>
-       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
-      </button>
-     </header>
-
      <div class="dialog-fields">
       <label>
        Project
@@ -1278,16 +1273,7 @@
      {/if}
 
      <div class="hint">Read-only access. Original files stay on your drive.</div>
-    </div>
    {:else if dialog === 'manage'}
-    <div role="dialog" aria-modal="true" aria-label="Connections" class="dialog dialog-wide">
-     <header class="dialog-head">
-      <h2>Connections</h2>
-      <button type="button" class="icon-btn" aria-label="Close" onclick={() => (dialog = '')}>
-       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
-      </button>
-     </header>
-
      {#if !sources.length}
       <p class="mut">No folders or files connected yet.</p>
      {:else}
@@ -1333,15 +1319,7 @@
      {/if}
 
      <div class="hint">Disconnected drives keep their last file list and feedback. Pindrop retries automatically.</div>
-    </div>
    {:else if dialog === 'mobile_rail'}
-    <div role="dialog" aria-modal="true" aria-label="Browse files" class="dialog">
-     <header class="dialog-head">
-      <h2>Browse files</h2>
-      <button type="button" class="icon-btn" aria-label="Close" onclick={() => (dialog = '')}>
-       <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><path d="m6 6 12 12M6 18 18 6"/></svg>
-      </button>
-     </header>
      <button type="button" class="row-action" onclick={() => selectView('all')}>
       <span class="grow"><b>All files</b></span>
       <span class="mut">{activeCount}</span>
@@ -1365,9 +1343,8 @@
      <button type="button" class="row-action" onclick={() => (dialog = 'manage')}>
       <span class="grow"><b>Manage sources</b></span>
      </button>
-    </div>
    {/if}
-  </div>
+  </FeedbackDialog>
  {/if}
 {/if}
 
@@ -1839,39 +1816,6 @@
  }
 
  /* Modals */
- .mask {
-  position: fixed;
-  inset: 0;
-  display: flex;
-  align-items: flex-start;
-  justify-content: center;
-  padding: 80px 16px 24px;
-  background: var(--fn-backdrop);
-  backdrop-filter: blur(3px);
-  z-index: 40;
- }
- .dialog {
-  width: min(100%, 430px);
-  border-radius: 13px;
-  border: 1px solid var(--fn-border);
-  background: var(--fn-surface);
-  padding: 20px;
-  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.22);
- }
- .dialog-wide {
-  width: min(100%, 540px);
- }
- .dialog-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 14px;
- }
- .dialog-head h2 {
-  margin: 0;
-  font-size: 18px;
-  font-weight: 600;
- }
  .dialog-fields {
   display: grid;
   grid-template-columns: 1fr 1fr;

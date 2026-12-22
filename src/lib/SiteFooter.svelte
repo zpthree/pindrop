@@ -12,6 +12,7 @@
  $: onChangelog = page.url.pathname === '/changelog';
 </script>
 
+{#if !embedded || branding || resolvedSiteOrigin || $$slots.default}
 <footer class="marketing-bar dashed-divider compact" class:embedded>
  <div class="bar-inner">
   {#if !embedded || branding}
@@ -22,6 +23,7 @@
     {#if !embedded}<span>Created by <a href="https://zachpatrick.com/" target="_blank" rel="noopener noreferrer">Zach Patrick</a></span>{/if}
    </div>
   {/if}
+  {#if !embedded || resolvedSiteOrigin || $$slots.default}
   <nav aria-label="Footer">
    {#if !embedded}
     <a href="/changelog" aria-current={onChangelog ? 'page' : undefined}>Changelog</a>
@@ -34,8 +36,10 @@
    {/if}
    <slot />
   </nav>
+  {/if}
  </div>
 </footer>
+{/if}
 
 <style>
  footer {font:14px/1.5 ui-sans-serif, system-ui, sans-serif}

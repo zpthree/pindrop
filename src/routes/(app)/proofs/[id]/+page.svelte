@@ -917,6 +917,7 @@
      {/if}
 
      <AssigneePicker
+      itemLabel="proof"
       users={assignableUsers}
       selectedIds={selectedAssigneeIds}
       requiredApproverIds={selectedRequiredIds}

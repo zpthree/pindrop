@@ -1,5 +1,6 @@
 <script lang="ts">
  import { dismissBackdrop } from '#lib/app/dismiss-backdrop.ts';
+ import InstanceId from './InstanceId.svelte';
  import PinRectangle from './PinRectangle.svelte';
  import type {PinPosition} from './pin-selection';
  import type {FileScreenshotSource} from './file-feedback';
@@ -33,7 +34,10 @@
  $: newer=selectedIndex>0?screenshots[selectedIndex-1]:undefined;
  $: oldest=screenshots.at(-1);
  $: src='/api/reports/'+reportId+'/screenshot?version='+selected?.version;
- $: position=comparing?null:selected?.screenshotPin;
+ let failedSrc = '';
+ let thumbnailFailed = '';
+ $: thumbnail = '/api/reports/'+reportId+'/screenshot?version='+screenshots[0]?.version;
+ $: position=comparing || failedSrc === src ? null : selected?.screenshotPin;
  $: hasHistory=screenshots.length>1;
 
  function sourceLabel(shot:Screenshot,original?:FileScreenshotSource){
@@ -139,7 +143,11 @@
 
 {#if compact && screenshots[0]}
  <button class="current-shot" type="button" aria-haspopup="dialog" onclick={()=>void showVersion(screenshots[0].version)}>
-  <img src={'/api/reports/'+reportId+'/screenshot?version='+screenshots[0].version} alt="" />
+  {#if thumbnailFailed === thumbnail}
+   <small>Preview unavailable</small>
+  {:else}
+   <img src={thumbnail} alt="" onerror={() => thumbnailFailed = thumbnail} />
+  {/if}
   <span>Current screenshot<small>{sourceLabel(screenshots[0],originalSource)}</small></span>
   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
    <path d="M9 4H4v5m11-5h5v5M9 20H4v-5m11 5h5v-5"/>
@@ -150,10 +158,12 @@
  {/if}
 {:else if selected || issueUrl}
 <section class="screenshot-preview" aria-label="Feedback screenshot">
- {#if selected}
+ {#if selected && failedSrc === src}
+  <p role="status">Screenshot unavailable</p>
+ {:else if selected}
   <div class="screenshot-frame" class:tall={isTallUnpinned&&!comparing} style:--split={split+'%'} style:width={width&&height?(isTallUnpinned&&!comparing?`min(${width}px, 100%)`:`min(${width}px, ${width/height*60}dvh, ${width/height*640}px)`):undefined}>
    <button type="button" class="image-trigger" disabled={comparing} aria-label="Open screenshot" aria-haspopup="dialog" onclick={() => void open()}>
-    {#key src}<img bind:this={image} onload={measure} class="screenshot" {src} alt="Captured viewport"/>{/key}
+    {#key src}<img bind:this={image} onload={measure} onerror={() => failedSrc = src} class="screenshot" {src} alt="Captured viewport"/>{/key}
    </button>
    {@render comparison()}
    {#if position}<PinRectangle {position} {color}/>
@@ -201,10 +211,12 @@
  <small>To {selected ? 'update' : 'add'} a screenshot, <a href={fileViewerHref}>open the file viewer</a>.</small>
 {/if}
 {#if selected}
-<dialog bind:this={dialog} class="screenshot-dialog" aria-labelledby="screenshot-heading" use:dismissBackdrop={close} onclose={() => dialogOpen = false}>
+<InstanceId>
+{#snippet children(headingId)}
+<dialog bind:this={dialog} class="screenshot-dialog" aria-labelledby={headingId} use:dismissBackdrop={close} onclose={() => dialogOpen = false}>
  {#if dialogOpen}
  <div class="modal-layout">
-  <header><h2 id="screenshot-heading">{sourceLabel(selected,originalSource)||'Screenshot'}</h2>
+  <header><h2 id={headingId}>{sourceLabel(selected,originalSource)||'Screenshot'}</h2>
   <div class="screenshot-tools modal-tools">
    {#if hasHistory}{@render history()}{/if}
    {#if position}{@render pinTools()}{/if}
@@ -213,15 +225,21 @@
    <button type="button" class="modal-close secondary" aria-label="Close screenshot" onclick={close}><svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg></button>
   </header>
   <div class="modal-stage" bind:clientWidth={stageWidth} bind:clientHeight={stageHeight}>
+   {#if failedSrc === src}
+    <p role="status">Screenshot unavailable</p>
+   {:else}
    <div class="screenshot-frame modal-frame" style:--split={split+'%'} style:width={expandedWidth>0?expandedWidth+'px':undefined}>
-    {#key src}<img class="screenshot" {src} alt="Expanded feedback screenshot" onload={measure}/>{/key}
+    {#key src}<img class="screenshot" {src} alt="Expanded feedback screenshot" onload={measure} onerror={() => failedSrc = src}/>{/key}
     {@render comparison()}
     {#if position}<PinRectangle {position} {color}/><button use:peekPin bind:this={modalMarker} type="button" class="screenshot-pin" aria-label="Feedback pin" title="Drag aside to peek underneath" style:left={position.x*100+'%'} style:top={position.y*100+'%'} style:--pin-color={color} onclick={locate}>{number}</button>{/if}
    </div>
+   {/if}
   </div>
  </div>
  {/if}
 </dialog>
+{/snippet}
+</InstanceId>
 {/if}
 
 <style>

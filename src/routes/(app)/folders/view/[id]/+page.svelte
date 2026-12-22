@@ -41,7 +41,7 @@
  import { pickedFilePaths } from '#lib/files/scanner.ts';
  import ProofFileRevisions from '#lib/files/components/ProofFileRevisions.svelte';
  import { localMediaUrl } from '#lib/files/local-media.ts';
- import FileViewer from '#lib/files/viewer/FileViewer.svelte';
+ import FileViewer, { focusMenuItem, menuKey } from '#lib/files/viewer/FileViewer.svelte';
  import { feedbackFileId, type ViewerMediaSource } from '#lib/files/viewer/threads.ts';
 
  export let data;
@@ -76,6 +76,7 @@
 
  // Version dropdown state
  let versionMenuEl: HTMLDivElement | null = null;
+ let versionButton: HTMLButtonElement | null = null;
  let versionMenuOpen = false;
  let versionFilter = 'all';
  let error = '';
@@ -524,7 +525,12 @@
 
 <svelte:window
  onkeydown={(event) => {
-  if (event.key === 'Escape' && versionMenuOpen) versionMenuOpen = false;
+  if (event.defaultPrevented || (event.target as HTMLElement | null)?.closest('dialog')) return;
+  if (event.key === 'Escape' && versionMenuOpen) {
+   event.preventDefault();
+   versionMenuOpen = false;
+   versionButton?.focus();
+  }
  }}
  onpointerdown={(event) => {
   if (versionMenuOpen && versionMenuEl && !versionMenuEl.contains(event.target as Node)) {
@@ -576,28 +582,37 @@
   <div class="version-menu-wrap" bind:this={versionMenuEl}>
    <button
     type="button"
+    bind:this={versionButton}
     class="version-pill-btn"
     class:filtered={versionFilter !== 'all'}
     aria-haspopup="menu"
     aria-expanded={versionMenuOpen}
     title="View changes to this local file and filter pins by version"
-    onclick={() => (versionMenuOpen = !versionMenuOpen)}
+    onkeydown={event => {
+     if (versionMenuOpen || event.key !== 'Escape') menuKey(event, versionButton, open => versionMenuOpen = open);
+    }}
+    onclick={() => {
+     versionMenuOpen = !versionMenuOpen;
+     if (versionMenuOpen) void focusMenuItem(versionButton);
+    }}
    >
     <span>{data.history.length ? 'Local v' : 'v'}{versionFilter === 'all' ? file.currentRevision : versionFilter}</span>
     <svg class="version-chev" class:open={versionMenuOpen} width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
    </button>
 
    {#if versionMenuOpen}
-    <div class="version-dropdown" role="menu" aria-label="File versions">
+    <div class="version-dropdown" role="menu" aria-label="File versions" tabindex="-1"
+     onkeydown={event => menuKey(event, versionButton, open => versionMenuOpen = open)}>
      <button
       type="button"
-      role="menuitemradio"
+      role="menuitemradio" tabindex="-1"
       aria-checked={versionFilter === 'all'}
       class="version-option"
       class:active={versionFilter === 'all'}
       onclick={() => {
        versionFilter = 'all';
        versionMenuOpen = false;
+       versionButton?.focus();
       }}
      >
       <div class="version-option-top">
@@ -614,13 +629,14 @@
       {@const revPinCount = localReports.filter((r) => (r.fileFeedback?.revisionNumber ?? 1) === revNum).length}
       <button
        type="button"
-       role="menuitemradio"
+       role="menuitemradio" tabindex="-1"
        aria-checked={versionFilter === String(revNum)}
        class="version-option"
        class:active={versionFilter === String(revNum)}
        onclick={() => {
         versionFilter = String(revNum);
         versionMenuOpen = false;
+        versionButton?.focus();
        }}
       >
        <div class="version-option-top">
