@@ -157,7 +157,7 @@ try {
  ]);
  assert.equal(await preview.getByRole('button').count(),2);
  assert.equal(await homeSignIn.getAttribute('href'),'/login');
- assert.equal(await repository.getAttribute('href'),'https://github.com/zpthree/usepindrop.com');
+ assert.equal(await repository.getAttribute('href'),'https://github.com/zpthree/pindrop');
  for (const width of [1440, 1024, 851, 850, 701, 700, 600, 390, 320]) {
   await page.setViewportSize({width,height:900});
   await fits();
