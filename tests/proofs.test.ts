@@ -349,6 +349,90 @@ test('proof comments, review guides and workflow invariants', async t => {
    await assert.rejects(store.addProofFileRevision(admin, second, input), { status: 409 });
   });
 
+  await t.test('only admins can change published content while any review guide is active', async () => {
+   const { proofId, token, id } = await store.createReviewRequest(admin, { projectId, pages: [page], recipients, hours: 'until-revoked' });
+   assert.equal((await store.invitation(token))?.proofStateVersion, 1);
+   const expired = await store.createReviewRequest(admin, { proofId, recipients });
+   await store.db.collection('invitations').updateOne({ _id: oid(expired.id) }, { $set: { expiresAt: new Date(0) } });
+   for (const edit of [{ pages: ['https://other.test/'] }, { notes: 'New note' }, { fileLabels: {} }]) {
+    await assert.rejects(store.updateProof(reviewer, proofId, edit), { status: 403 });
+   }
+   assert.deepEqual((await store.invitation(token))?.reviewPages, [page]);
+   await store.updateProof(reviewer, proofId, { status: 'in_progress' });
+   await store.revokeInvitation(admin, id);
+   await store.updateProof(reviewer, proofId, { notes: 'Internal note' });
+  });
+
+  await t.test('an older guide sync cannot restore a removed upload, even after a notes-only edit', async () => {
+   const proofId = String((await create())._id);
+   const guide = await store.createReviewRequest(admin, { proofId, recipients });
+   assert.equal((await store.invitation(guide.token))?.proofStateVersion, 2);
+   const upload = await store.db.collection('uploads').insertOne({ ...store.scope, projectId, name: 'old.pdf' });
+   const filePage = uploadPageUrl(String(upload.insertedId));
+   const delayed = new Store(store.db);
+   const sync = delayed['syncProofInvitations'].bind(delayed);
+   delayed['syncProofInvitations'] = async (...args) => {
+    await store.updateProof(admin, proofId, { pages: [page], notes: 'Current' });
+    await sync(...args);
+   };
+   await delayed.updateProof(admin, proofId, { pages: [filePage], notes: 'Old' });
+   const invite = await store.invitation(guide.token);
+   assert.deepEqual(invite?.reviewPages, [page]);
+   assert.equal(invite?.reviewNotes, 'Current');
+   assert.equal(invite?.proofStateVersion, 4);
+   await store.updateProof(admin, proofId, { pages: [filePage] });
+   delayed['syncProofInvitations'] = async (...args) => {
+    await store.updateProof(admin, proofId, { notes: 'Removed' });
+    await sync(...args);
+   };
+   await delayed.updateProof(admin, proofId, { pages: [page] });
+   assert.deepEqual((await store.invitation(guide.token))?.reviewPages, [page]);
+  });
+
+  await t.test('a later page sync carries pending notes but preserves newer invitation-specific instructions', async () => {
+   const proofId = String((await create())._id);
+   const guide = await store.createReviewRequest(admin, { proofId, recipients });
+   const delayed = new Store(store.db);
+   const sync = delayed['syncProofInvitations'].bind(delayed);
+   delayed['syncProofInvitations'] = async (...args) => {
+    await store.updateProof(admin, proofId, { pages: ['https://guide.test/new'] });
+    await sync(...args);
+   };
+   await delayed.updateProof(admin, proofId, { notes: '$updated' });
+   assert.equal((await store.invitation(guide.token))?.reviewNotes, '$updated');
+   const custom = await store.createReviewRequest(admin, { proofId, recipients, notes: 'Custom' });
+   await store.updateProof(admin, proofId, { pages: [page] });
+   assert.equal((await store.invitation(custom.token))?.reviewNotes, 'Custom');
+   assert.equal((await store.invitation(guide.token))?.reviewNotes, '$updated');
+  });
+
+  await t.test('an edit during guide creation rejects the stale snapshot and cleans up the invitation', async () => {
+   const proofId = String((await create())._id);
+   const delayed = new Store(store.db);
+   delayed.project = async id => {
+    await store.updateProof(admin, proofId, { pages: ['https://guide.test/new'] });
+    return store.project(id);
+   };
+   await assert.rejects(delayed.createReviewRequest(admin, { proofId, recipients }), { status: 409 });
+   assert.equal(await store.db.collection('invitations').countDocuments({ proofId }), 0);
+   assert.equal((await store.proof(proofId)).invitationId, null);
+  });
+
+  await t.test('failed guide insertion removes the newly created proof', async () => {
+   const invitations = store.db.collection('invitations');
+   const key = 'duplicate@outside.test';
+   const index = await invitations.createIndex({ rules: 1 }, { unique: true, partialFilterExpression: { rules: key } });
+   try {
+    const request = { projectId, pages: [page], recipients: [key] };
+    await store.createReviewRequest(admin, request);
+    const before = await store.db.collection('proofs').countDocuments();
+    await assert.rejects(store.createReviewRequest(admin, request), { code: 11000 });
+    assert.equal(await store.db.collection('proofs').countDocuments(), before);
+   } finally {
+    await invitations.dropIndex(index);
+   }
+  });
+
   await t.test('all live guides inherit edits and only stored labels for removed files are pruned', async () => {
    const proofId = String((await create())._id);
    const invite = () => store.createReviewRequest(admin, { proofId, recipients });

@@ -60,8 +60,8 @@ export function presentReport<T extends Record<string,any>>(report:T):Omit<T,'st
  const approvals=reportApprovals(report,requiredApproverIds);
  return {...rest,assigneeIds,assigneeId:assigneeIds[0]??null,requiredApproverIds,approvals};
 }
-export function presentProof<T extends Record<string,any>>(proof:T):Omit<T,'stateVersion'|'recipients'>&{assigneeIds:string[];assigneeId:string|null;requiredApproverIds:string[];approvals:ReportApproval[]}{
- const {stateVersion:_stateVersion,recipients:_recipients,...rest}=proof;
+export function presentProof<T extends Record<string,any>>(proof:T):Omit<T,'stateVersion'|'guideNotesVersion'|'recipients'>&{assigneeIds:string[];assigneeId:string|null;requiredApproverIds:string[];approvals:ReportApproval[]}{
+ const {stateVersion:_stateVersion,guideNotesVersion:_guideNotesVersion,recipients:_recipients,...rest}=proof;
  const assigneeIds=reportAssigneeIds(proof);
  const requiredApproverIds=reportRequiredApproverIds(proof,assigneeIds);
  const approvals=reportApprovals(proof,requiredApproverIds);
@@ -620,7 +620,8 @@ export class Store {
   requireAdmin(user);
   let existingProof:Record<string,any>|null=null;
   if(input.proofId!==undefined&&input.proofId!==null&&input.proofId!==''){
-   existingProof=await this.proof(String(input.proofId));
+   existingProof=await this.db.collection('proofs').findOne({...this.scope,_id:oid(String(input.proofId))});
+   if(!existingProof)throw new Problem(404,'Proof not found');
    if(existingProof.status==='resolved')throw resolvedReviewError();
   }
   const project=await this.project(existingProof?existingProof.projectId:input.projectId);
@@ -653,29 +654,40 @@ export class Store {
   const now=new Date();
   const proofId=existingProof?existingProof._id:new ObjectId();
   const proofNumber=existingProof?(existingProof.proofNumber as number):await this.nextProofNumber();
-  // Publish the access mode and recipient rules in a single write.
-  const result=await this.db.collection('invitations').insertOne({
-   ...this.scope,hash:hash(token),projectId,proofId:String(proofId),rules:recipients,expiresAt,createdAt:now,createdBy:user._id,
-   kind:'review',reviewPages:pages,fileLabels,reviewNotes:notes,reviewMode,filesOnly,deliveries:[]
-  });
-  if(existingProof){
-   const attached=await this.db.collection('proofs').updateOne(
-    {...this.scope,_id:proofId,status:{$ne:'resolved'}},
-    {$set:{invitationId:String(result.insertedId)},$max:{updatedAt:now},$addToSet:{recipients:{$each:recipients}}}
-   );
-   if(!attached.matchedCount){
-    await this.db.collection('invitations').deleteOne({...this.scope,_id:result.insertedId});
-    throw resolvedReviewError();
-   }
-  }else{
-   await this.db.collection('proofs').insertOne({
+  const invitationId=new ObjectId();
+  const proofStateVersion=existingProof?this.nextStateVersion(existingProof):1;
+  const proofs=this.db.collection('proofs'),invitations=this.db.collection('invitations');
+  // Publish version 1 only when the guide is attached, invalidating edits based on the draft.
+  if(!existingProof){
+   await proofs.insertOne({
     ...this.scope,_id:proofId,projectId,proofNumber,title,notes,pages,fileLabels,
-    invitationId:String(result.insertedId),recipients,status:'open',
+    invitationId:null,recipients:[],status:'open',
     assigneeId:null,assigneeIds:[],requiredApproverIds:[],approvals:[],
-    createdBy:String(user._id),createdAt:now,updatedAt:now,stateVersion:1
+    createdBy:String(user._id),createdAt:now,updatedAt:now,stateVersion:0
    });
   }
-  const invitation={id:String(result.insertedId),token,expiresAt};
+  try{
+   await invitations.insertOne({
+    ...this.scope,_id:invitationId,hash:hash(token),projectId,proofId:String(proofId),proofStateVersion,
+    rules:recipients,expiresAt,createdAt:now,createdBy:user._id,
+    kind:'review',reviewPages:pages,fileLabels,reviewNotes:notes,reviewMode,filesOnly,deliveries:[]
+   });
+  }catch(cause){
+   if(!existingProof)await proofs.deleteOne({...this.scope,_id:proofId,stateVersion:0,invitationId:null});
+   throw cause;
+  }
+  try{
+   // A new proof can also be edited between its insert and publication of the guide.
+   const attached=await proofs.updateOne(
+    existingProof?this.workflowCasFilter(proofId,existingProof):{...this.scope,_id:proofId,stateVersion:0,invitationId:null},
+    {$set:{invitationId:String(invitationId),stateVersion:proofStateVersion},$max:{updatedAt:now},$addToSet:{recipients:{$each:recipients}}}
+   );
+   if(!attached.matchedCount)throw new Problem(409,'The proof changed. Refresh it before requesting a review.');
+  }catch(cause){
+   await invitations.deleteOne({...this.scope,_id:invitationId});
+   throw cause;
+  }
+  const invitation={id:String(invitationId),token,expiresAt};
   const pageLabels=pages.map(page=>{
    const id=reviewUploadId(page);
    return id?fileLabels[id]:page;
@@ -2085,6 +2097,7 @@ export class Store {
      throw new Problem(409,message,'APPROVAL_REQUIRED');
     }
    }
+   if(editPages||nextNotes!==undefined)await this.requireGuideEditor(user,id);
    const preparedPages=editPages?await this.prepareProofPages(
     previous.projectId,input.pages===undefined?previous.pages:input.pages,input.fileLabels,previous.fileLabels,
     Boolean(!(previous.pages?.length)||await this.db.collection('projectFiles').findOne({...this.scope,proofId:id,status:'active'},{projection:{_id:1}}))
@@ -2094,7 +2107,10 @@ export class Store {
    const update:Record<string,unknown>={updatedAt:now,stateVersion:nextVersion};
    const unset:Record<string,string>={};
    if(nextTitle!==undefined)update.title=nextTitle;
-   if(nextNotes!==undefined)update.notes=nextNotes;
+   if(nextNotes!==undefined){
+    update.notes=nextNotes;
+    update.guideNotesVersion=nextVersion;
+   }
    if(preparedPages){
     const histories=indexProofRevisions(previous.fileRevisions);
     for(const fileId of Object.keys(preparedPages.fileLabels)){
@@ -2148,7 +2164,12 @@ export class Store {
     throw conflict;
    }
    // If a later writer built on this version, retain our transition in the activity history.
-   if(preparedPages||nextNotes!==undefined)await this.syncProofInvitations(id,preparedPages,nextNotes);
+   if(preparedPages||nextNotes!==undefined){
+    // A notes edit may overtake a pending page removal. Publish the current pages too.
+    const snapshot=preparedPages??{pages:previous.pages,fileLabels:previous.fileLabels??{}};
+    const notesVersion=nextNotes!==undefined?nextVersion:previous.guideNotesVersion??0;
+    await this.syncProofInvitations(id,snapshot,nextNotes??previous.notes,nextVersion,notesVersion);
+   }
    const merged:Record<string,any>={...previous,...update};
    if(unset.statusBeforeChangesRequired!==undefined)delete merged.statusBeforeChangesRequired;
    const updated=(isProof?presentProof:presentReport)(merged);
@@ -2752,6 +2773,7 @@ export class Store {
   const proof=await this.db.collection('proofs').findOne({...this.scope,_id:oid(id)});
   if(!proof)throw new Problem(404,'Proof not found');
   if(proof.status==='resolved')throw new Problem(409,'Reopen this proof before adding a revision');
+  await this.requireGuideEditor(user,id);
   const currentId=String(oid(input.currentFileId));
   const fileId=String(oid(input.fileId));
   if(input.source!=='local'&&input.source!=='upload')throw new Problem(400,'Choose a connected file or upload');
@@ -2797,12 +2819,13 @@ export class Store {
    labels[fileId]=label&&label!==current.name?label:labels[fileId]||next.name;
   }
   const prepared=await this.prepareProofPages(proof.projectId,nextPages,labels,undefined,true);
+  const nextVersion=this.nextStateVersion(proof);
   const result=await this.db.collection('proofs').updateOne(
    this.workflowCasFilter(proof._id,proof),
-   {$set:{...prepared,fileRevisions:revisions,updatedAt:now,stateVersion:this.nextStateVersion(proof)}}
+   {$set:{...prepared,fileRevisions:revisions,updatedAt:now,stateVersion:nextVersion}}
   );
   if(!result.matchedCount)throw new Problem(409,'The proof changed. Refresh it before adding a revision.');
-  await this.syncProofInvitations(id,prepared);
+  await this.syncProofInvitations(id,prepared,proof.notes,nextVersion,proof.guideNotesVersion??0);
   return revision;
  }
  async updateProof(user:User,id:string,input:any){
@@ -2811,20 +2834,28 @@ export class Store {
  private async applyProofUpdate(user:User,id:string,input:any,options:WorkflowOptions={}){
   return this.applyWorkflowUpdate('proof',user,id,input,options);
  }
- private async syncProofInvitations(id:string,preparedPages:{pages:string[];fileLabels:Record<string,string>}|null,nextNotes?:string){
-  const inviteUpdate:Record<string,unknown>={};
-  if(preparedPages){
-   const fileCount=Object.keys(preparedPages.fileLabels).length;
-   const filesOnly=fileCount===preparedPages.pages.length;
-   inviteUpdate.reviewPages=preparedPages.pages;
-   inviteUpdate.fileLabels=preparedPages.fileLabels;
-   inviteUpdate.filesOnly=filesOnly;
-   inviteUpdate.reviewMode=filesOnly?'files':'guide';
-  }
-  if(nextNotes!==undefined)inviteUpdate.reviewNotes=nextNotes;
-  await this.db.collection('invitations').updateMany(
-   {...this.scope,kind:'review',proofId:id,revokedAt:{$exists:false}},{$set:inviteUpdate}
-  );
+ private async requireGuideEditor(user:User,id:string){
+  if(user.role==='admin')return;
+  const active=await this.db.collection('invitations').findOne({
+   ...this.scope,kind:'review',proofId:id,revokedAt:{$exists:false},
+   $or:[{expiresAt:{$gt:new Date()}},{expiresAt:null}]
+  },{projection:{_id:1}});
+  if(active)requireAdmin(user);
+ }
+ private async syncProofInvitations(id:string,preparedPages:{pages:string[];fileLabels:Record<string,string>},nextNotes:string|undefined,stateVersion:number,notesVersion=stateVersion){
+  const {pages,fileLabels}=preparedPages;
+  const filesOnly=Object.keys(fileLabels).length===pages.length;
+  await this.db.collection('invitations').updateMany({
+   ...this.scope,kind:'review',proofId:id,revokedAt:{$exists:false},
+   $or:[{proofStateVersion:{$lt:stateVersion}},{proofStateVersion:{$exists:false}}]
+  },[{$set:{
+   reviewPages:{$literal:pages},fileLabels:{$literal:fileLabels},filesOnly,proofStateVersion:stateVersion,
+   reviewMode:filesOnly?'files':{$cond:[{$eq:['$reviewMode','visitor']},'visitor','guide']},
+   // A page edit can overtake a notes edit. Keep invitation-specific notes until a later proof edit replaces them.
+   reviewNotes:{$cond:[
+    {$lt:[{$ifNull:['$proofStateVersion',0]},notesVersion]},{$literal:nextNotes??''},'$reviewNotes'
+   ]}
+  }}]);
  }
  async setProofApproval(user:User,id:string,approved:unknown){
   return this.applyApproval('proof',user,id,approved);
