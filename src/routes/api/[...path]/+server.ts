@@ -449,7 +449,7 @@ const handler:RequestHandler=async(event)=>{
    if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot change feedback status or assignment');return reply(await store.updateReport(user,id,body));}
    if(method==='POST'&&sub==='comments'){
     if(deviceOrigin&&body.action!==undefined)throw new Problem(403,'Comment actions require workspace access');
-    return reply(await store.addComment(user,id,body.body,{replyToId:body.replyToId,action:body.action}),201);
+    return reply(await store.addComment(user,id,body.body,{replyToId:body.replyToId,action:body.action,clientMutationId:body.clientMutationId}),201);
    }
   }
   throw new Problem(404,'Endpoint not found');

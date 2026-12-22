@@ -83,7 +83,7 @@
  // Optional host callbacks (offline queueing, metadata syncing, media retry)
  export let onQueueCreate: ((id: string, payload: Record<string, any>, lastError: string) => Promise<void>) | null = null;
  export let onQueueUpdate: ((reportId: string, values: Record<string, unknown>, lastError: string) => Promise<void>) | null = null;
- export let onQueueComment: ((reportId: string, payload: { body: string; replyToId?: string }, lastError?: string) => Promise<void>) | null = null;
+ export let onQueueComment: ((reportId: string, payload: { body: string; replyToId?: string; clientMutationId: string }, lastError?: string) => Promise<void>) | null = null;
  export let onDiscardPending: ((item: PendingFeedbackItem) => Promise<void>) | null = null;
  export let onRetryPendingSync: ((includeFailed: boolean) => Promise<void>) | null = null;
  export let onPdfLoaded: ((pageCount: number) => void) | null = null;
@@ -1020,19 +1020,17 @@
 
  async function postCommentFor(report: Record<string, any>, body: string, replyToId?: string) {
   if (!report || isReviewMode) return;
+  const payload = { body, replyToId, clientMutationId: createOfflineId('comment') };
   if (isOfflineId(report._id)) {
    if (onQueueComment) {
-    await onQueueComment(report._id, { body, replyToId });
+    await onQueueComment(report._id, payload);
     replyNotice = { reportId: report._id, text: 'Reply queued locally.' };
     followConnector(320);
    }
    return;
   }
   replyNotice = null;
-  const res = await defaultSyncExecutor(`reports/${encodeURIComponent(report._id)}/comments`, 'POST', {
-   body,
-   replyToId
-  }, account);
+  const res = await defaultSyncExecutor(`reports/${encodeURIComponent(report._id)}/comments`, 'POST', payload, account);
   if (res.ok) {
    if (replyToId && replyingTo?.comment._id === replyToId) replyingTo = null;
    await Promise.all([fetchReportDetail(report._id), refreshViewer()]);
@@ -1041,7 +1039,7 @@
     document.getElementById('comment-' + res.data._id)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
    }
   } else if (onQueueComment && isTransientConnectivityError(new Error(res.error), res.status)) {
-   await onQueueComment(report._id, { body, replyToId }, res.error);
+   await onQueueComment(report._id, payload, res.error);
    if (replyToId && replyingTo?.comment._id === replyToId) replyingTo = null;
    replyNotice = { reportId: report._id, text: 'Offline — reply saved locally and will sync automatically.' };
    followConnector(320);

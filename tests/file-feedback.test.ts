@@ -166,7 +166,12 @@ test('project files sync, collaboration, revisions, renames, disconnect protecti
 
   // Reuse existing assignment, comment, mention, notification, and resolution workflows!
   await store.updateReport(admin, String(heroPin._id), { assigneeIds: [String(designer._id)] });
-  await store.addComment(admin, String(heroPin._id), 'Looping in @dana_park to adjust typography.');
+  const post = () => store.addComment(admin, String(heroPin._id), 'Looping in @dana_park to adjust typography.', {
+   clientMutationId: 'offline:reply'
+  });
+  const [first, retried] = await Promise.all([post(), post()]);
+  assert.deepEqual(first, retried);
+  assert.equal(await store.db.collection('notifications').countDocuments({ commentId: String(first._id) }), 1);
   const notifications = await store.listNotifications(designer, new URLSearchParams());
   assert.ok(notifications.notifications.some((n: any) => n.reportId === String(heroPin._id)));
 
@@ -488,7 +493,7 @@ test('scanner and probeDirectoryAccess handle disconnected network drives, parti
  assert.ok(wrong.notices.has('disconnected'));
 });
 
-test('offline feedback queue saves locally while disconnected and reconciles in order when connectivity returns', async () => {
+function offlineFixture() {
  const storage = new MemoryPendingFeedbackStorage();
  const orgId = '1'.repeat(24);
  const projectId = '2'.repeat(24);
@@ -534,6 +539,51 @@ test('offline feedback queue saves locally while disconnected and reconciles in 
   status: 'pending',
   retryCount: 0
  };
+ return { storage, orgId, projectId, userId, offlineId, createItem, commentItem };
+}
+
+test('account errors pause the queue without changing any drafts', async () => {
+ for (const status of [401, 409]) {
+  const { storage, orgId, projectId, userId, createItem, commentItem } = offlineFixture();
+  await storage.put(createItem);
+  await storage.put(commentItem);
+  let calls = 0;
+  const result = await flushPendingFeedback(orgId, projectId, userId, {
+   storage, executor: async () => { calls++; return { ok: false, status, error: 'Account changed' }; }
+  });
+  assert.equal(calls, 1);
+  assert.equal(result.offline, true);
+  assert.deepEqual(await storage.list(orgId, projectId, userId), [createItem, commentItem]);
+ }
+});
+
+test('backoff only holds dependent drafts and permanent parent failures settle both kinds of child', async () => {
+ const { storage, orgId, projectId, userId, createItem, commentItem } = offlineFixture();
+ await storage.put({ ...createItem, retryAfter: Date.now() + 60_000 });
+ await storage.put(commentItem);
+ await storage.put({ ...commentItem, kind: 'update_report', id: 'update', payload: { status: 'resolved' } });
+ await storage.put({ ...commentItem, reportId: 'other', id: 'reply', payload: { body: 'Hello', clientMutationId: 'live' } });
+ const result = await flushPendingFeedback(orgId, projectId, userId, {
+  storage, executor: async (path, _, body) => {
+   assert.equal(path, 'reports/other/comments');
+   assert.deepEqual(body, { body: 'Hello', clientMutationId: 'live' });
+   return { ok: true, data: {} };
+  }
+ });
+ assert.equal(result.synced, 1);
+ assert.equal(result.failed, 0);
+ await storage.put(createItem);
+ const failed = await flushPendingFeedback(orgId, projectId, userId, {
+  storage, executor: async () => ({ ok: false, status: 400, error: 'Invalid' })
+ });
+ assert.equal(failed.failed, 3);
+ for (const child of (await storage.list(orgId, projectId, userId)).slice(1)) {
+  assert.equal(child.lastError, 'Parent feedback item failed to sync.');
+ }
+});
+
+test('offline feedback queue saves locally while disconnected and reconciles in order when connectivity returns', async () => {
+ const { storage, orgId, projectId, userId, offlineId, createItem, commentItem } = offlineFixture();
  await storage.put(createItem);
  await storage.put(commentItem);
  await storage.put({ ...commentItem, userId: 'other', id: 'private' });
@@ -569,6 +619,7 @@ test('offline feedback queue saves locally while disconnected and reconciles in 
  assert.equal(reconnected.remaining, 0);
  assert.equal(reconnected.createdReportMap[offlineId], serverReportId);
  assert.equal(calls.length, 2);
+ assert.equal(calls[1].body.clientMutationId, commentItem.id);
  assert.equal(calls[0].path, 'reports');
  assert.equal(calls[1].path, `reports/${serverReportId}/comments`);
  assert.equal((await storage.list(orgId, projectId, 'other')).length, 1);
@@ -716,6 +767,14 @@ test('HTTP and SSR routes serve /folders, project file APIs, and inbox file view
   const report = await reportRes.json();
   assert.equal(report.fileFeedback.fileId, banner._id);
   assert.equal(report.hasScreenshot, true);
+
+  const comment = (clientMutationId: string) => fetch(origin + `/api/reports/${report._id}/comments`, {
+   method: 'POST', headers, body: JSON.stringify({ body: 'Retry this', clientMutationId })
+  });
+  assert.equal((await comment('x'.repeat(201))).status, 400);
+  const created = await comment('x'.repeat(200));
+  assert.equal(created.status, 201);
+  assert.deepEqual(await (await comment('x'.repeat(200))).json(), await created.json());
 
   // Update screenshot on file feedback via POST /api/reports/:id/screenshot
   const updateShotRes = await fetch(origin + `/api/reports/${report._id}/screenshot`, {

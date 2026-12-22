@@ -46,6 +46,7 @@ export type PendingAddComment = PendingItem & {
  kind: 'add_comment';
  payload: {
   body: string;
+  clientMutationId?: string;
   replyToId?: string;
   action?: 'approve';
  };
@@ -232,7 +233,7 @@ async function flushQueue(
 
  for (const item of items) {
   if (item.status === 'failed' && !options.includeFailed) continue;
-  if (!options.includeFailed && item.retryAfter && item.retryAfter > Date.now()) break;
+  if (!options.includeFailed && item.retryAfter && item.retryAfter > Date.now()) continue;
   let result: SyncApiResult;
   if (item.kind === 'create_report') {
    result = await executor('reports', 'POST', item.payload);
@@ -256,20 +257,22 @@ async function flushQueue(
    }
   } else {
    if (isOfflineId(item.reportId)) {
-    const parentQueued = items.some(candidate => candidate.kind === 'create_report' && candidate.id === item.reportId);
-    if (parentQueued) continue;
+    const parent = items.find(candidate => candidate.kind === 'create_report' && candidate.id === item.reportId);
+    if (parent?.status === 'pending') continue;
     await storage.put({
      ...item,
      status: 'failed',
      retryCount: item.retryCount + 1,
-     lastError: 'Parent feedback item is no longer queued.',
+     lastError: parent ? 'Parent feedback item failed to sync.' : 'Parent feedback item is no longer queued.',
      retryAfter: undefined
     });
     continue;
    }
    const path = 'reports/' + encodeURIComponent(item.reportId);
    result = item.kind === 'add_comment'
-    ? await executor(path + '/comments', 'POST', item.payload)
+    ? await executor(path + '/comments', 'POST', {
+      ...item.payload, clientMutationId: item.payload.clientMutationId ?? item.id
+     })
     : await executor(path, 'PATCH', item.payload);
   }
   if (result.ok) {
@@ -278,10 +281,15 @@ async function flushQueue(
    continue;
   }
 
+  if (result.status === 401 || result.status === 409) {
+   offline = true;
+   break;
+  }
   const serverFailures = result.status >= 500 ? (item.serverFailures ?? 0) + 1 : 0;
   const retry = serverFailures < 5 && isTransientConnectivityError(new Error(result.error), result.status);
+  item.status = retry ? 'pending' : 'failed';
   await storage.put({
-   ...item, status: retry ? 'pending' : 'failed', retryCount: item.retryCount + 1,
+   ...item, retryCount: item.retryCount + 1,
    serverFailures, lastError: result.error,
    retryAfter: retry && serverFailures ? Date.now() + 15000 * 2 ** (serverFailures - 1) : undefined
   });

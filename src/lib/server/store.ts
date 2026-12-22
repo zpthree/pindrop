@@ -141,6 +141,7 @@ export class Store {
    this.db.collection('contacts').createIndex({organizationId:1,email:1},{unique:true}),
    this.db.collection('screenshotHistory').createIndex({organizationId:1,reportId:1,version:1},{unique:true}),
    this.db.collection('reportActivity').createIndex({organizationId:1,reportId:1,createdAt:-1,_id:-1}),
+   this.db.collection('comments').createIndex({organizationId:1,reportId:1,clientMutationId:1},{unique:true,partialFilterExpression:{clientMutationId:{$type:'string'}}}),
    this.db.collection('comments').createIndex({organizationId:1,authorId:1,reportId:1}),
    // A partial index lets Mongo skip straight to the next distinct live author.
    this.db.collection('comments').createIndex({organizationId:1,projectId:1,authorId:1},{partialFilterExpression:{deletedAt:null}}),
@@ -1805,9 +1806,10 @@ export class Store {
   if(more)guests.pop();
   return {guests,next:more?guests.at(-1)!.email:undefined};
  }
- async addComment(user:User|(()=>Promise<User>),id:string,body:unknown,options:{apiSubmitted?:true;unverifiedAuthor?:boolean;publicAuthorName?:string;skipMentions?:boolean;report?:Record<string,any>;replyToId?:unknown;action?:unknown}={}) {
+ async addComment(user:User|(()=>Promise<User>),id:string,body:unknown,options:{apiSubmitted?:true;unverifiedAuthor?:boolean;publicAuthorName?:string;skipMentions?:boolean;report?:Record<string,any>;replyToId?:unknown;action?:unknown;clientMutationId?:unknown}={}) {
   const text=commentText(body),report=options.report??await this.report(id);
-  const {replyToId,action,skipMentions,report:_report,...source}=options;
+  const {replyToId,action,skipMentions,report:_report,clientMutationId:mutation,...source}=options;
+  const clientMutationId=mutation!=null&&mutation!==''?textInput(mutation,'clientMutationId',200):undefined;
   if(action!==undefined){
    if(action!=='approve')throw new Problem(400,'Invalid comment action');
    if(typeof user==='function'||user.guest)throw new Problem(403,'Account required');
@@ -1828,7 +1830,18 @@ export class Store {
   const mentions=skipMentions?[]:await this.commentMentions(report.projectId,text);
   const now=new Date();
   const comment={...this.scope,_id:new ObjectId(),reportId:id,authorId:String(author._id),body:text,mentions,createdAt:now,...source,...thread};
-  await this.db.collection('comments').insertOne({...comment,projectId:report.projectId});
+  const comments=this.db.collection('comments');
+  try{
+   await comments.insertOne({...comment,projectId:report.projectId,...(clientMutationId?{clientMutationId}:{})});
+  }catch(error){
+   if(clientMutationId&&isDuplicateKey(error)){
+    const existing=await comments.findOne<typeof comment>(
+     {...this.scope,reportId:id,clientMutationId,authorId:comment.authorId},{projection:{projectId:0,clientMutationId:0}}
+    );
+    if(existing)return existing;
+   }
+   throw error;
+  }
   if(action==='approve'){
    try{
     await this.setApproval(author,id,true);
