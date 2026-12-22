@@ -4,23 +4,16 @@ import {sessionExpiry} from '../session-duration.js';
 
 const extensionIdPattern=/^[a-p]{32}$/;
 
-function privateDevExtension(){
- return process.env.NODE_ENV==='development'&&process.env.PRIVATE_DEV_SETUP==='true'&&
-  (process.env.APP_ENV?.trim()||'development')==='development';
-}
-
 export function configuredExtensionIds(raw=process.env.CHROME_EXTENSION_IDS||''){
  return [...new Set(raw.split(',').map(id=>id.trim().toLowerCase()).filter(id=>extensionIdPattern.test(id)))];
 }
 
 export function extensionEnabled(){
- return privateDevExtension()||configuredExtensionIds().length>0;
+ return configuredExtensionIds().length>0;
 }
 
-export function allowedExtensionOrigins(bundledOrigin:string){
- const origins=configuredExtensionIds().map(id=>'chrome-extension://'+id);
- if(privateDevExtension()&&!origins.includes(bundledOrigin))origins.push(bundledOrigin);
- return origins;
+export function allowedExtensionOrigins(){
+ return configuredExtensionIds().map(id=>'chrome-extension://'+id);
 }
 
 // Device credentials must never reach session, organization or key management routes.

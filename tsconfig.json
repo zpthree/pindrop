@@ -4,17 +4,15 @@
     "checkJs": false,
     "sourceMap": true,
     "strict": true,
-    "types": ["$app/types", "chrome", "node"]
+    "types": ["$app/types", "node"]
   },
   "exclude": [
-    "node_modules",
-    "extension/dist"
+    "node_modules"
   ],
   "include": [
     "src",
     "vite.config.ts",
     "tests",
-    "scripts",
-    "extension"
+    "scripts"
   ]
 }

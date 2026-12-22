@@ -6,8 +6,10 @@ import {MongoClient,ObjectId} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store} from '../src/lib/server/store.js';
 import {issueDevice} from '../src/lib/server/extension-api.js';
-import {bundledExtensionOrigin} from '../src/lib/server/bundled-extension.js';
 import {addTeammate} from './team-fixture.js';
+
+const testExtensionId='b'.repeat(32);
+const testExtensionOrigin='chrome-extension://'+testExtensionId;
 
 type AdminSession=NonNullable<Awaited<ReturnType<Store['consumeLogin']>>>;
 type Post=(path:string,body:any,extra?:Record<string,string>,method?:string)=>Promise<Response>;
@@ -499,7 +501,7 @@ test('admins can name guests and the name persists across feedback and pages',()
   });
   assert.equal((await summary(guestId,memberCookie)).status,403);
   const device=await issueDevice(store,admin.user,store.organizationId);
-  const deviceHeaders={Origin:bundledExtensionOrigin,Authorization:'Bearer '+device.token};
+  const deviceHeaders={Origin:testExtensionOrigin,Authorization:'Bearer '+device.token};
   assert.equal((await fetch(origin+'/api/reports/'+report._id,{headers:deviceHeaders})).status,200);
   assert.equal((await summary(guestId,deviceHeaders)).status,403);
   assert.equal((await post('users/'+guestId,{name:'Device rename'},deviceHeaders,'PATCH')).status,403);
@@ -552,4 +554,4 @@ test('admins can name guests and the name persists across feedback and pages',()
   const profileHtml=await (await fetch(origin+'/users/'+guestId,{headers:adminCookie})).text();
   assert.match(profileHtml,/Jane Doe/);
   assert.match(profileHtml,/Edit name/);
-},{PRIVATE_DEV_SETUP:'true'}));
+},{PRIVATE_DEV_SETUP:'true',CHROME_EXTENSION_IDS:testExtensionId}));

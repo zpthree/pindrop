@@ -94,13 +94,10 @@ Each website screenshot keeps the marker at its captured position. Compare hides
 
 ## Chrome extension
 
-The [local preview](../README.md#run-locally) enables the bundled extension with `PRIVATE_DEV_SETUP=true` and `APP_ENV=development` on a development server. For other deployments, set `CHROME_EXTENSION_IDS` to a comma-separated list of trusted Chrome extension IDs. Only listed extensions can sign in outside private development.
+The Chrome extension is maintained separately from this repository. To allow an installed Chrome extension to sign in and call your pindrop API, set `CHROME_EXTENSION_IDS` to a comma-separated list of trusted 32-character Chrome extension IDs in `.env`. Only listed extensions can sign in or access the API.
 
-1. Start the local preview. In another terminal, run `npm run build:extension` from the repository root.
-2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select `extension/dist/`.
-3. Open **Settings** in the extension toolbar and select **Sign in**. In the browser tab, check the email address and select **Connect extension**. If it shows the wrong account, close the tab and switch accounts before trying again.
-4. On a website, open the toolbar and select **Show pins**. If you have multiple projects, choose which project to view. Select **Drop pin** to mark a point or drag across an area.
+1. Set `CHROME_EXTENSION_IDS` in `.env` and restart the server.
+2. Open **Settings** in the extension toolbar and select **Sign in**. In the browser tab, check the email address and select **Connect extension**. If it shows the wrong account, close the tab and switch accounts before trying again.
+3. On a website, open the toolbar and select **Show pins**. If you have multiple projects, choose which project to view. Select **Drop pin** to mark a point or drag across an area.
 
 To capture progress, open an existing pin and select **Update screenshot**. Open the report in the inbox to browse earlier versions.
-
-The build reads `APP_ORIGIN` and also produces `extension/pindrop-extension.zip`. If the origin changes, rebuild and reload the extension.

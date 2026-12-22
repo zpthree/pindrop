@@ -5,7 +5,6 @@ import {getStore} from '#lib/server/db.ts';
 import {DEFAULT_BRANDING} from '#lib/branding.ts';
 import {loginDestination} from '#lib/app/api.ts';
 import {normalizeEmail,Problem,requireAdmin} from '#lib/server/policy.ts';
-import {bundledExtensionOrigin} from '#lib/server/bundled-extension.ts';
 import {allowDeviceRoute,allowedExtensionOrigins,deviceIdentity,revokeDevice} from '#lib/server/extension-api.ts';
 import {requestGate} from '#lib/server/security.ts';
 import {sendAccessRequest,sendAccessApproval,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
@@ -20,7 +19,7 @@ const handler:RequestHandler=async(event)=>{
  const headers:Record<string,string>={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
  try {
   const portal=new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin;
-  const deviceOrigin=requestGate(request,portal,allowedExtensionOrigins(bundledExtensionOrigin));
+  const deviceOrigin=requestGate(request,portal,allowedExtensionOrigins());
   if(deviceOrigin){
    headers['Access-Control-Allow-Origin']=deviceOrigin;
    headers['Access-Control-Allow-Headers']='Authorization, Content-Type, X-Fieldnote-Extension';

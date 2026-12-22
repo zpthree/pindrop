@@ -8,7 +8,6 @@
     "preview:setup": "node scripts/preview.mjs",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "build": "vite build",
-    "build:extension": "vite build --config extension/vite.config.ts && vite build --config extension/vite.content.config.ts && node scripts/package-extension.mjs",
     "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
     "test:production": "npm run build && node scripts/proxy-check.mjs && MCP_TEST_BUILD=1 tsx --test tests/mcp.test.ts",
     "test:http": "node scripts/acceptance.mjs"
@@ -28,7 +27,6 @@
     "@sveltejs/adapter-node": "^6.0.7",
     "@sveltejs/kit": "^3.5.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
-    "@types/chrome": "^0.1.0",
     "@types/node": "^22.0.0",
     "mongodb-memory-server": "^12.0.0",
     "svelte": "^5.57.2",

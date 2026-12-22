@@ -66,7 +66,7 @@ To add someone to your own team, use **Organization settings → Members & invit
 | Clients or reviewers | Select **Request review**. Add pages or upload files, enter the reviewers’ emails, and choose when the link expires. Anyone with the link can view the included files until it expires or you revoke it. |
 | A script or chat app | Use **Account settings → API access** for scripts or **MCP access** for chat apps. |
 
-For a walkthrough, see [projects, pins, and reviews](docs/feedback.md). The optional [Chrome extension](docs/feedback.md#chrome-extension) currently supports sign-in only in private development.
+For a walkthrough, see [projects, pins, and reviews](docs/feedback.md). To connect an external [Chrome extension](docs/feedback.md#chrome-extension), configure `CHROME_EXTENSION_IDS`.
 
 ## Self-hosting
 

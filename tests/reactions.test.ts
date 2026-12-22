@@ -14,8 +14,10 @@ import { MongoClient, ObjectId } from 'mongodb';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { Store } from '../src/lib/server/store.js';
-import { bundledExtensionOrigin } from '../src/lib/server/bundled-extension.js';
 import { allowDeviceRoute, issueDevice } from '../src/lib/server/extension-api.js';
+
+const testExtensionId = 'b'.repeat(32);
+const testExtensionOrigin = 'chrome-extension://' + testExtensionId;
 import { openApiSpec, serializeComment } from '../src/lib/server/public-api.js';
 import {
  allReactionUserIds,
@@ -266,6 +268,7 @@ test('HTTP API: portal session, extension device token, and SSR render thumbs-up
     APP_ENV: 'development',
     NODE_ENV: 'development',
     PRIVATE_DEV_SETUP: 'true',
+    CHROME_EXTENSION_IDS: testExtensionId,
     AUTH_CODE_SECRET: pepper,
     APP_ORIGIN: origin,
     MONGODB_URI: mongo.getUri(),
@@ -278,8 +281,8 @@ test('HTTP API: portal session, extension device token, and SSR render thumbs-up
 
  const adminHeaders = { Cookie: 'feedback_session=' + adminAuth.token, Origin: origin, 'Content-Type': 'application/json' };
  const deviceHeaders = {
-  Origin: bundledExtensionOrigin,
-  'X-Fieldnote-Extension': bundledExtensionOrigin,
+  Origin: testExtensionOrigin,
+  'X-Fieldnote-Extension': testExtensionOrigin,
   Authorization: 'Bearer ' + device.token,
   'Content-Type': 'application/json'
  };
@@ -339,8 +342,8 @@ test('HTTP API: portal session, extension device token, and SSR render thumbs-up
   // Extension GET detail includes currentUserId and reactions.
   const extDetailRes = await fetch(`${origin}/api/reports/${report._id}`, {
    headers: {
-    Origin: bundledExtensionOrigin,
-    'X-Fieldnote-Extension': bundledExtensionOrigin,
+    Origin: testExtensionOrigin,
+    'X-Fieldnote-Extension': testExtensionOrigin,
     Authorization: 'Bearer ' + device.token
    }
   });

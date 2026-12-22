@@ -7,11 +7,12 @@ import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {readdir,readFile,mkdtemp,rm} from 'node:fs/promises';
 const origin='http://localhost:5177',portalOrigin='https://portal.example.test';
+const testExtensionId='b'.repeat(32),testExtensionOrigin='chrome-extension://'+testExtensionId;
 test('real Mongo API: generic code errors, private delivery, cookies, domain and persistent limits',async()=>{
  const mongo=await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}});
  const client=await new MongoClient(mongo.getUri()).connect();const db=client.db('auth_api');
  const mailDir=await mkdtemp(join(tmpdir(),'pindrop-auth-'));
- const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5177','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',MAILPIT_API_URL:'',DEV_FILE_MAIL:'true',DEV_MAIL_DIR:mailDir,PRIVATE_DEV_SETUP:'true',AUTH_CODE_SECRET:'synthetic-api-test-only-pepper-32-bytes',APP_ORIGIN:portalOrigin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'auth_api',ALLOWED_EMAIL_DOMAINS:'example.test',BOOTSTRAP_ADMIN_EMAIL:'admin@example.test',ACCESS_REQUEST_EMAIL:'intake@example.test'},stdio:'ignore'});
+ const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5177','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',MAILPIT_API_URL:'',DEV_FILE_MAIL:'true',DEV_MAIL_DIR:mailDir,PRIVATE_DEV_SETUP:'true',CHROME_EXTENSION_IDS:testExtensionId,AUTH_CODE_SECRET:'synthetic-api-test-only-pepper-32-bytes',APP_ORIGIN:portalOrigin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'auth_api',ALLOWED_EMAIL_DOMAINS:'example.test',BOOTSTRAP_ADMIN_EMAIL:'admin@example.test',ACCESS_REQUEST_EMAIL:'intake@example.test'},stdio:'ignore'});
  async function post(path:string,body:any,source=portalOrigin){return fetch(origin+'/api/'+path,{method:'POST',headers:{Origin:source,'Content-Type':'application/json'},body:JSON.stringify(body)});}
  async function delivery(email:string){const before=new Set(await readdir(mailDir).catch(()=>[]));const r=await post('auth/request',{email});assert.equal(r.status,200);assert.deepEqual(await r.json(),{ok:true});const file=(await readdir(mailDir)).find(f=>!before.has(f))!;assert.ok(file);return JSON.parse(await readFile(mailDir+'/'+file,'utf8'));}
  try{
@@ -50,26 +51,25 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
    assert.equal(response.status,404,path);
   }
   assert.equal((await readdir(mailDir)).length,before.size);
-  const {bundledExtensionOrigin}=await import('../src/lib/server/bundled-extension.js');
-  // Private previews allow the packaged worker, without ever accepting its portal cookies.
+  // Configured Chrome extensions can call the API with bearer auth, without ever accepting portal cookies.
   const other='chrome-extension://'+'a'.repeat(32);
   for(const path of ['me','projects']){
    const preflight=(Origin:string)=>fetch(origin+'/api/'+path,{method:'OPTIONS',headers:{Origin,
     'Access-Control-Request-Method':'GET','Access-Control-Request-Headers':'authorization,x-fieldnote-extension'}});
-   const allowed=await preflight(bundledExtensionOrigin);
+   const allowed=await preflight(testExtensionOrigin);
    assert.equal(allowed.status,204);
-   assert.equal(allowed.headers.get('access-control-allow-origin'),bundledExtensionOrigin);
+   assert.equal(allowed.headers.get('access-control-allow-origin'),testExtensionOrigin);
    assert.equal(allowed.headers.get('access-control-allow-credentials'),null);
    assert.match(allowed.headers.get('access-control-allow-headers')!,/Authorization.*X-Fieldnote-Extension/i);
    const blocked=await preflight(other);
    assert.equal(blocked.status,403);assert.equal(blocked.headers.get('access-control-allow-origin'),null);
-   assert.equal((await fetch(origin+'/api/'+path,{headers:{Origin:bundledExtensionOrigin,Cookie:sessionCookie}})).status,401);
+   assert.equal((await fetch(origin+'/api/'+path,{headers:{Origin:testExtensionOrigin,Cookie:sessionCookie}})).status,401);
   }
-  assert.equal((await post('pair/exchange',{},bundledExtensionOrigin)).status,403);
+  assert.equal((await post('pair/exchange',{},testExtensionOrigin)).status,403);
   for(const header of ['Origin','X-Fieldnote-Extension']){
-   const request=await fetch(origin+'/api/me',{headers:{Cookie:sessionCookie,Authorization:'Bearer '+'a'.repeat(43),[header]:bundledExtensionOrigin}});
+   const request=await fetch(origin+'/api/me',{headers:{Cookie:sessionCookie,Authorization:'Bearer '+'a'.repeat(43),[header]:testExtensionOrigin}});
    assert.equal(request.status,401);
-   assert.equal(request.headers.get('access-control-allow-origin'),bundledExtensionOrigin);
+   assert.equal(request.headers.get('access-control-allow-origin'),testExtensionOrigin);
   }
   const project=await fetch(origin+'/api/projects',{method:'POST',headers:{Origin:portalOrigin,Cookie:sessionCookie,'Content-Type':'application/json'},body:JSON.stringify({name:'Preview'})});
   assert.equal(project.status,201);
@@ -103,13 +103,13 @@ test('real Mongo API: generic code errors, private delivery, cookies, domain and
   assert.ok(!sessionCookie.includes(device.token));
   const otherDevice=await (await mint()).json();
   assert.notEqual(otherDevice.token,device.token);
-  const deviceGet=(path:string,header='Origin',token=device.token)=>fetch(origin+'/api/'+path,{headers:{[header]:bundledExtensionOrigin,Authorization:'Bearer '+token}});
+  const deviceGet=(path:string,header='Origin',token=device.token)=>fetch(origin+'/api/'+path,{headers:{[header]:testExtensionOrigin,Authorization:'Bearer '+token}});
   assert.equal((await (await deviceGet('me')).json()).user.email,'admin@example.test');
   const projects=await (await deviceGet('projects','X-Fieldnote-Extension')).json();
   assert.equal(projects.length,1);assert.equal(projects[0]._id,(await project.json())._id);
   assert.equal((await deviceGet('api-keys')).status,403);
   assert.equal((await deviceGet('organizations')).status,403);
-  const logout=await fetch(origin+'/api/auth/logout',{method:'POST',headers:{...web,Origin:bundledExtensionOrigin,Authorization:'Bearer '+device.token},body:'{}'});
+  const logout=await fetch(origin+'/api/auth/logout',{method:'POST',headers:{...web,Origin:testExtensionOrigin,Authorization:'Bearer '+device.token},body:'{}'});
   assert.equal(logout.status,200);
   assert.equal(logout.headers.get('set-cookie'),null);
   assert.equal((await deviceGet('projects')).status,401);

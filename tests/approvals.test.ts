@@ -14,9 +14,11 @@ import { MongoClient } from 'mongodb';
 import { spawn } from 'node:child_process';
 import { Store } from '../src/lib/server/store.js';
 import { Problem, reportFilter } from '../src/lib/server/policy.js';
-import { bundledExtensionOrigin } from '../src/lib/server/bundled-extension.js';
 import { allowDeviceRoute, issueDevice } from '../src/lib/server/extension-api.js';
 import { openApiSpec, serializeIssue } from '../src/lib/server/public-api.js';
+
+const testExtensionId = 'b'.repeat(32);
+const testExtensionOrigin = 'chrome-extension://' + testExtensionId;
 
 test('changes required is an unresolved issue status in filters and OpenAPI', () => {
  assert.equal(reportFilter(new URLSearchParams('status=changes_required')).status, 'changes_required');
@@ -214,6 +216,7 @@ test('portal API and public /api/v1 expose and enforce issue approval requiremen
    ...process.env,
    APP_ENV: 'development',
    NODE_ENV: 'development',
+   CHROME_EXTENSION_IDS: testExtensionId,
    AUTH_CODE_SECRET: pepper,
    APP_ORIGIN: origin,
    MONGODB_URI: mongo.getUri(),
@@ -352,7 +355,7 @@ test('portal API and public /api/v1 expose and enforce issue approval requiremen
   const reportUrl = origin + '/api/reports/' + issue.id;
   const changeUrl = reportUrl + '/comments/' + root._id + '/change';
   const device = await issueDevice(store, admin.user, store.organizationId);
-  const deviceHeaders = { Origin: bundledExtensionOrigin, Authorization: 'Bearer ' + device.token, 'Content-Type': 'application/json' };
+  const deviceHeaders = { Origin: testExtensionOrigin, Authorization: 'Bearer ' + device.token, 'Content-Type': 'application/json' };
   assert.equal((await fetch(reportUrl, { headers: deviceHeaders })).status, 200);
   const deniedDevice = await fetch(reportUrl + '/comments', {
    method: 'POST', headers: deviceHeaders, body: JSON.stringify({ body: 'Device comment', action: 'approve' })

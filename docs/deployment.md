@@ -19,6 +19,7 @@ Use a host with Docker Compose and either [Cloudflare Tunnel](#cloudflare-tunnel
 | `APP_ORIGIN` | Use the full public origin, such as `https://app.example.com`, without a path or trailing slash. Compose also passes this as `ORIGIN`. |
 | `SITE_ORIGIN` | Optional separate marketing site origin, such as `https://example.com`. When set, the app footer links to `${SITE_ORIGIN}/privacy` and `${SITE_ORIGIN}/terms` and the sign-in wordmark links back to `SITE_ORIGIN`. |
 | `BILLING_ADAPTER` | Optional path or package specifier for an external runtime billing plugin implementing `BillingAdapter`. Leave blank for standard approval-only self-hosting. |
+| `CHROME_EXTENSION_IDS` | Optional comma-separated 32-character Chrome extension IDs allowed to sign in and call the API. Leave blank to keep extension sign-in disabled. |
 | `APP_PORT` | Compose host port, default `3000`. For example, `APP_PORT=8080` publishes the app at `127.0.0.1:8080`. The container still listens on port 3000. |
 | `XFF_DEPTH` | Compose sets `ADDRESS_HEADER=x-forwarded-for`. The default depth of `1` uses the rightmost address for per-client rate limits. If multiple trusted proxies append addresses, set the depth to the number of trusted hops. The edge proxy must discard incoming client-supplied values. |
 | `AUTH_CODE_SECRET` | Generate at least 32 random bytes in a password manager or secret store. Use the same private value on every instance. Rotation invalidates outstanding codes. |
@@ -113,7 +114,7 @@ Existing visitor-mode review guides continue to follow the project’s visitor f
 
 Back up the database first. This upgrade removes project location restrictions. Projects can receive feedback from any supported website or file location. Successful initialization deletes the legacy `origins` settings, and project API responses no longer include that field. Review your projects and update integrations that depend on the old restrictions before upgrading. A rollback requires restoring the backup.
 
-For private development installations, upgrade the Chrome extension and server together. Version 0.2.1 depends on the removed `origins` field and will fail on websites and local files. Set `APP_ORIGIN` to the portal origin, run `npm run build:extension`, and replace each unpacked installation with version 0.3.0 or later. Click Reload at `chrome://extensions`, refresh open website tabs, and reopen file viewers.
+If you connect an external Chrome extension, upgrade the extension and server together. Version 0.2.1 depends on the removed `origins` field and will fail on websites and local files. Upgrade to version 0.3.0 or later, set `CHROME_EXTENSION_IDS` if needed, reload the extension, refresh open website tabs, and reopen file viewers.
 
 If the old version allowed several memberships per account, run this query in `mongosh` against the app database before upgrading.
 

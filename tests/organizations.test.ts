@@ -6,7 +6,8 @@ import { createServer } from 'node:http';
 import { MongoClient } from 'mongodb';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Store, hash } from '../src/lib/server/store.js';
-import { bundledExtensionOrigin } from '../src/lib/server/bundled-extension.js';
+
+const testExtensionOrigin = 'chrome-extension://' + 'b'.repeat(32);
 
 const admin = 'owner@shared.test';
 const domain = 'shared.test';
@@ -412,7 +413,7 @@ test('church team only sees its website, including direct URLs, API keys and fil
   assert.equal(notification.reportTitle,'Sunday service time');
   await denied(team,'/api/api-keys');
   await denied(team,'/api/extension/sign-in','POST',{projectId:churchSite._id});
-  const bearer = { Origin:bundledExtensionOrigin, Authorization:'Bearer '+'a'.repeat(43) };
+  const bearer = { Origin:testExtensionOrigin, Authorization:'Bearer '+'a'.repeat(43) };
   await denied(bearer,'/api/projects');
   await denied(bearer,'/api/reports/'+issue._id);
   assert.equal((await api(owner,'me')).user.role,'admin');
