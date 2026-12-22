@@ -17,6 +17,12 @@ test('billing returns to the requested workspace page without looping through on
  }
 });
 
+function assertPageHeaders(response:Response){
+ assert.equal(response.headers.get('x-content-type-options'),'nosniff',response.url);
+ assert.equal(response.headers.get('content-security-policy'),"frame-ancestors 'none'",response.url);
+ assert.equal(response.headers.get('x-frame-options'),'DENY',response.url);
+}
+
 function assertFooter(html:string,embedded=false){
  const footers=html.match(/<footer\b[\s\S]*?<\/footer>/g)??[];
  assert.equal(footers.length,1);
@@ -131,6 +137,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   for (const [path,cookie] of [['/login','feedback_session=expired'],['/login?login=inert',headers.Cookie]]) {
    response=await fetch(origin+path,{headers:{Cookie:cookie},redirect:'manual'});
    assert.equal(response.status,200);
+   assertPageHeaders(response);
    const login=await response.text();assert.match(login,/Send sign-in code/);assertFooter(login);
   }
   response=await fetch(origin+'/organizations',{headers,redirect:'manual'});
@@ -161,6 +168,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   }
   for(const [path,title] of [['/projects','Routing website'],['/notifications','No notifications yet'],['/settings/profile','Update your profile info'],['/settings/email-notifications','Save email preferences'],['/settings/appearance','Choose light, dark, or follow your system'],['/settings/white-labeling','White-labeling'],['/settings/api-access','Quick start and API reference'],['/settings/mcp-access','Connect a chat app'],['/settings/reviews','Review guides'],['/users/'+auth.user._id,'Reported, assigned, commented on, or tagged in.'],['/inbox','A linked observation'],[detail,'A linked observation']]){
    response=await fetch(origin+path,{headers});assert.equal(response.status,200,path);assert.equal(response.headers.get('cache-control'),'no-store');
+   assertPageHeaders(response);
    const html=await response.text();
    assert.ok(html.includes(title),path);
    assert.doesNotMatch(assertFooter(html),/href="\/login"/);
@@ -360,7 +368,9 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   assert.ok(!feedback.includes(proof.title));
   assert.ok(!feedback.includes(String(proof._id)));
   const review=await store.createReviewRequest(auth.user,{proofId:String(proof._id),recipients:['guest@outside.test']});
-  assert.ok((await (await fetch(feedbackUrl+'&review='+review.token)).text()).includes(proof.title));
+  const reviewForm=await fetch(feedbackUrl+'&review='+review.token);
+  assertPageHeaders(reviewForm);
+  assert.ok((await reviewForm.text()).includes(proof.title));
   const memberProofList=await (await fetch(origin+'/api/proofs',{headers:memberHeaders})).json();
   assert.ok(!JSON.stringify(memberProofList).includes('guest@outside.test'));
   const memberProofDetail=await (await fetch(origin+'/api/proofs/'+proof._id,{headers:memberHeaders})).json();
@@ -380,7 +390,11 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    assert.equal(posted.status,201);
    assert.deepEqual(await posted.json(),channel==='review'?{ok:true,kind:'proof_comment'}:{ok:true});
   }
-  const embeddedFooter=assertFooter(await (await fetch(feedbackUrl+'&embed=1')).text(),true);
+  const embedded=await fetch(feedbackUrl+'&embed=1');
+  assert.equal(embedded.headers.get('content-security-policy'),"frame-ancestors 'self' https://website.test");
+  assert.equal(embedded.headers.get('x-frame-options'),null);
+  assert.equal(embedded.headers.get('x-content-type-options'),'nosniff');
+  const embeddedFooter=assertFooter(await embedded.text(),true);
   assert.equal(embeddedFooter.match(/target="_blank"/g)?.length,2);
   const invitation=await store.createInvitation(auth.user,{projectId:String(project._id),rules:['reviewer@example.test']});
   assert.equal((await fetch(origin+'/join/'+invitation.token)).status,410);

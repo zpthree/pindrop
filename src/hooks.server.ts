@@ -18,10 +18,21 @@ export const handle: Handle = async ({ event, resolve }) => {
   const exchange = route.id === '/oauth/token' && request.method === 'POST'
    && type === 'application/x-www-form-urlencoded' && origin === null;
   if (!nativeApi && !exchange && origin !== new URL(process.env.APP_ORIGIN || url.origin).origin) {
-   return new Response('Cross-site form submissions are forbidden', { status: 403 });
+   return new Response('Cross-site form submissions are forbidden', { status: 403, headers: { 'X-Content-Type-Options': 'nosniff' } });
   }
  }
- return resolve(event);
+ const response = await resolve(event);
+ const { headers } = response;
+ if (!headers.has('X-Content-Type-Options')) headers.set('X-Content-Type-Options', 'nosniff');
+ if (/^text\/html(?:\s*;|$)/i.test(headers.get('Content-Type') ?? '')) {
+  const policy = headers.get('Content-Security-Policy');
+  if (policy === null) headers.set('Content-Security-Policy', "frame-ancestors 'none'");
+  // The visitor widget permits its parent via CSP. A blanket DENY would conflict.
+  if (!headers.has('X-Frame-Options') && (policy === null || /(?:^|;)\s*frame-ancestors\s+'none'\s*(?:;|$)/i.test(policy))) {
+   headers.set('X-Frame-Options', 'DENY');
+  }
+ }
+ return response;
 };
 
 // Start the persistent mail queue on Node startup, even before the first request.
