@@ -28,9 +28,11 @@
   currentFingerprint: fingerprint
  });
  let retry = $state(0);
+ let activeReviewKey = $state<string>();
  let mediaSource = $state.raw<ViewerMediaSource>({ status: 'loading' });
 
  $effect(() => {
+  activeReviewKey = reviewKey;
   const key = reviewKey + ':' + retry;
   if (viewerFile.mediaKind === 'pdf') {
    let cancelled = false;
@@ -69,7 +71,7 @@
   mode="review"
   file={viewerFile}
   {branding}
-  {mediaSource}
+  mediaSource={activeReviewKey === reviewKey ? mediaSource : { status: 'loading' }}
   {reviewerEmail}
   {reviewForm}
   activeProof={{}}

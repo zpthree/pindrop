@@ -10,6 +10,7 @@ import { normalizeRelativePath, projectFilePageUrl, folderViewerUrl, fileViewerU
 import { classifyFile, inferMimeType } from '../src/lib/files/registry.js';
 import { connectionKey, probeConnectionAccess, probeDirectoryAccess, type ReadableDirectoryHandle } from '../src/lib/files/handles-db.js';
 import { scanDirectory, scanFileHandles } from '../src/lib/files/scanner.js';
+import { reportRecordFor } from '../src/lib/files/viewer/threads.js';
 import { matchReviewConnection } from '../src/lib/files/review-matches.js';
 import {
  createOfflineId, defaultSyncExecutor, isOfflineId, flushPendingFeedback,
@@ -21,6 +22,16 @@ import { loginDestination } from '../src/lib/app/api.js';
 import { addTeammate } from './team-fixture.js';
 
 const sha = (content: string) => createHash('sha256').update(content).digest('hex');
+
+test('viewer details yield to a strictly newer report but survive an equal or older refresh', () => {
+ const detailed = { _id: 'r', updatedAt: '2026-01-01T00:00:00.000Z', status: 'open', description: 'Full text' };
+ const cache = { r: { report: detailed } };
+ const refreshed = { _id: 'r', updatedAt: '2026-01-01T00:00:00.001Z', status: 'resolved' };
+ assert.equal(reportRecordFor(refreshed, cache), refreshed);
+ assert.equal(reportRecordFor({ ...refreshed, updatedAt: detailed.updatedAt }, cache), detailed);
+ assert.equal(reportRecordFor({ ...refreshed, updatedAt: '2025-12-31T23:59:59Z' }, cache), detailed);
+ assert.equal(reportRecordFor(refreshed, {}), refreshed);
+});
 
 test('file path normalization, media classification, and normalized pin validation', () => {
  assert.equal(normalizeRelativePath('assets\\hero.png'), 'assets/hero.png');
@@ -1115,6 +1126,9 @@ test('HTTP and SSR routes serve /folders, project file APIs, and inbox file view
   // External reviewer GET renders the unified viewer WITHOUT leaking internal workspace pins
   const reviewerHtml = await (await fetch(origin + `/files/${uploadedPdf.id}?review=${reviewToken}&email=client@example.test`)).text();
   assert.ok(reviewerHtml.includes('Sump Estimate PDF'));
+  assert.doesNotMatch(reviewerHtml, /Jackhammer/);
+  const reviewedContent = await fetch(uploadedPdf.page + '/content?review=' + reviewToken);
+  assert.equal(reviewedContent.headers.get('content-disposition'), "inline; filename*=UTF-8''Sump%20Estimate%20PDF");
   assert.ok(reviewerHtml.includes('Leave feedback'));
   assert.ok(!reviewerHtml.includes('Check estimate date'));
 
@@ -1171,12 +1185,15 @@ test('HTTP and SSR routes serve /folders, project file APIs, and inbox file view
   assert.deepEqual(proofAfterRevision.fileLabels, { [replacement.id]: 'Sump Estimate PDF' });
   assert.deepEqual(proofAfterRevision.fileRevisions.map((rev: any) => rev.fileId), [uploadedPdf.id, replacement.id]);
   const oldContent = await fetch(uploadedPdf.page + '/content', { headers });
+  assert.match(oldContent.headers.get('content-disposition') || '', /Jackhammer/);
   assert.deepEqual(Buffer.from(await oldContent.arrayBuffer()), minimalPdf);
   assert.equal((await fetch(uploadedPdf.page + '/content?review=' + reviewToken)).status, 410);
   const shared = await fetch(replacement.page + '/content?review=' + reviewToken);
+  assert.equal(shared.headers.get('content-disposition'), "inline; filename*=UTF-8''Sump%20Estimate%20PDF");
   assert.deepEqual(Buffer.from(await shared.arrayBuffer()), pngBytes);
   const external = await (await fetch(replacement.page + '?review=' + reviewToken)).text();
   assert.match(external, /Revision 2/);
+  assert.ok(!external.includes(replacement.name));
   assert.ok(!external.includes(uploadedPdf.id) && !external.includes('Add revision'));
   assert.doesNotMatch(external, /All comments|Check estimate date|Client pin on page 2/);
   await store.addComment(auth.user, uploadPin._id, 'The date is correct.');

@@ -33,7 +33,9 @@ export function reportRecordFor(
  report: Record<string, any>,
  cache: Record<string, Record<string, any>>
 ) {
- return cache[report._id]?.report ?? report;
+ const cached = cache[report._id]?.report;
+ if (!cached || new Date(report.updatedAt).getTime() > new Date(cached.updatedAt).getTime()) return report;
+ return cached;
 }
 
 export function commentsFor(

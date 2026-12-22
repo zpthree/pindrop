@@ -263,10 +263,10 @@
       return pin && typeof pin.x === 'number' && typeof pin.y === 'number';
      })
    : [];
- $: selectedDetail = selectedId ? (detailsById[selectedId] ?? null) : null;
- $: selectedReport = selectedId
-  ? (selectedDetail?.report ?? effectiveReports.find((r) => r._id === selectedId) ?? null)
-  : null;
+ $: selectedSummary = selectedId ? effectiveReports.find((r) => r._id === selectedId) : null;
+ $: selectedReport = selectedSummary
+  ? reportRecordFor(selectedSummary, detailsById)
+  : detailsById[selectedId]?.report ?? null;
  $: assignableUsers = users.filter((u) => !u.reviewer);
  $: activeMemberIds = new Set(assignableUsers.filter((u) => !u.guest).map((u) => u._id));
  $: pendingForFile = pendingItems.filter((i) => i.fileId === file._id || (!currentOnly && revisionByFile.has(i.fileId)));
@@ -283,8 +283,11 @@
    }
    mediaLoading = false;
    mediaError = mediaSource.status === 'error' ? mediaSource.message : '';
-   if (mediaSource.status !== 'loading') void applyInitialPinIfNeeded();
   }
+ }
+
+ $: if (mounted && mediaSource.status !== 'loading' && !mediaLoading) {
+  void applyInitialPinIfNeeded(initialPinId, effectiveReports, isMediaReady);
  }
 
  function filterRevisions(current: boolean) {
@@ -328,6 +331,7 @@
  }
 
  function updateConnector() {
+  if (destroyed) return;
   frame = 0;
   if (performance.now() < peekUntil) scheduleConnector();
   if (typeof document === 'undefined') return;
@@ -438,19 +442,26 @@
   imgHeight = 0;
  }
 
- async function applyInitialPinIfNeeded() {
-  if (!initialPinId || isReviewMode) return;
-  const target = effectiveReports.find((r) => r._id === initialPinId);
+ async function applyInitialPinIfNeeded(pinId = initialPinId, candidates = effectiveReports, mediaReady = isMediaReady) {
+  if (destroyed || isReviewMode) return;
+  if (!pinId) {
+   appliedInitialPinId = appliedInitialMediaPinId = '';
+   return;
+  }
+  const target = candidates.find((r) => r._id === pinId);
   if (!target) return;
-  const mediaReadyNow = isMediaReady && !mediaLoading && Boolean(doc || activeMediaUrl);
-  if (appliedInitialPinId !== initialPinId) {
-   appliedInitialPinId = initialPinId;
+  if (mediaReady && file.mediaKind === 'image' && !(imgWidth > 0 && imgHeight > 0)) return;
+  const mediaReadyNow = mediaReady && !mediaLoading && Boolean(doc || activeMediaUrl);
+  if (appliedInitialPinId !== pinId) {
+   appliedInitialPinId = pinId;
    if (target.status === 'resolved') showResolved = true;
-   if (mediaReadyNow) appliedInitialMediaPinId = initialPinId;
+   appliedInitialMediaPinId = mediaReadyNow ? pinId : '';
    await selectReport(target, true);
-   if (selectedId === target._id) document.getElementById(`fb-${target._id}-head`)?.focus({ preventScroll: true });
-  } else if (mediaReadyNow && appliedInitialMediaPinId !== initialPinId && selectedId === initialPinId) {
-   appliedInitialMediaPinId = initialPinId;
+   if (!destroyed && selectedId === pinId && initialPinId === pinId) {
+    document.getElementById(`fb-${pinId}-head`)?.focus({ preventScroll: true });
+   }
+  } else if (mediaReadyNow && appliedInitialMediaPinId !== pinId && selectedId === pinId) {
+   appliedInitialMediaPinId = pinId;
    await selectReport(target, true);
   }
  }
@@ -640,7 +651,9 @@
   zoomMenuOpen = false;
   pageNumber = next;
   pageInput = String(next);
+  const startedFileId = file._id;
   await tick();
+  if (destroyed || file._id !== startedFileId || pageNumber !== next) return;
   document.getElementById('pdf-page-' + next)?.scrollIntoView({ block: 'start', behavior: 'instant' });
   announceDock();
  }
@@ -717,7 +730,7 @@
  }
 
  function handleImageClick(event: MouseEvent) {
-  if (!placing || !imageSheetEl || !imgEl?.naturalWidth || !imgEl.naturalHeight) return;
+  if (!placing || !imageSheetEl || !(imgWidth > 0 && imgHeight > 0)) return;
   const rect = imageSheetEl.getBoundingClientRect();
   if (!(rect.width > 0 && rect.height > 0)) return;
   const clamp = (v: number) => Math.max(0, Math.min(1, v));
@@ -727,7 +740,7 @@
   });
  }
 
- function handleImageLoad(event: Event) {
+ async function handleImageLoad(event: Event) {
   const img = event.currentTarget as HTMLImageElement;
   imgWidth = img.naturalWidth || 800;
   imgHeight = img.naturalHeight || 600;
@@ -739,7 +752,9 @@
    zoomMode = null;
    zoom = 1;
   }
-  onImageLoaded?.(img.naturalWidth, img.naturalHeight);
+  if (img.naturalWidth > 0 && img.naturalHeight > 0) onImageLoaded?.(img.naturalWidth, img.naturalHeight);
+  await tick();
+  if (!destroyed && img === imgEl) await applyInitialPinIfNeeded();
  }
 
  function toggleDropPin() {
@@ -794,6 +809,7 @@
 
  async function updateSelectedScreenshot(report: Record<string, any>, undoVersion?: number) {
   if (busy || !report.fileFeedback || isOfflineId(report._id) || isReviewMode || !user || user.guest) return;
+  const startedFileId = file._id;
   const originalId = report.fileFeedback.fileId;
   const sameFile = originalId === file._id;
   if (!sameFile && (!openRevision || revisionByFile.get(originalId)?.rootId !== openRevision.rootId)) return;
@@ -821,6 +837,7 @@
   try {
    const saved = await api(`reports/${encodeURIComponent(report._id)}/screenshot`, 'POST',
     undoVersion ? { undoVersion } : { screenshot, screenshotPin, screenshotSource });
+   if (destroyed || file._id !== startedFileId) return;
    screenshotNotice = {
     reportId: report._id,
     text: undoVersion ? 'Previous screenshot restored.' : openRevision ? 'Screenshot updated.' : 'Screenshot saved. View its history in the inbox.',
@@ -828,9 +845,10 @@
    };
    await Promise.all([fetchReportDetail(report._id), refreshViewer()]);
   } catch (cause) {
+   if (destroyed || file._id !== startedFileId) return;
    error = (cause as Error).message || 'Could not update screenshot.';
   } finally {
-   busy = false;
+   if (!destroyed && file._id === startedFileId) busy = false;
   }
  }
 
@@ -838,6 +856,7 @@
  async function saveDraft(event: SubmitEvent) {
   event.preventDefault();
   if (busy || !title.trim() || !draft || isReviewMode) return;
+  const startedFileId = file._id;
   busy = true;
   error = '';
   notice = '';
@@ -877,16 +896,20 @@
   };
   try {
    const result = await defaultSyncExecutor('reports', 'POST', payload, account);
+   if (destroyed || file._id !== startedFileId) return;
    if (result.ok) {
     draft = null;
     title = '';
     description = '';
     commentsVisible = true;
     await refreshViewer();
+    if (destroyed || file._id !== startedFileId) return;
     await selectReport(result.data, false, false);
+    if (destroyed || file._id !== startedFileId) return;
     notice = 'Feedback saved.';
    } else if (onQueueCreate && isTransientConnectivityError(new Error(result.error), result.status)) {
     await onQueueCreate(clientMutationId, payload, result.error);
+    if (destroyed || file._id !== startedFileId) return;
     draft = null;
     title = '';
     description = '';
@@ -896,9 +919,10 @@
     throw new Error(result.error);
    }
   } catch (cause) {
+   if (destroyed || file._id !== startedFileId) return;
    error = (cause as Error).message || 'Could not save feedback.';
   } finally {
-   busy = false;
+   if (!destroyed && file._id === startedFileId) busy = false;
   }
  }
 
@@ -945,6 +969,8 @@
    setExpandedId('');
    return;
   }
+  const startedFileId = file._id;
+  const stillSelected = () => !destroyed && file._id === startedFileId && selectedId === report._id;
   error = '';
   notice = '';
   placing = false;
@@ -957,6 +983,7 @@
    commentsVisible = true;
    if (file.mediaKind === 'pdf' && pin.pageNumber && doc) {
     await navigate(pin.pageNumber);
+    if (!stillSelected()) return;
    } else if (typeof pin.timestamp === 'number') {
     const media = file.mediaKind === 'video' ? videoEl : file.mediaKind === 'audio' ? audioEl : null;
     seekMedia(media, pin.timestamp);
@@ -969,6 +996,7 @@
     : fetchReportDetail(report._id);
 
   await tick();
+  if (!stillSelected()) return;
   if (fromList && onCurrentFile) {
    document.querySelector('.viewer-shell .pin.active')?.scrollIntoView({
     block: 'center',
@@ -983,23 +1011,24 @@
   }
   followConnector(460);
   await detailPromise;
-  if (selectedId === report._id) {
-   await tick();
-   document.querySelector('.viewer-shell .entry.picked')?.scrollIntoView({
-    block: 'nearest',
-    behavior: 'smooth'
-   });
-   followConnector(320);
-  }
+  await tick();
+  if (!stillSelected()) return;
+  document.querySelector('.viewer-shell .entry.picked')?.scrollIntoView({
+   block: 'nearest',
+   behavior: 'smooth'
+  });
+  followConnector(320);
  }
 
  async function updateReportById(report: Record<string, any>, values: Record<string, unknown>, select?: HTMLSelectElement) {
   if (select && report) select.value = report.status;
   if (busy || !report || isOfflineId(report._id) || isReviewMode) return;
+  const startedFileId = file._id;
   busy = true;
   error = '';
   try {
    const res = await defaultSyncExecutor('reports/' + encodeURIComponent(report._id), 'PATCH', values, account);
+   if (destroyed || file._id !== startedFileId) return;
    if (res.ok) {
     if (values.status === 'resolved' && !showResolved && selectedId === report._id) {
      setExpandedId('');
@@ -1007,23 +1036,27 @@
     await Promise.all([fetchReportDetail(report._id), refreshViewer()]);
    } else if (onQueueUpdate && isTransientConnectivityError(new Error(res.error), res.status)) {
     await onQueueUpdate(report._id, values, res.error);
+    if (destroyed || file._id !== startedFileId) return;
     reportNotice = { reportId: report._id, text: 'Update saved locally and will sync when online.' };
    } else {
     throw new Error(res.error);
    }
   } catch (cause) {
+   if (destroyed || file._id !== startedFileId) return;
    error = (cause as Error).message || 'Could not update feedback.';
   } finally {
-   busy = false;
+   if (!destroyed && file._id === startedFileId) busy = false;
   }
  }
 
  async function postCommentFor(report: Record<string, any>, body: string, replyToId?: string) {
   if (!report || isReviewMode) return;
+  const startedFileId = file._id;
   const payload = { body, replyToId, clientMutationId: createOfflineId('comment') };
   if (isOfflineId(report._id)) {
    if (onQueueComment) {
     await onQueueComment(report._id, payload);
+    if (destroyed || file._id !== startedFileId) return;
     replyNotice = { reportId: report._id, text: 'Reply queued locally.' };
     followConnector(320);
    }
@@ -1031,15 +1064,19 @@
   }
   replyNotice = null;
   const res = await defaultSyncExecutor(`reports/${encodeURIComponent(report._id)}/comments`, 'POST', payload, account);
+  if (destroyed || file._id !== startedFileId) return;
   if (res.ok) {
    if (replyToId && replyingTo?.comment._id === replyToId) replyingTo = null;
    await Promise.all([fetchReportDetail(report._id), refreshViewer()]);
+   if (destroyed || file._id !== startedFileId) return;
    if (res.data?._id) {
     await tick();
+    if (destroyed || file._id !== startedFileId) return;
     document.getElementById('comment-' + res.data._id)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
    }
   } else if (onQueueComment && isTransientConnectivityError(new Error(res.error), res.status)) {
    await onQueueComment(report._id, payload, res.error);
+   if (destroyed || file._id !== startedFileId) return;
    if (replyToId && replyingTo?.comment._id === replyToId) replyingTo = null;
    replyNotice = { reportId: report._id, text: 'Offline — reply saved locally and will sync automatically.' };
    followConnector(320);
@@ -1205,7 +1242,7 @@
    {/if}
    {#if breadcrumbItems.length}
     <nav class="viewer-breadcrumb" aria-label="Breadcrumb">
-     {#each breadcrumbItems as crumb, index (crumb.href || crumb.label)}
+     {#each breadcrumbItems as crumb, index (`${index}:${crumb.href || crumb.label}`)}
       {@const hideOnMobile = breadcrumbItems.length > 1 && index === 0}
       {#if crumb.href}
        <a
@@ -2026,7 +2063,7 @@
            {@const jump = pdf && pageNumber !== targetPage}
            {@const screenshots = detailsById[report._id]?.screenshots ?? []}
            {@const source = screenshots[0]?.screenshotSource}
-           {@const captured = !onCurrentFile && isUpload && source?.fileId === file._id && source.pageNumber === (pdf ? pageNumber : undefined)}
+           {@const captured = !onCurrentFile && Boolean(openRevision) && source?.fileId === file._id && source.pageNumber === (pdf ? pageNumber : undefined)}
            {@const saved = screenshotNotice?.reportId === report._id ? screenshotNotice : null}
            {#if (pdf && doc && targetPage <= doc.numPages) || (activeMediaUrl && (file.mediaKind === 'image' || file.mediaKind === 'video'))}
             <div class="recapture-row" class:revision-capture={!!revision}>

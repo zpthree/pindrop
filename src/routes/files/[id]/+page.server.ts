@@ -82,7 +82,7 @@ export const load: PageServerLoad = async (event) => {
    source: 'upload' as const,
    projectId: String(file.projectId),
    proofId: null as string | null,
-   relativePath: String(file.name || displayName),
+   relativePath: displayName,
    name: displayName,
    mimeType: String(file.type || 'application/octet-stream'),
    mediaKind: descriptor.kind,
