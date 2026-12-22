@@ -276,12 +276,15 @@ test('website visitors can submit only to enabled projects without access to pri
   // Cross-origin POST is rejected
   assert.equal((await post(issuePath(report._id,true),{body:'Evil origin'},{Origin:'https://evil.test'})).status,403);
   // Top-level comment, reply, and nested reply-to-reply flattening
-  const commentRes=await post(issuePath(report._id,true),{body:'Looks like contrast is still low @'+admin.user.username,email:'',name:'Jordan'});
+  const commentRes=await post(issuePath(report._id,true),{body:'Looks like contrast is still low @'+admin.user.username+' ![Example](https://outside.test/pixel.png)',email:'',name:'Jordan'});
   assert.equal(commentRes.status,201);
   const postedComment=(await commentRes.json()).comment;
   assert.equal(postedComment.authorName,'Jordan');
   assert.equal(postedComment.parentId,null);
   assert.equal(postedComment.replyToId,null);
+  const inboxThread=await (await fetch(origin+'/inbox/'+report._id,{headers:cookie})).text();
+  assert.match(inboxThread,/<a href="https:\/\/outside\.test\/pixel\.png"[^>]*>Example<\/a>/);
+  assert.doesNotMatch(inboxThread,/<img\b[^>]*src="https:\/\/outside\.test\/pixel\.png"/);
   // Visitor comments never create mention notifications
   assert.equal(await store.db.collection('notifications').countDocuments({commentId:postedComment.id}),0);
   const replyRes=await post(issuePath(report._id,true),{body:'Agreed, especially on mobile',email:'sam@example.test',name:'Sam',replyToId:postedComment.id});

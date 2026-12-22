@@ -1798,7 +1798,7 @@
       </div>
       <div class="msg">
        <CommentMarkdown
-        linkImages={Boolean(entry.apiSubmitted)}
+        linkImages={Boolean(entry.unverifiedAuthor || entry.apiSubmitted)}
         docId={entry._id}
         body={entry.body}
         mentions={entry.mentions || []}

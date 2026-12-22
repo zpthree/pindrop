@@ -485,7 +485,7 @@
          <CommentComposer {reportId} {mentionable} {editingId} initialBody={c.body} cancel={() => editingId = ''}
           submit={(body) => saveComment(c._id, body)} />
         {:else}
-         <div class="bubble"><CommentMarkdown linkImages={!!c.apiSubmitted} docId={c._id} body={c.body} mentions={c.mentions || []} /></div>
+         <div class="bubble"><CommentMarkdown linkImages={Boolean(c.unverifiedAuthor || c.apiSubmitted)} docId={c._id} body={c.body} mentions={c.mentions || []} /></div>
         {/if}
         {#if reactionErrors[c._id]}<FormMessages error={reactionErrors[c._id]} />{/if}
         {#if deletingId === c._id}<FormMessages error={$deletion.error} />{/if}

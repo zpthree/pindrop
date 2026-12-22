@@ -79,7 +79,7 @@
       </button>
       <div class="rc-body">
        <div class="rc-text">
-        <CommentMarkdown linkImages={!!item.apiSubmitted} docId={'rc-' + item._id} body={item.body} mentions={item.mentions || []} />
+        <CommentMarkdown linkImages={Boolean(item.unverifiedAuthor || item.apiSubmitted)} docId={'rc-' + item._id} body={item.body} mentions={item.mentions || []} />
        </div>
        <div class="rc-footer">
         <div class="rc-meta">
