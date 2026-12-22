@@ -1,7 +1,7 @@
 <script lang="ts">
  import CommentMarkdown from '#lib/CommentMarkdown.svelte';
  import {formatDate} from '#lib/app/feedback.ts';
- import {issueLocationUrl} from '#lib/issue-location.ts';
+ import {issueLocationUrl,widgetIssuePage} from '#lib/issue-location.ts';
  import SiteFooter from '#lib/SiteFooter.svelte';
  import {invalidate} from '$app/navigation';
  import {onMount,tick} from 'svelte';
@@ -597,9 +597,10 @@
    {:else}
     <h1 bind:this={issuesListHeading} tabindex="-1">Issues by page</h1>
     {#each data.issueGroups as group (group.page)}
+     {@const destination=widgetIssuePage(group.page,data.parentOrigin)}
      <details open={group.current}>
       <summary>
-       <strong>{new URL(group.page).origin===data.parentOrigin?new URL(group.page).pathname:group.page}</strong>
+       <strong>{destination.label}</strong>
        {#if group.current}<span>Current page</span>{/if}
        <span>({group.issues.length})</span>
       </summary>
@@ -607,7 +608,7 @@
        <ul>
         {#each group.issues as issue}
          <li>
-          <a class="issue-link" href={issueHref(group.page,issue)} target="_top" rel="noreferrer" onclick={(event)=>openIssue(event,group,issue)}>
+          <a class="issue-link" href={destination.href&&issueHref(destination.href,issue)} target={destination.target} rel="noopener noreferrer" onclick={(event)=>openIssue(event,group,issue)}>
            <span class="issue-title">{#if issue.feedbackNumber}<span class="issue-number">#{issue.feedbackNumber}</span> {/if}{issue.title}</span>
            {#if issue.pin}<small>Pinned</small>{/if}
           </a>

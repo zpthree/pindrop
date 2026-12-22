@@ -1,3 +1,4 @@
+import {widgetIssuePage} from '../src/lib/issue-location.js';
 import {matchingParticipants} from '../src/lib/mentions.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -47,6 +48,19 @@ async function withVisitorApp<T=void>(
  }
 }
 
+test('widget links only navigate the parent on the same HTTP origin',()=>{
+ const site='https://website.test';
+ assert.equal(widgetIssuePage(site+'/checkout',site).target,'_top');
+ for(const page of [site+'.other.test/',site+':8443/','http://website.test/']){
+  assert.equal(widgetIssuePage(page,site).target,'_blank');
+  assert.equal(widgetIssuePage(page,site).href,page);
+ }
+ for(const page of ['invalid','javascript:alert(1)','blob:https://website.test/id']){
+  assert.equal(widgetIssuePage(page,site).target,'_blank');
+  assert.equal(widgetIssuePage(page,site).href,undefined);
+ }
+});
+
 test('website visitors can submit only to enabled projects without access to private feedback',()=>withVisitorApp('visitor_feedback',5178,async({store,admin})=>{
  const project=await store.createProject(admin.user,{name:'Visitor project'});
  const other=await store.createProject(admin.user,{name:'Private project'});
@@ -75,6 +89,11 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.ok(projectsHtml.includes('/widget/'+id+'?environment=production'));
   const landing=await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(submission.page)+'&environment=staging');assert.equal(landing.status,200);
   assert.match(landing.headers.get('content-security-policy')||'',/frame-ancestors 'self' https:\/\/website.test/);
+  for(const host of ['website.test;script-src','website.test,other.test',"website.test'","website.test%20other.test"]){
+   const response=await fetch(origin+'/feedback/'+id+'?embed=1&page='+encodeURIComponent('https://'+host+'/'));
+   assert.equal(response.status,400);
+   assert.ok(!response.headers.get('content-security-policy')?.includes(host));
+  }
   const html=await landing.text();const mainHtml=html.match(/<main[\s\S]*?<\/main>/)?.[0]??'';
   assert.ok(mainHtml.includes('What could be better?'));assert.ok(!mainHtml.includes('No account needed'));assert.ok(!mainHtml.includes('Visitor project'));assert.ok(!mainHtml.includes('Your name'));assert.ok(!html.includes('Email code'));
   assert.ok(mainHtml.includes('Add more details'));
@@ -335,7 +354,7 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.match(sections[0],/<a[^>]*class="issue-link[^"]*"[^>]*href="https:\/\/website\.test\/products#fieldnotes-pin=[^"]*"[^>]*target="_top"/);
   assert.doesNotMatch(sections[0],/In progress|Resolved widget issue/);
   assert.doesNotMatch(sections[1],/<details[^>]*\bopen\b/);
-  assert.match(sections[1],/<a[^>]*class="issue-link[^"]*"[^>]*href="https:\/\/website\.test\/checkout"[^>]*target="_top"[^>]*>[\s\S]*Another observation/);
+  assert.match(sections[1],/<a[^>]*class="issue-link[^"]*"[^>]*href="https:\/\/website\.test\/checkout"[^>]*target="_top"[^>]*rel="noopener noreferrer"[^>]*>[\s\S]*Another observation/);
   assert.doesNotMatch(sections[1],/<small>/);
   assert.doesNotMatch(embedded,/private-query|Private review|Different project|File note|Resolved widget issue|alex@example|writer1@|Please increase contrast|iVBORw0KGgo|reporterId|assigneeId/i);
   assert.ok(!embedded.includes(admin.token));

@@ -15,6 +15,8 @@ export const load:PageServerLoad=async({params,url,setHeaders,depends})=>{
   const environment=review===null?visitorEnvironment(url.searchParams.get('environment')):'review';
   const project=review===null?await store.visitorProject(params.id):await store.reviewProject(params.id,page,review);
   const parentOrigin=page.startsWith('file:')?url.origin:new URL(page).origin;
+  // URL accepts some hostname punctuation that separates CSP directives and policies.
+  if(!/^https?:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d+)?$/i.test(parentOrigin))throw new Problem(400,'Invalid parent origin');
   setHeaders({'Content-Security-Policy':review===null?"frame-ancestors 'self' "+parentOrigin:"frame-ancestors 'none'"});
   const embedded=review===null&&url.searchParams.get('embed')==='1';
   // The launcher already publishes the accent. Keep private branding out of the frame.

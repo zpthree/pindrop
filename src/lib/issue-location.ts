@@ -7,6 +7,14 @@ function cleanEmailHint(value:unknown):string|undefined{
  return trimmed&&trimmed.length<=254&&/^[^\s@<> ,;:]+@[^\s@<> ,;:]+\.[^\s@<> ,;:]+$/.test(trimmed)?trimmed:undefined;
 }
 
+export function widgetIssuePage(page:string,parentOrigin:string){
+ let url:URL|undefined;
+ try{url=new URL(page);}catch{ /* Invalid pages have no navigable link. */ }
+ if(!url||!['http:','https:'].includes(url.protocol))return {href:undefined,label:page,target:'_blank'};
+ const sameOrigin=url.origin===parentOrigin;
+ return {href:url.href,label:sameOrigin?url.pathname:page,target:sameOrigin?'_top':'_blank'};
+}
+
 export function issueLocationUrl(page:string,pin:IssueLocation,feedbackNumber?:number,identity?:{projectId:string;reportId:string;email?:string}){
  const url=new URL(page);
  if(!['http:','https:'].includes(url.protocol))return '#';
