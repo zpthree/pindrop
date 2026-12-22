@@ -70,3 +70,9 @@ test('email mentions on real domains stay intact alongside ordinary Markdown ema
  for(const guest of guests)assert.ok(html.includes('href="/users/'+guest._id+'">@'+guest.email+'</a>'));
  assert.equal(html.match(/href="mailto:/g)?.length,1);
 });
+
+test('protocol-relative destinations and email image sources are rejected', () => {
+ const html = renderComment('[bad](//example.test/path) ![bad](//example.test/image) ![mail](mailto:x@example.test) [email](mailto:y@example.test)', []);
+ assert.doesNotMatch(html, /<img|href="\/\//);
+ assert.match(html, /href="mailto:y@example.test"/);
+});

@@ -39,13 +39,16 @@ export const handle: Handle = async ({ event, resolve }) => {
 export function init() {
  if (building || !process.env.MONGODB_URI) return;
  let stopped = false;
+ let delay = 15_000;
  let retry: ReturnType<typeof setTimeout>;
  process.once('sveltekit:shutdown', () => { stopped = true; clearTimeout(retry); });
  function start() {
-  void getStore().catch(() => {
+  void getStore().catch(cause => {
    if (stopped) return;
-   console.error('Could not initialize notification worker');
-   retry = setTimeout(start, 15000).unref();
+   const name = cause instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(cause.name) ? cause.name : 'unknown';
+   console.error('Could not initialize notification worker', name);
+   retry = setTimeout(start, delay).unref();
+   delay = Math.min(delay * 2, 60_000);
   });
  }
  start();

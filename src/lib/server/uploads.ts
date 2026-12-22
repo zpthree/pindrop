@@ -17,7 +17,10 @@ export function uploadType(bytes:Buffer){
 }
 export async function workspaceUser(event:RequestEvent){
  const root=await getStore(),identity=await root.identity(event.cookies.get('feedback_session')||'');
- if(!identity?.active)error(401,'Sign in to an organization.');
+ if(!identity?.active){
+  if(event.request.method==='GET'&&event.route.id==='/files/[id]')redirect(303,'/login?next='+encodeURIComponent(event.url.pathname+event.url.search));
+  error(401,'Sign in to an organization.');
+ }
  if(!await root.organizations.hasAccess(identity.active.id)){
   if(event.route.id==='/files/[id]')redirect(303,'/billing?next='+encodeURIComponent(event.url.pathname+event.url.search));
   if(event.route.id?.startsWith('/api/'))throw new Problem(402,'An active subscription is required.','SUBSCRIPTION_REQUIRED');

@@ -135,7 +135,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
   pagePinsFrame=requestAnimationFrame(()=>{pagePinsFrame=0;positionPagePins();});
  }
  const pagePinsObserver=new MutationObserver(schedulePagePins);
- let activeCapture:{id:number;cancelled:boolean;cancel:()=>void}|undefined;
+ let activeCapture:{id:number|null;cancelled:boolean;cancel:()=>void}|undefined;
  let reviewerEmail='';
  function readEmailHint(){
   const prefix='#fieldnotes-email=';
@@ -168,6 +168,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
  panel.append(status,actions);
  let inbox:Window|null=null;
  function endUpdate(){
+  if(activeCapture?.id===null)activeCapture.cancel();
   inbox=null;panel.hidden=true;button.hidden=false;
  }
  dismiss.onclick=endUpdate;
@@ -182,21 +183,24 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
   const reply=(type:string,details={})=>source.postMessage({type,reportId:pin.reportId,projectId:config.projectId,page:data.page,...details},config.portal);
   reply('fieldnotes-update-ready');
   panel.hidden=false;button.hidden=true;
-  status.textContent='Share this tab to update issue #'+pin.feedbackNumber+'. Review the screenshot in the inbox before saving.';
+  status.textContent='Share this tab to update '+(pin.feedbackNumber?'issue #'+pin.feedbackNumber:'this issue')+'. Review the screenshot in the inbox before saving.';
   take.onclick=async()=>{
    if(activeCapture)return;
-   const current=()=>source===inbox&&!source.closed&&!host.hidden&&!activeCapture&&issue===pin&&currentPage()===data.page;
+   const controller=typeof AbortController==='function'?new AbortController():undefined;
+   const request={id:null,cancelled:false,cancel(){this.cancelled=true;controller?.abort();}};
+   activeCapture=request;
+   const current=()=>source===inbox&&!source.closed&&!host.hidden&&!request.cancelled&&issue===pin&&currentPage()===data.page;
    take.disabled=true;
    try{
     const target=current()?findAnchor(document,pin,host):null;
     if(!target)throw new Error('The pinned element is no longer available. Reopen the issue from the inbox.');
-    const image=await capture(target,pin,host,current,encode,project,scroll,measure);
+    const image=await capture(target,pin,host,current,encode,project,scroll,measure,'pin',controller?.signal);
     if(!current())return;
     reply('fieldnotes-update-result',image);
     endUpdate();
     source.focus();
-   }catch(error){status.textContent=(error as Error).message;}
-   finally{take.disabled=false;}
+   }catch(error){if(current())status.textContent=(error as Error).message;}
+   finally{activeCapture=undefined;take.disabled=false;}
   };
  });
  function positionIssue(){
@@ -344,7 +348,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
    return;
   }
   if(event.data?.type==='fieldnotes-cancel-capture'){
-   if(activeCapture&&event.data.id===activeCapture.id)activeCapture.cancel();
+   if(activeCapture&&activeCapture.id!==null&&event.data.id===activeCapture.id)activeCapture.cancel();
    return;
   }
   if(event.data?.type==='fieldnotes-capture'){

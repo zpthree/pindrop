@@ -14,7 +14,7 @@ import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAcce
 import { withStorage } from './storage.js';
 import { isDuplicateKey, retryUpsert } from './mongo.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
-import { normalizeEmail, Problem, textInput, canonicalPage, strictOrigin, pinInput, pdfPinInput, filePinInput, fileMetaInput, fileSyncEntriesInput, requireAdmin, reportFilter, isStatus, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, feedbackViewInput, type ApiKeyScope, type FeedbackView } from './policy.js';
+import { normalizeEmail, Problem, textInput, canonicalPage, strictOrigin, pinInput, pdfPinInput, filePinInput, fileMetaInput, fileSyncEntriesInput, requireAdmin, reportFilter, searchPattern, isStatus, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, feedbackViewInput, type ApiKeyScope, type FeedbackView } from './policy.js';
 import { proofFileHistory, indexProofRevisions, type ProofFileRevision, type FileScreenshotSource, type FileSourceKind, fileNameOf, parentFolderOf, projectFilePageUrl, SHA256_RE, type FileRevisionRecord, type SyncSummary } from '../file-feedback.js';
 import { classifyFile, inferMimeType, isMediaKind } from '../files/registry.js';
 import { connectionKey } from '../files/handles-db.js';
@@ -2822,7 +2822,7 @@ export class Store {
   if(user.guest)throw new Problem(403,'Account required');
   const proof=await this.proof(id);
   const used=(proof.fileRevisions??[]).map((rev:ProofFileRevision)=>oid(rev.fileId));
-  const match=new RegExp(textInput(query,'filename',200,0).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'i');
+  const match=new RegExp(searchPattern(query,'filename'),'i');
   const scope={...this.scope,projectId:proof.projectId};
   const uploadIds=Object.keys(proof.fileLabels??{}).map(oid);
   const [uploads,locals]=await Promise.all([
@@ -3010,7 +3010,7 @@ export class Store {
   }
   const query=params?.get('q')?.trim();
   if(query){
-   const pattern=textInput(query,'search',200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+   const pattern=searchPattern(query);
    filter.$or=[{relativePath:{$regex:pattern,$options:'i'}},{name:{$regex:pattern,$options:'i'}}];
   }
   const docs=await this.db.collection<Record<string,any>>('projectFiles').find(filter,{projection:{revisions:{$slice:-20}}}).sort({status:1,relativePath:1}).limit(2000).toArray();
@@ -3413,7 +3413,7 @@ export class Store {
   }
   const query=params?.get('q')?.trim();
   if(query){
-   const pattern=textInput(query,'search',200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+   const pattern=searchPattern(query);
    fileFilter.$or=[{relativePath:{$regex:pattern,$options:'i'}},{name:{$regex:pattern,$options:'i'}}];
   }
 

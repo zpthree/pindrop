@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {pdfPinInput, canonicalPage, strictOrigin, pinInput, screenshotPinInput, requireAdmin, reportFilter, reviewEmailHint, visitorEnvironment, feedbackViewInput} from '../src/lib/server/policy.js';
+import {normalizeEmail,metadataInput,pdfPinInput, canonicalPage, strictOrigin, pinInput, screenshotPinInput, requireAdmin, reportFilter, reviewEmailHint, visitorEnvironment, feedbackViewInput} from '../src/lib/server/policy.js';
 import {uploadType} from '../src/lib/server/uploads.js';
 
 test('raster uploads enforce both the side and total pixel limits',()=>{
@@ -91,4 +91,12 @@ test('selection bounds reject positive sizes at the edge even when addition roun
  const area = { x: 1, y: 1, width: 1e-17, height: 1e-17 };
  assert.throws(() => pinInput({ selector: '#target', ...area }), /Invalid selection bounds/);
  assert.throws(() => screenshotPinInput(area), /Invalid selection bounds/);
+});
+
+test('rejects unsafe search, email and metadata input before persistence',()=>{
+ assert.throws(()=>reportFilter(new URLSearchParams('q=a%00b')),{status:400});
+ for(const c of ['\0','\n','\t','\x1f','\x7f'])assert.throws(()=>normalizeEmail(c+'a@example.test'),{status:400});
+ for(const key of ['__proto__','prototype','constructor'])assert.throws(()=>metadataInput({[key]:1}),{status:400});
+ assert.throws(()=>metadataInput({count:null,' count ':2}),{status:400});
+ assert.deepEqual(metadataInput({'version.id':'abc'}),{'version.id':'abc'});
 });

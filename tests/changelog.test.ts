@@ -96,12 +96,12 @@ test('parseChangelog escapes raw HTML and blocks unsafe link schemes', () => {
   '## 2026-12-22',
   '',
   '### Fixed',
-  '- <script>alert(1)</script> [bad](javascript:alert(1)) [safe](/inbox)'
+  '- <script>alert(1)</script> [bad](javascript:alert(1)) [remote](//example.test) [safe](/inbox)'
  ].join('\n');
 
  const doc = parseChangelog(source);
  const html = doc.releases[0].sections[0].bodyHtml;
- assert.doesNotMatch(html, /<script|href="javascript:/i);
+ assert.doesNotMatch(html, /<script|href="javascript:|href="\/\//i);
  assert.match(html, /&lt;script&gt;alert\(1\)&lt;\/script&gt;/);
  assert.match(html, /href="\/inbox"/);
  assert.doesNotMatch(html, /href="\/inbox"[^>]*target="_blank"/);

@@ -312,6 +312,8 @@ export default {
   const founderSignupUnpaid = await req(founder.cookie, '/signup');
   assert.equal(founderSignupUnpaid.status, 303);
   assert.equal(founderSignupUnpaid.headers.get('location'), '/billing');
+  const resume = await req(founder.cookie, '/signup?next=%2Fproofs');
+  assert.equal(resume.headers.get('location'), '/billing?next=%2Fproofs');
 
   assert.equal((await req(founder.cookie, '/api/projects')).status, 402);
   assert.equal((await req(founder.cookie, '/inbox')).status, 303);

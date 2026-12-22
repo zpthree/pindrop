@@ -150,10 +150,13 @@ export function metadataInput(value:unknown):Record<string,string|number|boolean
  if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Metadata must be a JSON object');
  const entries=Object.entries(value as Record<string,unknown>);
  if(entries.length>20)throw new Problem(400,'Metadata supports up to 20 fields');
+ const seen=new Set<string>();
  const result:Record<string,string|number|boolean>={};
  for(const [rawKey,rawVal] of entries){
   const key=rawKey.trim();
   if(!/^[A-Za-z0-9_.:-]{1,64}$/.test(key))throw new Problem(400,`Invalid metadata key "${rawKey}"`);
+  if(['__proto__','constructor','prototype'].includes(key)||seen.has(key))throw new Problem(400,'Reserved or duplicate metadata key');
+  seen.add(key);
   if(rawVal===undefined||rawVal===null)continue;
   if(typeof rawVal==='string'){if(rawVal.length>500)throw new Problem(400,`Metadata value for "${key}" is too long (500 chars max)`);result[key]=rawVal.trim();}
   else if(typeof rawVal==='number'){if(!Number.isFinite(rawVal))throw new Problem(400,`Metadata value for "${key}" must be a finite number`);result[key]=rawVal;}
@@ -161,6 +164,11 @@ export function metadataInput(value:unknown):Record<string,string|number|boolean
   else throw new Problem(400,`Metadata value for "${key}" must be a string, number, or boolean`);
  }
  return Object.keys(result).length?result:undefined;
+}
+export function searchPattern(query:string,name='search'){
+ const value=textInput(query,name,200,0);
+ if(value.includes('\0'))throw new Problem(400,'Invalid '+name);
+ return value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 }
 export function reportFilter(params:URLSearchParams) {
  const result:Record<string,unknown>={};
@@ -184,12 +192,12 @@ export function reportFilter(params:URLSearchParams) {
   result['fileFeedback.fileId']=fileId;
  }
  const query=params.get('q')?.trim();
- if(query)result.title={$regex:textInput(query,'search',200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),$options:'i'};
+ if(query)result.title={$regex:searchPattern(query),$options:'i'};
  return result;
 }
 
 export function normalizeEmail(value:unknown) {
- if(typeof value!=='string'||value.length>254)throw new Problem(400,'Invalid email');
+ if(typeof value!=='string'||value.length>254||/[\x00-\x1f\x7f]/.test(value))throw new Problem(400,'Invalid email');
  const email=value.trim().toLowerCase();
  if(!/^[^\s@<> ,;:]+@[^\s@<> ,;:]+\.[^\s@<> ,;:]+$/.test(email))throw new Problem(400,'Invalid email');
  return email;

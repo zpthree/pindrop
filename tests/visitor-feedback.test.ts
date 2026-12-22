@@ -135,6 +135,8 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.equal((await fetch(screenshotUrl)).status,401);
   const savedScreenshot=await fetch(screenshotUrl,{headers:cookie});
   assert.equal(savedScreenshot.status,200);
+  assert.equal(savedScreenshot.headers.get('content-security-policy'),"default-src 'none'; sandbox");
+  assert.equal(savedScreenshot.headers.get('x-robots-tag'),'noindex, nofollow');
   assert.deepEqual(Buffer.from(await savedScreenshot.arrayBuffer()),Buffer.from(screenshot.split(',')[1],'base64'));
   const guest=await store.db.collection('contacts').findOne({name:'Alex'});assert.ok(guest);assert.equal(guest.guest,true);assert.equal(guest.role,'member');
   assert.equal(guest.contactEmail,'alex@example.test');

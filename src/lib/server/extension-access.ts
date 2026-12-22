@@ -24,8 +24,14 @@ export function approvedExtensionEmail(input:unknown,rules:string[]) {
 // Visitor and uploaded-file guides allow submissions only. Older file-only
 // guides were stored as "extension" reviews, so check their pages too.
 export function grantsExtensionAccess(invite: Record<string,unknown>) {
- if (invite.kind !== 'review') return true;
+ if (invite.kind !== 'review') return invite.kind === undefined || invite.kind === 'portal';
  if (invite.reviewMode !== 'extension' || !Array.isArray(invite.reviewPages)) return false;
  if (invite.filesOnly !== undefined) return invite.filesOnly===false;
- return invite.reviewPages.some(page => typeof page==='string' && !/\/files\/[a-f0-9]{24}\/?$/.test(page));
+ const portal = new URL(process.env.APP_ORIGIN || 'http://localhost:5173').origin;
+ return invite.reviewPages.some(page => {
+  if (typeof page !== 'string' || !URL.canParse(page)) return false;
+  const url = new URL(page);
+  return ['http:', 'https:', 'file:'].includes(url.protocol) &&
+   !(url.origin === portal && /^\/files\/[a-f0-9]{24}\/?$/.test(url.pathname));
+ });
 }

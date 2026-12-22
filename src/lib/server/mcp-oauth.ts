@@ -5,7 +5,7 @@ import { hash, oid, secret, type Store } from './store.js';
 
 export const portalOrigin = () => new URL(process.env.APP_ORIGIN || 'http://localhost:5173').origin;
 export const mcpResource = () => portalOrigin() + '/mcp';
-export const oauthHeaders = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
+export const oauthHeaders = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' };
 
 export function oauthFailure(reason: unknown) {
  const known = reason instanceof Problem;

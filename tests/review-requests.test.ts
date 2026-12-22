@@ -123,6 +123,9 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.equal(uploadedResponse.headers.get('referrer-policy'),'no-referrer');
   const content=origin+'/files/'+uploaded.id+'/content';
   assert.equal((await fetch(content)).status,401);
+  const signedOutPage=await fetch(uploaded.page+'?pin=123',{redirect:'manual'});
+  assert.equal(signedOutPage.status,303);
+  assert.equal(signedOutPage.headers.get('location'),'/login?next='+encodeURIComponent('/files/'+uploaded.id+'?pin=123'));
   const viewer=await (await fetch(uploaded.page,{headers:{Cookie:'feedback_session='+admin.token}})).text();
   assert.doesNotMatch(viewer,/<input[^>]*name="account"/);
   const account=admin.user._id+':'+store.organizationId;
@@ -175,11 +178,12 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.equal(fileResponse.headers.get('referrer-policy'),'strict-origin');
   const fileForm=await fileResponse.text();
   assert.match(fileForm,/name="referrer" content="strict-origin"/);
-  assert.match(fileForm,/<h1[^>]*>Header &amp; &lt;logo/);
+  assert.match(fileForm,/<h1(?:[^">]|"[^"]*")*>Header &amp; &lt;logo(?:&gt;|>)<\/h1>/);
+  assert.doesNotMatch(fileForm,/Review image\.png/);
   assert.ok(fileForm.match(/<input[^>]*type="email"[^>]*>/)?.[0].includes(' value="'+fileEmail+'"'));
   assert.ok(links(fileForm,origin).some(url=>url.href===content+'?review='+uploadToken));
   const publicContent=await fetch(content+'?review='+uploadToken);assert.equal(publicContent.status,200);assert.equal(publicContent.headers.get('content-type'),'image/png');assert.deepEqual(Buffer.from(await publicContent.arrayBuffer()),png);
-  assert.match(publicContent.headers.get('content-disposition')!,/Review%20image.png/);
+  assert.equal(publicContent.headers.get('content-disposition'),"inline; filename*=UTF-8''Header%20%26%20%3Clogo%3E");
   await store.db.collection('invitations').updateOne({hash:hash(uploadToken)},{$unset:{fileLabels:''}});
   assert.match(await (await fetch(uploadGuide.url)).text(),/Review image\.png<\/a>/);
   const missingEmail=await fetch(fileUrl,{method:'POST',headers:{Origin:origin},body:new URLSearchParams({title:'Missing email'})});assert.match(await missingEmail.text(),/Invalid email/);

@@ -429,7 +429,8 @@ const handler:RequestHandler=async(event)=>{
     const version=url.searchParams.get('version');
     const shot=await store.screenshot(id,version===null?undefined:Number(version));
     if(!shot)throw new Problem(404,'No screenshot');
-    return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline'}});
+    return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline',
+     'Content-Security-Policy':"default-src 'none'; sandbox",'X-Robots-Tag':'noindex, nofollow'}});
    }
    if(method==='GET'&&!sub){
     const offset=Number(url.searchParams.get('commentOffset')||0);

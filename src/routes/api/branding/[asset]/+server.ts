@@ -14,6 +14,8 @@ function parseKind(asset: string | undefined): BrandAssetKind {
 export const GET: RequestHandler = async (event) => {
  try {
   const kind = parseKind(event.params.asset);
+  const portal = new URL(process.env.APP_ORIGIN || 'http://localhost:5173').origin;
+  requestGate(event.request, portal, []);
   const { store } = await workspaceUser(event);
   const asset = await store.getBrandingAsset(kind);
   if (!asset) throw new Problem(404, `No custom ${kind} configured`);

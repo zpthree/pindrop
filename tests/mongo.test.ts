@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { Collection, MongoClient, MongoServerError } from 'mongodb';
+import { retryUpsert } from '../src/lib/server/mongo.js';
 import { Store } from '../src/lib/server/store.js';
 test('real Mongo: atomic magic links, expiry, hashed sessions and explicit admin', async () => {
  // Match the bundled portal account. Startup migrations must work without admin access.
@@ -58,6 +59,11 @@ test('real Mongo: atomic magic links, expiry, hashed sessions and explicit admin
  await assert.rejects(store.rate('race-bucket',10,86400_000),{status:429});
  const project=await store.createProject(auth.user,{name:'Concurrent feedback'});
  const id=String(project._id);
+ const badSearch=new URLSearchParams('q=a%00b');
+ await assert.rejects(store.projectFiles(id,badSearch),{status:400});
+ await assert.rejects(store.listFolderConnections(badSearch),{status:400});
+ const proof=await store.createProof(auth.user,{projectId:id,title:'Search',pages:['https://example.test/']});
+ await assert.rejects(store.proofRevisionChoices(auth.user,String(proof._id),'a\0b'),{status:400});
  await store.setVisitorFeedback(auth.user,id,true);
  const email='new-contact@example.test';
  const reports=await Promise.all(Array.from({length:10},(_,i)=>store.submitVisitorFeedback(id,{
@@ -125,5 +131,16 @@ test('failed store initialization can be retried and concurrent callers share th
  } finally {
   if (previous === undefined) delete process.env.MONGODB_URI;
   else process.env.MONGODB_URI = previous;
+ }
+});
+
+test('upserts retry duplicate keys at most twice and never retry other failures', async () => {
+ for (const code of [11000, 91]) {
+  let attempts = 0;
+  await assert.rejects(retryUpsert(async () => {
+   attempts++;
+   throw new MongoServerError({ code, message: 'write failed' });
+  }), { code });
+  assert.equal(attempts, code === 11000 ? 3 : 1);
  }
 });

@@ -7,8 +7,10 @@ import {mkdir,writeFile,chmod} from 'node:fs/promises';
 import {resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 
+const headerControl=/[\x00-\x1f\x7f]/;
 function cleanAppName(appName?:string){
- return (appName||DEFAULT_BRANDING.appName).replace(/[\r\n<>"]/g,' ').trim()||DEFAULT_BRANDING.appName;
+ if(appName && headerControl.test(appName))throw new Error('Invalid email app name');
+ return (appName||DEFAULT_BRANDING.appName).replace(/[<>"]/g,' ').trim()||DEFAULT_BRANDING.appName;
 }
 export async function sendLogin(email:string,token:string,origin:string,code?:string,appName?:string,next?:string,signup=false) {
  const brand=cleanAppName(appName);
@@ -71,6 +73,7 @@ async function deliver(email:string,message:Message) {
  const token=process.env.POSTMARK_SERVER_TOKEN?.trim();
  const from=process.env.MAIL_FROM?.trim();
  if(!token||!from)throw new Error('Email delivery requires POSTMARK_SERVER_TOKEN and MAIL_FROM');
+ if(headerControl.test(email+subject+process.env.MAIL_FROM))throw new Error('Invalid email header');
  const response=await fetch('https://api.postmarkapp.com/email',{
   method:'POST',redirect:'error',signal:AbortSignal.timeout(15_000),
   headers:{Accept:'application/json','Content-Type':'application/json','X-Postmark-Server-Token':token},
@@ -88,12 +91,13 @@ async function deliver(email:string,message:Message) {
 
 export async function sendNotificationEmail(email:string, appName:string, frequency:'live'|'hourly'|'daily',
  items:Pick<NotificationRecord,'reportId'|'commentId'|'reportTitle'|'kind'>[], count:number) {
+ if(!items.length)return;
  const origin = new URL(process.env.APP_ORIGIN || 'http://localhost:5173').origin;
  const brand = cleanAppName(appName);
  const entries = items.map(item => ({
   label: item.kind === 'mention' ? 'You were mentioned in a comment' : item.kind === 'newIssue' ? 'New issue' : 'You were assigned feedback',
   title: item.reportTitle,
-  link: origin + '/inbox/' + item.reportId + (item.commentId ? '?comment=' + item.commentId + '#comment-' + item.commentId : '')
+  link: origin + '/inbox/' + encodeURIComponent(item.reportId) + (item.commentId ? '?comment=' + encodeURIComponent(item.commentId) + '#comment-' + encodeURIComponent(item.commentId) : '')
  }));
  const title = frequency === 'live' ? entries[0].label : (frequency === 'hourly' ? 'Hourly' : 'Daily') + ' digest';
  const subject = brand + ' · ' + title + (frequency === 'live' ? '' : ' (' + count + ')');

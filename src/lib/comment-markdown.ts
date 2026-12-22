@@ -5,8 +5,11 @@ import { mentionIndex, mentionParts, type Mention } from './mentions.js';
 const markdown = MarkdownIt({ html: false, linkify: true, breaks: true }).use(footnote);
 const escape = markdown.utils.escapeHtml;
 const defaultValidate = markdown.validateLink;
-markdown.validateLink = url => defaultValidate(url) &&
- (!/^[a-z][a-z0-9+.-]*:/i.test(url) || /^(https?:|mailto:)/i.test(url));
+markdown.validateLink = url => {
+ url = url.trim();
+ return !url.startsWith('//') && defaultValidate(url) &&
+  (!/^[a-z][a-z0-9+.-]*:/i.test(url) || /^(https?:|mailto:)/i.test(url));
+};
 
 // Only literal prose can tag someone. Link labels, destinations, image alt text
 // and code must agree between the notification service and the rendered view.
@@ -70,6 +73,7 @@ markdown.renderer.rules.link_open = (tokens, i, options, env, renderer) => {
 };
 const image = markdown.renderer.rules.image!;
 markdown.renderer.rules.image = (tokens, i, options, env, renderer) => {
+ if (/^mailto:/i.test(String(tokens[i].attrGet('src') ?? '').trim())) return escape(tokens[i].content);
  resolveDestination(tokens[i], 'src', env?.portal);
  // API authors and notification excerpts must not trigger image requests.
  if (env?.linkImages) {

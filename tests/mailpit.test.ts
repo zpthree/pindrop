@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {sendAccessApproval,sendAccessRequest,sendLogin,sendOrganizationInvite,sendReviewRequest} from '../src/lib/server/mail.js';
+import {sendNotificationEmail,sendAccessApproval,sendAccessRequest,sendLogin,sendOrganizationInvite,sendReviewRequest} from '../src/lib/server/mail.js';
 import {reviewEmailHtml} from '../src/lib/email-html.js';
 
 const production={
@@ -200,5 +200,18 @@ test('invitations and reviews include safe, branded HTML and a text fallback',as
   }
   const preview=reviewEmailHtml({projectName:'Design',pages:['[Page URL]'],notes:'',reviewUrl:'',expiresAt:null},true);
   assert.ok(preview.includes('src="/email/pindrop.png"') && preview.includes('src="/email/landscape.png"'));
+ });
+});
+
+test('Postmark rejects control characters and notification links encode each ID',async()=>{
+ await isolated(production,async()=>{
+  const email='member@example.test',origin='https://portal.example.test';
+  await assert.rejects(sendLogin('member\x01@example.test','token',origin),/Invalid email header/);
+  await assert.rejects(sendLogin(email,'token',origin,undefined,'Acme\x7f'),/Invalid email app name/);
+  await sendNotificationEmail(email,'Studio','live',[],0);
+  let text='';
+  globalThis.fetch=async(_,init)=>{text=JSON.parse(String(init?.body)).TextBody;return Response.json({ErrorCode:0,MessageID:'ok'});};
+  await sendNotificationEmail(email,'Studio','live',[{kind:'mention',reportId:'a/b',commentId:'c#d',reportTitle:'Title'}],1);
+  assert.ok(text.includes('/inbox/a%2Fb?comment=c%23d#comment-c%23d'));
  });
 });

@@ -27,9 +27,11 @@ export interface ChangelogDocument {
 
 const markdown = MarkdownIt({ html: false, linkify: true, breaks: false });
 const defaultValidate = markdown.validateLink;
-markdown.validateLink = url =>
- defaultValidate(url) &&
- (!/^[a-z][a-z0-9+.-]*:/i.test(url) || /^(https?:|mailto:)/i.test(url));
+markdown.validateLink = url => {
+ url = url.trim();
+ return !url.startsWith('//') && defaultValidate(url) &&
+  (!/^[a-z][a-z0-9+.-]*:/i.test(url) || /^(https?:|mailto:)/i.test(url));
+};
 
 const defaultLinkOpen = markdown.renderer.rules.link_open;
 markdown.renderer.rules.link_open = (tokens, i, options, env, renderer) => {

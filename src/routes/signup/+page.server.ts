@@ -1,5 +1,5 @@
 import { redirect } from '@sveltejs/kit';
-import { sessionDestination } from '#lib/app/api.ts';
+import { billingDestination, sessionDestination } from '#lib/app/api.ts';
 import { loadBillingAdapter } from '#lib/server/billing-adapter.ts';
 import { getStore } from '#lib/server/db.ts';
 import type { PageServerLoad } from './$types';
@@ -14,7 +14,8 @@ export const load: PageServerLoad = async ({ cookies, setHeaders, url }) => {
   const identity = await root.identity(session);
   if (identity) {
    if (identity.active && !await root.organizations.hasAccess(identity.active.id)) {
-    redirect(303, '/billing');
+    const next = url.searchParams.get('next');
+    redirect(303, next ? '/billing?next=' + encodeURIComponent(billingDestination(next)) : '/billing');
    }
    redirect(303, sessionDestination(url.searchParams.get('next'), !identity.active));
   }

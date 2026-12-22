@@ -97,7 +97,8 @@ const handler:RequestHandler=async(event)=>{
     await store.externalIssue(apiKey,id);
     const shot=await store.screenshot(id);
     if(!shot)throw new Problem(404,'No screenshot','NOT_FOUND');
-    return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline'}});
+    return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline',
+     'Content-Security-Policy':"default-src 'none'; sandbox",'X-Robots-Tag':'noindex, nofollow'}});
    }
    if(method==='PATCH'&&!sub){
     requireScope(apiKey,'issues:write');

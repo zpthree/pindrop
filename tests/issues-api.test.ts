@@ -251,6 +251,8 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
 
   const shotRes=await fetch(origin+'/api/v1/issues/'+createdBody.issue.id+'/screenshot',{headers:{Authorization:'Bearer '+readOnly.token}});
   assert.equal(shotRes.status,200);
+  assert.equal(shotRes.headers.get('content-security-policy'),"default-src 'none'; sandbox");
+  assert.equal(shotRes.headers.get('x-robots-tag'),'noindex, nofollow');
   assert.equal(shotRes.headers.get('content-type'),'image/png');
   assert.deepEqual(Buffer.from(await shotRes.arrayBuffer()),Buffer.from(screenshot.split(',')[1],'base64'));
 

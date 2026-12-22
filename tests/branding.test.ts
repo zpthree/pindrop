@@ -230,6 +230,7 @@ test('white-labeling settings persist, enforce admin authorization, and apply ac
 
   // Uploaded assets serve securely with sandbox CSP and membership checks even when versioned.
   assert.equal((await fetch(origin + withLogo.logoUrl)).status, 401);
+  assert.equal((await fetch(origin + withLogo.logoUrl, { headers: { ...adminJson, Origin: 'https://outside.test' } })).status, 403);
   const servedLogo = await fetch(origin + withLogo.logoUrl, { headers: adminJson });
   assert.equal(servedLogo.status, 200);
   assert.equal(servedLogo.headers.get('content-type'), 'image/png');
