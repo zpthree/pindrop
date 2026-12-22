@@ -420,7 +420,7 @@ try {
  await form.getByText('Initial team note on the pin.').waitFor();
  // Reply to the pin (top-level comment).
  await form.getByLabel('Add a comment').fill('Visitor note on pin');
- await form.getByRole('button',{name:'Post comment'}).click();
+ await form.getByRole('button',{name:'Comment'}).click();
  await form.getByText('Visitor note on pin').waitFor({timeout:6000});
  // Reply to a specific comment.
  await form.getByRole('button',{name:/^Reply to /}).first().click();

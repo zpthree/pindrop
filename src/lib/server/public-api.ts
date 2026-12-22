@@ -1,5 +1,6 @@
 import { mediaType } from './media-type.js';
 import {DEFAULT_BRANDING} from '../branding.js';
+import {normalizeCommentReactions} from '../reactions.js';
 import {Problem,statuses,type ApiKeyScope} from './policy.js';
 import type {ApiKey,Store} from './store.js';
 
@@ -48,17 +49,28 @@ export async function authenticateApiRequest(root:Store,request:Request,getClien
 }
 
 export async function readBoundedText(request:Request,maxBytes:number){
+ const tooLarge=()=>new Problem(413,`Payload too large (${maxBytes} bytes max)`,'PAYLOAD_TOO_LARGE');
+ const contentLength=Number(request.headers.get('content-length'));
+ if(Number.isFinite(contentLength)&&contentLength>maxBytes)throw tooLarge();
  const reader=request.body?.getReader();
  let total=0;
  const chunks:Uint8Array[]=[];
  if(reader){
-  while(true){
-   const {done,value}=await reader.read();
-   if(done)break;
-   total+=value.length;
-   if(total>maxBytes){await reader.cancel().catch(()=>{});throw new Problem(413,`Payload too large (${maxBytes} bytes max)`,'PAYLOAD_TOO_LARGE');}
-   chunks.push(value);
+  try{
+   while(true){
+    const {done,value}=await reader.read();
+    if(done)break;
+    total+=value.length;
+    if(total>maxBytes)break;
+    chunks.push(value);
+   }
+  }catch(error){
+   if(typeof error==='object'&&error!==null&&'status' in error&&error.status===413)throw tooLarge();
+   throw error;
+  }finally{
+   reader.releaseLock();
   }
+  if(total>maxBytes)throw tooLarge();
  }
  return Buffer.concat(chunks).toString();
 }
@@ -134,8 +146,9 @@ export function serializeIssue(report:Record<string,any>,portal:string){
  };
 }
 
-export function commentChangeFields(comment:Record<string,any>){
- return comment.changeRequired?{changeRequired:true,changeResolvedAt:comment.changeResolvedAt??null,changeResolvedBy:comment.changeResolvedBy??null}:{};
+export function commentReactionFields(comment:Record<string,any>){
+ const reactions=normalizeCommentReactions(comment.reactions);
+ return Object.keys(reactions).length?{reactions}:{};
 }
 
 export function serializeComment(comment:Record<string,any>){
@@ -148,7 +161,7 @@ export function serializeComment(comment:Record<string,any>){
   body:comment.body as string,
   mentions:comment.mentions||[],
   parentId:comment.parentId,replyToId:comment.replyToId,editedAt:comment.editedAt,
-  ...commentChangeFields(comment),
+  ...commentReactionFields(comment),
   createdAt:comment.createdAt
  };
 }
@@ -294,9 +307,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       body:{type:'string'},
       parentId:{type:'string'},replyToId:{type:'string'},editedAt:{type:'string',format:'date-time'},
       mentions:{type:'array',items:{type:'object'}},
-      changeRequired:{type:'boolean',description:'True for requested changes.'},
-      changeResolvedAt:{type:'string',format:'date-time',nullable:true,description:'When the change was marked done, or null while open.'},
-      changeResolvedBy:{type:'string',nullable:true,description:'User ID of the person who marked the change done, or null while open.'},
+      reactions:{type:'object',additionalProperties:{type:'array',items:{type:'string'}},description:'Map of reaction keys (e.g. thumbs_up) to user IDs who reacted.'},
       createdAt:{type:'string',format:'date-time'}
      }
     }
@@ -357,7 +368,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       '400':{description:'Validation error'},
       '401':{description:'Invalid or missing API key'},
       '403':{description:'Missing issues:write scope or project restriction'},
-      '409':{description:'Missing required approvals to resolve'}
+      '409':{description:'Missing required approvals to resolve, or the screenshot would exceed organization storage (STORAGE_LIMIT_EXCEEDED)'}
      }
     }
    },
@@ -374,7 +385,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
      summary:'Update issue status, assignees, or approval requirements (requires issues:write)',
      parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
      requestBody:{required:true,content:{'application/json':{schema:{type:'object',properties:{status:{type:'string',enum:[...statuses]},assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true},assigneeId:{type:'string',nullable:true},assigneeEmail:{type:'string',format:'email',nullable:true},requiredApproverIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},requiredApproverEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true}}}}}},
-     responses:{'200':{description:'Updated issue. Only the issue ID is returned without issues:read.'},'404':{description:'Issue not found'},'409':{description:'Missing required approvals or open requested changes prevent resolution'}}
+     responses:{'200':{description:'Updated issue. Only the issue ID is returned without issues:read.'},'404':{description:'Issue not found'},'409':{description:'Missing required approvals prevent resolution'}}
     }
    },
    '/issues/{id}/approval':{

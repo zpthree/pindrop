@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {MongoMemoryServer} from 'mongodb-memory-server';
 import {MongoClient, ObjectId} from 'mongodb';
 import {allowDeviceRoute} from '../src/lib/server/extension-api.js';
-import {Store, type User} from '../src/lib/server/store.js';
+import {Store, uploadPageUrl, type User} from '../src/lib/server/store.js';
 
 const screenshot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=';
 const progress = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGP4/x8AAwAB//wl3FEAAAAASUVORK5CYII=';
@@ -12,6 +12,66 @@ test('the extension can submit a screenshot without gaining access to image down
  const path = 'reports/' + new ObjectId() + '/screenshot';
  allowDeviceRoute('POST',path);
  for (const method of ['GET','PATCH','DELETE']) assert.throws(() => allowDeviceRoute(method,path), {status:403});
+});
+
+test('a different proof revision supplies the screenshot without moving the thread or copying its pin', async () => {
+ const mongo = await MongoMemoryServer.create({binary:{downloadDir:'.data/mongodb-binaries'}});
+ const client = await new MongoClient(mongo.getUri()).connect();
+ try {
+  const store = new Store(client.db('file_screenshots'));
+  await store.init();
+  const admin:User = {_id:new ObjectId(), email:'admin@example.test', role:'admin'};
+  const member:User = {_id:new ObjectId(), email:'member@example.test', role:'member'};
+  const projectId = String((await store.createProject(admin,{name:'Posters'}))._id);
+  const upload = async (name:string) => String((await store.db.collection('uploads').insertOne({
+   ...store.scope, projectId, name, type:'application/pdf', createdBy:String(admin._id), createdAt:new Date()
+  })).insertedId);
+  const [first,second,third,unrelated] = await Promise.all(['First','Second','Third','Other'].map(name=>upload(name+'.pdf')));
+  const pages = [first,unrelated].map(uploadPageUrl);
+  const proofId = String((await store.createProof(admin,{projectId,pages}))._id);
+  const otherProofId = String((await store.createProof(admin,{projectId,pages}))._id);
+  const pin = {x:.25,y:.4,width:.1,height:.2};
+  const original = await store.createReport(admin,{
+   projectId,proofId,title:'Update dates',screenshot,
+   fileFeedback:{source:'upload',fileId:first,pin:{...pin,pageNumber:2}}
+  });
+  const id = String(original._id);
+  await store.addProofFileRevision(admin,proofId,{currentFileId:first,fileId:second,source:'upload'});
+  await store.addProofFileRevision(admin,proofId,{currentFileId:second,fileId:third,source:'upload'});
+  const screenshotSource = {proofId,fileId:third,pageNumber:42};
+  const update = {screenshot:progress,screenshotSource};
+  for (const fields of [{fileId:unrelated},{proofId:otherProofId},{pageNumber:0},{pageNumber:1.5},{pageNumber:undefined}]) {
+   await assert.rejects(store.updateScreenshot(member,id,{...update,screenshotSource:{...screenshotSource,...fields}},'files'), {status:400});
+  }
+  await assert.rejects(store.updateScreenshot({...member,guest:true},id,update,'files'), {status:403});
+  await assert.rejects(store.updateScreenshot(member,id,update,'extension'), {status:403});
+  const saved = await store.updateScreenshot(member,id,{
+   ...update,screenshotPin:pin,screenshotSource:{...screenshotSource,revisionNumber:99}
+  },'files');
+  assert.equal(saved.version,2);
+  assert.deepEqual(saved.screenshotSource,{fileId:third,revisionNumber:3,pageNumber:42});
+  assert.equal(saved.screenshotPin,null);
+  const report = await store.report(id);
+  assert.deepEqual(report.fileFeedback,original.fileFeedback);
+  assert.equal(report.page,original.page);
+  assert.equal(report.proofId,proofId);
+  assert.deepEqual((await store.screenshot(id))?.bytes,Buffer.from(progress.split(',')[1],'base64'));
+  const undo = {undoVersion:saved.version};
+  await assert.rejects(store.updateScreenshot(admin,id,undo,'files'), {status:409});
+  const restored = await store.updateScreenshot(member,id,undo,'files');
+  assert.deepEqual(restored.screenshotPin,pin);
+  assert.equal(restored.screenshotSource,undefined);
+  assert.deepEqual((await store.screenshot(id))?.bytes,Buffer.from(screenshot.split(',')[1],'base64'));
+  await assert.rejects(store.updateScreenshot(member,id,undo,'files'), {status:409});
+  const history = await store.screenshotHistory(await store.report(id));
+  assert.deepEqual(history.map(shot=>shot.version),[3,2,1]);
+  assert.deepEqual(history[1].screenshotSource,saved.screenshotSource);
+  assert.equal(history[1].screenshotPin,null);
+  assert.deepEqual(history[2].screenshotPin,pin);
+ } finally {
+  await client.close();
+  await mongo.stop();
+ }
 });
 
 test('overlapping updates preserve every screenshot with its own author, viewport and pin', async () => {

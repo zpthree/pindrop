@@ -115,7 +115,7 @@ export function organizationInviteHtml(name: string, email: string, link: string
 
 export function reviewEmailHtml(review: ReviewEmail, preview = false) {
  const brand = review.appName || DEFAULT_BRANDING.appName;
- const {localFiles, uploadedFiles, steps} = reviewInstructions(review);
+ const {localFiles, uploadedFiles, connectedFiles, steps} = reviewInstructions(review);
  const labels = review.pageLabels ?? review.pages;
  const pages = labels.map((label, i) => {
   const link = review.pageLinks?.[i];
@@ -133,8 +133,9 @@ export function reviewEmailHtml(review: ReviewEmail, preview = false) {
    ${button('Open review guide', preview ? '' : review.reviewUrl)}
    <div style="text-align:left">
     ${review.notes ? `<h2 style="${heading}">What to review</h2><p style="${paragraph}">${escape(review.notes).replace(/\r?\n/g, '<br>')}</p>` : ''}
-    <h2 style="${heading}">Pages and files</h2>
-    <ol style="${small};padding-left:22px">${pages}</ol>
+    <h2 style="${heading}">${review.filesOnly ? 'Files to review' : 'Pages and files'}</h2>
+    ${pages ? `<ol style="${small};padding-left:22px">${pages}</ol>` : ''}
+    ${connectedFiles ? `<p style="${small};margin-top:12px">${escape(connectedFiles)}</p>` : ''}
     ${localFiles ? `<p style="${small};margin-top:12px">${escape(localFiles)}</p>` : ''}
     <h2 style="${heading}">How to leave feedback</h2>
     ${uploadedFiles ? `<p style="${small};margin-bottom:12px">${escape(uploadedFiles)}</p>` : ''}

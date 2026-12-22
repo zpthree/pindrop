@@ -14,7 +14,9 @@
     "test:http": "node scripts/acceptance.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/dm-sans": "^5.3.1",
     "@fontsource-variable/rubik": "^5.3.1",
+    "@fontsource/instrument-serif": "^5.2.8",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "markdown-it": "^15.0.3",
     "markdown-it-footnote": "^4.0.0",

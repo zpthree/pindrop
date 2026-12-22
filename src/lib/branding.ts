@@ -150,6 +150,7 @@ export function deriveBrandPalette(accentHex: string): BrandPalette {
  const hsl = rgbToHsl(hexToRgb(accent));
  const factor = hsl.s < 8 ? 0 : Math.min(hsl.s, 75) / 75;
  const neutralFactor = factor * 0.6;
+ const darkNeutralFactor = factor * 0.2;
  const contrast = accentContrastColor(accent);
 
  const lightSurface = '#ffffff';
@@ -157,8 +158,8 @@ export function deriveBrandPalette(accentHex: string): BrandPalette {
  const lightAccentInk = accessibleLightInk(hsl, lightSoft);
  const lightFocus = contrastRatio(accent, lightSurface) >= 3 ? accent : lightAccentInk;
 
- const darkSurface = hslHex(hsl.h, 16 * neutralFactor, 13);
- const darkSoft = hslHex(hsl.h, 30 * neutralFactor, 19);
+ const darkSurface = hslHex(hsl.h, 12 * darkNeutralFactor, 7.5);
+ const darkSoft = hslHex(hsl.h, 16 * darkNeutralFactor, 12);
  const darkAccentInk = accessibleDarkInk(hsl, darkSoft);
  const darkFocus = contrastRatio(accent, darkSurface) >= 3 ? accent : darkAccentInk;
 
@@ -180,16 +181,16 @@ export function deriveBrandPalette(accentHex: string): BrandPalette {
    '--fn-focus': lightFocus
   },
   dark: {
-   '--fn-sidebar': hslHex(hsl.h, 60 * factor, 14),
-   '--fn-sidebar-border': hslHex(hsl.h, 50 * factor, 22),
-   '--fn-canvas': hslHex(hsl.h, 16 * neutralFactor, 9),
+   '--fn-sidebar': hslHex(hsl.h, 24 * factor, 8),
+   '--fn-sidebar-border': hslHex(hsl.h, 20 * factor, 14),
+   '--fn-canvas': hslHex(hsl.h, 12 * darkNeutralFactor, 4.5),
    '--fn-surface': darkSurface,
    '--fn-soft': darkSoft,
-   '--fn-border': hslHex(hsl.h, 20 * neutralFactor, 28),
-   '--fn-ink': hslHex(hsl.h, 22 * neutralFactor, 95),
-   '--fn-body': hslHex(hsl.h, 18 * neutralFactor, 82),
-   '--fn-muted': hslHex(hsl.h, 14 * neutralFactor, 70),
-   '--fn-scroll': hslHex(hsl.h, 18 * neutralFactor, 40),
+   '--fn-border': hslHex(hsl.h, 14 * darkNeutralFactor, 20.5),
+   '--fn-ink': hslHex(hsl.h, 12 * darkNeutralFactor, 94.5),
+   '--fn-body': hslHex(hsl.h, 8 * darkNeutralFactor, 80.5),
+   '--fn-muted': hslHex(hsl.h, 6 * darkNeutralFactor, 66),
+   '--fn-scroll': hslHex(hsl.h, 10 * darkNeutralFactor, 29.5),
    '--fn-accent': accent,
    '--fn-accent-ink': darkAccentInk,
    '--fn-accent-contrast': contrast,

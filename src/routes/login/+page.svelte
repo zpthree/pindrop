@@ -1,8 +1,9 @@
 <script lang="ts">
  import '@fontsource-variable/rubik';
  import '#lib/marketing.css';
- import MarketingFooter from '#lib/MarketingFooter.svelte';
- import MarketingHeader from '#lib/MarketingHeader.svelte';
+ import BrandMark from '#lib/BrandMark.svelte';
+ import SiteFooter from '#lib/SiteFooter.svelte';
+ import ThemeSwitcher from '#lib/ThemeSwitcher.svelte';
  import MountainLandscape from '#lib/MountainLandscape.svelte';
  import {DEFAULT_BRANDING} from '#lib/branding.ts';
  import {onMount,tick} from 'svelte';
@@ -25,7 +26,7 @@
   // An email link may open in another tab. Keep the callback bound to this tab.
   const next=page.url.searchParams.get('next');
   await api('auth/request','POST',{email,next:isBrowserCallback(next)?undefined:next});
-  if(codeSent) notice='If your account is eligible, use the latest email.';
+  if(codeSent) notice=data.signup?'Use the code in the latest email.':'If your account is eligible, use the latest email.';
   email=email.trim().toLowerCase();
   loginCode='';
   codeSent=true;
@@ -59,14 +60,31 @@
 </svelte:head>
 
 <div class="marketing sign-in">
- <MarketingHeader signInPage />
+ <header class="marketing-bar dashed-divider">
+  <div class="bar-inner">
+   <a class="wordmark" href={data.siteOrigin || '/login'}><BrandMark {branding} /></a>
+   {#if !data.signup}
+    <nav aria-label="Main">
+     <a class="marketing-button outline" href="/request-access">Request access</a>
+    </nav>
+   {/if}
+  </div>
+ </header>
  <main>
   {#if codeSent}
    <h1>Check your <span class="highlight">email</span></h1>
-   <p role="status">If <strong>{email}</strong> is approved or invited, you’ll receive a six-digit code and a sign-in link.</p>
+   <p role="status">
+    {#if data.signup}We sent a six-digit code and a sign-in link to <strong>{email}</strong>.
+    {:else}If <strong>{email}</strong> is approved or invited, you’ll receive a six-digit code and a sign-in link.{/if}
+   </p>
   {:else}
-   <h1>Welcome <span class="highlight">back</span></h1>
-   <p>Sign in with an email code or a single-use link.</p>
+   {#if data.signup}
+    <h1>Welcome to <span class="highlight">{branding.appName}</span></h1>
+    <p>Verify your email to sign in or start a new team.</p>
+   {:else}
+    <h1>Welcome <span class="highlight">back</span></h1>
+    <p>Sign in with an email code or a single-use link.</p>
+   {/if}
   {/if}
 
   <div class="card">
@@ -92,14 +110,20 @@
       </label>
       <button class="marketing-button" disabled={busy}>Send sign-in code</button>
      </form>
-     <small>Use your approved or invited email address. <a href="/#request-access">Request access</a></small>
+     {#if data.signup}
+      <small>Joining a team? Use the email address on your invitation.</small>
+     {:else}
+      <small>Use your approved or invited email address. <a href="/request-access">Request access</a></small>
+     {/if}
     {/if}
     {#if notice}<p role="status">{notice}</p>{/if}
     {#if error}<p role="alert">{error}</p>{/if}
    </div>
   </div>
  </main>
- <MarketingFooter page="login" />
+ <SiteFooter>
+  <div class="appearance"><ThemeSwitcher /></div>
+ </SiteFooter>
 </div>
 
 <style>
@@ -108,6 +132,8 @@
   display:flex;
   flex-direction:column;
  }
+ .wordmark{font-size:23px;font-weight:800;letter-spacing:-.8px}
+ nav{display:flex;align-items:center;gap:20px;font-size:14px}
  main{max-width:460px;margin-block:auto;padding-block:32px;text-align:center;overflow-wrap:anywhere}
  h1{font:700 clamp(34px,9.8vw,62px)/1.06 var(--heading);letter-spacing:-.055em;margin:0}
  p{color:var(--subtle);margin:14px 0 0;text-wrap:balance}
@@ -117,7 +143,7 @@
  label{display:block;text-align:left;font-size:14px;font-weight:600}
  input{box-sizing:border-box;display:block;width:100%;margin:7px 0 18px;border:1px solid var(--fn-border);border-radius:10px;padding:12px 15px;background:var(--fn-surface);color:var(--text);font:400 16px/1.5 system-ui}
  input::placeholder{color:var(--fn-muted)}
- input:focus-visible,.options button:focus-visible{outline:3px solid var(--coral);outline-offset:3px}
+ input:focus-visible,.options button:focus-visible{outline:3px solid var(--fn-focus);outline-offset:3px}
  .marketing-button{width:100%}
  button:disabled{opacity:.6;cursor:wait}
  small{display:block;margin-top:16px;color:var(--subtle);font-size:13px;text-wrap:balance}
@@ -126,4 +152,5 @@
  .options button:enabled:hover{color:var(--fn-accent-ink)}
  .controls p{font-size:14px;color:var(--fn-success-ink)}
  .controls [role="alert"]{color:var(--fn-error-ink)}
+ .appearance{--fn-canvas:var(--page);--fn-border:var(--rule);--fn-muted:var(--subtle);--fn-accent:var(--text);--fn-accent-contrast:var(--page);display:flex}
 </style>

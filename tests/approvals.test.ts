@@ -23,12 +23,11 @@ test('changes required is an unresolved issue status in filters and OpenAPI', ()
  assert.deepEqual(reportFilter(new URLSearchParams('status=unresolved')).status, { $ne: 'resolved' });
  const { components, paths } = openApiSpec('https://example.test');
  const statuses = ['open', 'in_progress', 'changes_required', 'resolved'];
- const fields = components.schemas.Comment.properties;
- assert.equal(fields.changeRequired.type, 'boolean');
- assert.equal(fields.changeResolvedAt.format, 'date-time');
- assert.equal(fields.changeResolvedAt.nullable, true);
- assert.equal(fields.changeResolvedBy.nullable, true);
- assert.match(paths['/issues/{id}'].patch.responses['409'].description, /required approvals.*open requested changes/i);
+ const fields = components.schemas.Comment.properties as Record<string, unknown>;
+ assert.equal('changeRequired' in fields, false);
+ assert.equal('changeResolvedAt' in fields, false);
+ assert.equal('changeResolvedBy' in fields, false);
+ assert.match(paths['/issues/{id}'].patch.responses['409'].description, /required approvals/i);
  assert.deepEqual(components.schemas.Issue.properties.status.enum, statuses);
  assert.deepEqual(components.schemas.CreateIssueRequest.properties.status.enum, statuses);
  assert.deepEqual(paths['/issues/{id}'].patch.requestBody.content['application/json'].schema.properties.status.enum, statuses);
@@ -336,69 +335,44 @@ test('portal API and public /api/v1 expose and enforce issue approval requiremen
    });
   const comments = store.db.collection('comments');
   const count = () => comments.countDocuments({ reportId: issue.id });
-  const reopened = await comment('require_changes');
-  assert.equal(reopened.status, 201);
-  const root = await reopened.json();
-  assert.equal(root.body, 'Review feedback');
-  assert.equal(root.reportId, issue.id);
-  assert.equal(root.authorId, String(reviewer.user._id));
-  assert.ok(!('action' in root));
+  assert.equal((await comment('require_changes')).status, 400);
+  await store.updateReport(reviewer.user, issue.id, { status: 'changes_required' });
   const afterReopen = await store.report(issue.id);
   assert.equal(afterReopen.status, 'changes_required');
   assert.deepEqual(afterReopen.approvals, []);
 
+  const ordinaryRes = await comment(undefined);
+  assert.equal(ordinaryRes.status, 201);
+  const root = await ordinaryRes.json();
+  assert.equal(root.body, 'Review feedback');
+  assert.equal(root.reportId, issue.id);
+  assert.equal(root.authorId, String(reviewer.user._id));
+  assert.ok(!('action' in root));
+
   const reportUrl = origin + '/api/reports/' + issue.id;
-  const issueUrl = origin + '/api/v1/issues/' + issue.id;
   const changeUrl = reportUrl + '/comments/' + root._id + '/change';
   const device = await issueDevice(store, admin.user, store.organizationId);
   const deviceHeaders = { Origin: bundledExtensionOrigin, Authorization: 'Bearer ' + device.token, 'Content-Type': 'application/json' };
   assert.equal((await fetch(reportUrl, { headers: deviceHeaders })).status, 200);
-  for (const action of ['approve', 'require_changes']) {
-   const denied = await fetch(reportUrl + '/comments', {
-    method: 'POST', headers: deviceHeaders, body: JSON.stringify({ body: 'Device comment', action })
-   });
-   assert.equal(denied.status, 403);
-   assert.equal((await denied.json()).error, 'Comment actions require workspace access');
-  }
-  const markDone = (headers: HeadersInit) => fetch(changeUrl, {
-   method: 'POST', headers, body: JSON.stringify({ done: true })
+  const deniedDevice = await fetch(reportUrl + '/comments', {
+   method: 'POST', headers: deviceHeaders, body: JSON.stringify({ body: 'Device comment', action: 'approve' })
   });
-  assert.equal((await markDone(deviceHeaders)).status, 403);
+  assert.equal(deniedDevice.status, 403);
+  assert.equal((await deniedDevice.json()).error, 'Comment actions require workspace access');
+  assert.equal((await fetch(changeUrl, { method: 'POST', headers: adminHeaders, body: JSON.stringify({ done: true }) })).status, 404);
   const detail = await (await fetch(reportUrl, { headers: adminHeaders })).json();
-  assert.deepEqual(detail.requestedChanges.map((c: any) => c._id), [root._id]);
-  assert.equal(detail.requestedChanges[0].changeResolvedAt, null);
-  const blockedChanges = await fetch(issueUrl, {
-   method: 'PATCH', headers: apiHeaders, body: JSON.stringify({ status: 'resolved' })
-  });
-  assert.equal(blockedChanges.status, 409);
-  assert.equal((await blockedChanges.json()).code, 'CHANGES_REQUIRED');
-  const publicComment = async () => (await (await fetch(issueUrl, { headers: apiHeaders })).json()).comments[0];
-  const open = await publicComment();
-  assert.equal(open.changeRequired, true);
-  assert.equal(open.changeResolvedAt, null);
-  assert.equal(open.changeResolvedBy, null);
-  const completed = await markDone(adminHeaders);
-  assert.equal(completed.status, 200);
-  const result = await completed.json();
-  assert.equal(result.report.status, 'in_progress');
-  assert.ok(result.comment.changeResolvedAt);
-  const done = await publicComment();
-  assert.equal(done.changeRequired, true);
-  assert.equal(done.changeResolvedAt, result.comment.changeResolvedAt);
-  assert.equal(done.changeResolvedBy, String(admin.user._id));
+  assert.equal('requestedChanges' in detail, false);
 
   await addTeammate(store, 'other@example.test');
   const other = (await store.consumeLogin(await store.issueLogin('other@example.test'), 'admin@example.test'))!;
   const denied = await comment('approve', { ...adminHeaders, Cookie: 'feedback_session=' + other.token });
   assert.equal(denied.status, 403);
   assert.equal((await denied.json()).error, 'Only required approvers can approve this issue');
-  for (const action of ['approve', 'require_changes']) {
-   assert.equal((await comment(action, reviewerHeaders, root._id)).status, 400);
-   // Workspace session lookup excludes guest accounts, so exercise the store guard directly.
-   await assert.rejects(store.addComment({ ...reviewer.user, guest: true }, issue.id, 'Guest', { action }),
-    (error: unknown) => error instanceof Problem && error.status === 403);
-  }
-  for (const invalid of ['resolve', null, false, '']) assert.equal((await comment(invalid)).status, 400);
+  assert.equal((await comment('approve', reviewerHeaders, root._id)).status, 400);
+  // Workspace session lookup excludes guest accounts, so exercise the store guard directly.
+  await assert.rejects(store.addComment({ ...reviewer.user, guest: true }, issue.id, 'Guest', { action: 'approve' }),
+   (error: unknown) => error instanceof Problem && error.status === 403);
+  for (const invalid of ['require_changes', 'resolve', null, false, '']) assert.equal((await comment(invalid)).status, 400);
   assert.equal(await count(), 1);
   assert.deepEqual((await store.report(issue.id)).approvals, []);
 
@@ -408,14 +382,12 @@ test('portal API and public /api/v1 expose and enforce issue approval requiremen
   assert.equal((await approvedComment.json()).body, 'Review feedback');
   assert.deepEqual((await store.report(issue.id)).approvals.map(a => a.userId), [String(reviewer.user._id)]);
   assert.equal((await comment('approve', adminHeaders)).status, 201);
-  assert.equal((await comment('require_changes')).status, 201);
-  assert.equal(await count(), 4);
+  assert.equal(await count(), 3);
+  await store.updateReport(reviewer.user, issue.id, { status: 'changes_required' });
   const changed = await store.report(issue.id);
   assert.equal(changed.status, 'changes_required');
-  assert.deepEqual(changed.approvals.map(a => a.userId), [String(admin.user._id)]);
   const { activity } = await store.reportActivity(issue.id);
   assert.ok(activity.some(e => e.kind === 'status' && e.from === 'in_progress' && e.to === 'changes_required'));
-  assert.ok(activity.some(e => e.kind === 'approval' && !e.approved && e.authorId === String(reviewer.user._id)));
   assert.equal(activity.filter(e => e.kind === 'approval' && e.approved && e.authorId === String(reviewer.user._id)).length, 2);
  } finally {
   app.kill('SIGTERM');
@@ -624,7 +596,7 @@ test('serializeIssue deduplicates duplicate userId entries in approvals', () => 
  ]);
 });
 
-test('requested-change comments, status restoration, and reconciliation under concurrency', async t => {
+test('proof requested-change comments, status restoration, and reconciliation under concurrency', async t => {
  const mongo = await MongoMemoryServer.create({ binary: { downloadDir: '.data/mongodb-binaries' } });
  const client = await new MongoClient(mongo.getUri()).connect();
  const login = async (store: Store, email: string) =>
@@ -642,11 +614,11 @@ test('requested-change comments, status restoration, and reconciliation under co
   return { store, admin, members, projectId: String(project._id) };
  };
  function afterCount(store: Store, write: () => Promise<unknown>, expectZero = false) {
-  const count = store.openChangeRequestCount.bind(store);
-  store.openChangeRequestCount = async reportId => {
-   const result = await count(reportId);
+  const count = store.openProofChangeRequestCount.bind(store);
+  store.openProofChangeRequestCount = async proofId => {
+   const result = await count(proofId);
    if (expectZero) assert.equal(result, 0);
-   store.openChangeRequestCount = count;
+   store.openProofChangeRequestCount = count;
    await write();
    return result;
   };
@@ -656,152 +628,159 @@ test('requested-change comments, status restoration, and reconciliation under co
    const { store, admin, members: [alice, bob], projectId } = await initCheckout(
     'requested_changes_store', ['alice@example.test', 'bob@example.test']
    );
-   const report = await store.createReport(admin, {
-    projectId, title: 'Spacing fix', page: 'https://example.test/checkout', environment: 'staging'
+   const proof = await store.createProof(admin, {
+    projectId, title: 'Spacing fix', pages: ['https://example.test/checkout']
    });
-   const reportId = String(report._id);
-   await store.updateReport(admin, reportId, { status: 'in_progress', assigneeIds: [String(alice._id), String(bob._id)] });
+   const proofId = String(proof._id);
+   await store.updateProof(admin, proofId, { status: 'in_progress', assigneeIds: [String(alice._id), String(bob._id)] });
 
    // Two teammates request changes; status becomes changes_required and remembers in_progress.
-   const change1 = await store.addComment(alice, reportId, 'Add spacing on mobile @' + bob.username, { action: 'require_changes' });
+   const change1 = await store.addProofComment(alice, proofId, 'Add spacing on mobile @' + bob.username, { action: 'require_changes' });
    // Older mentions store only the account ID and email.
-   await store.db.collection('comments').updateOne({ _id: change1._id }, { $unset: { 'mentions.0.username': '' } });
-   const change2 = await store.addComment(bob, reportId, 'Keep promo error visible', { action: 'require_changes' });
+   await store.db.collection('proofComments').updateOne({ _id: change1._id }, { $unset: { 'mentions.0.username': '' } });
+   const change2 = await store.addProofComment(bob, proofId, 'Keep promo error visible', { action: 'require_changes' });
    assert.equal(change1.changeRequired, true);
    assert.equal(change1.changeResolvedAt, null);
-   assert.equal((await store.report(reportId)).status, 'changes_required');
-   assert.equal((await store.reportRequestedChanges(reportId)).length, 2);
+   assert.equal((await store.proof(proofId)).status, 'changes_required');
+   assert.equal((await store.proofRequestedChanges(proofId)).length, 2);
 
-   // Open requested changes block marking the issue done (resolved).
+   // Open requested changes block marking the proof done (resolved).
    await assert.rejects(
-    () => store.updateReport(admin, reportId, { status: 'resolved' }),
+    () => store.updateProof(admin, proofId, { status: 'resolved' }),
     (error: any) => error instanceof Problem && error.status === 409 && error.code === 'CHANGES_REQUIRED' && /2 open/.test(error.message)
    );
 
    // Guests and invalid booleans are rejected.
    await assert.rejects(
-    () => store.setCommentChangeState({ ...alice, guest: true }, reportId, String(change1._id), true),
+    () => store.setProofCommentChangeState({ ...alice, guest: true }, proofId, String(change1._id), true),
     (error: any) => error instanceof Problem && error.status === 403
    );
    await assert.rejects(
-    () => store.setCommentChangeState(admin, reportId, String(change1._id), 'yes'),
+    () => store.setProofCommentChangeState(admin, proofId, String(change1._id), 'yes'),
     (error: any) => error instanceof Problem && error.status === 400
    );
 
    // Any workspace participant (admin) can check off change 1; 1 item remains so status stays changes_required.
-   const afterFirst = await store.setCommentChangeState(admin, reportId, String(change1._id), true);
-   assert.ok(afterFirst.comment.changeResolvedAt);
-   assert.equal(afterFirst.comment.changeResolvedBy, String(admin._id));
-   assert.equal(afterFirst.report.status, 'changes_required');
+   const afterFirst = await store.setProofCommentChangeState(admin, proofId, String(change1._id), true);
+   assert.ok(afterFirst.changeResolvedAt);
+   assert.equal(afterFirst.changeResolvedBy, String(admin._id));
+   const proofAfterFirst = await store.proof(proofId);
+   assert.equal(proofAfterFirst.status, 'changes_required');
    assert.ok(bob.username);
-   assert.equal(afterFirst.comment.mentions[0].username, bob.username);
-   const repeated = await store.setCommentChangeState(bob, reportId, String(change1._id), true);
-   assert.equal(repeated.comment.changeResolvedBy, String(admin._id));
-   assert.deepEqual(repeated.comment.changeResolvedAt, afterFirst.comment.changeResolvedAt);
-   assert.deepEqual(repeated.report.updatedAt, afterFirst.report.updatedAt);
-   assert.equal(repeated.comment.mentions[0].username, bob.username);
+   assert.equal(afterFirst.mentions[0].username, bob.username);
+   const repeated = await store.setProofCommentChangeState(bob, proofId, String(change1._id), true);
+   assert.equal(repeated.changeResolvedBy, String(admin._id));
+   assert.deepEqual(repeated.changeResolvedAt, afterFirst.changeResolvedAt);
+   assert.deepEqual((await store.proof(proofId)).updatedAt, proofAfterFirst.updatedAt);
+   assert.equal(repeated.mentions[0].username, bob.username);
    await assert.rejects(
-    () => store.updateReport(admin, reportId, { status: 'resolved' }),
+    () => store.updateProof(admin, proofId, { status: 'resolved' }),
     (error: any) => error instanceof Problem && error.status === 409 && error.code === 'CHANGES_REQUIRED' && /1 open/.test(error.message)
    );
 
    // Checking off the last open item restores previous status (in_progress) and unblocks Done.
-   const afterSecond = await store.setCommentChangeState(alice, reportId, String(change2._id), true);
-   assert.equal(afterSecond.report.status, 'in_progress');
-   const markedDone = await store.updateReport(admin, reportId, { status: 'resolved' });
+   await store.setProofCommentChangeState(alice, proofId, String(change2._id), true);
+   assert.equal((await store.proof(proofId)).status, 'in_progress');
+   const markedDone = await store.updateProof(admin, proofId, { status: 'resolved' });
    assert.equal(markedDone.status, 'resolved');
 
-   // Reopening a checked-off item moves a Done issue back to changes_required and blocks Done again.
-   const reopenedChange = await store.setCommentChangeState(bob, reportId, String(change2._id), false);
-   assert.equal(reopenedChange.comment.changeResolvedAt, null);
-   assert.equal(reopenedChange.report.status, 'changes_required');
+   // Reopening a checked-off item moves a Done proof back to changes_required and blocks Done again.
+   const reopenedChange = await store.setProofCommentChangeState(bob, proofId, String(change2._id), false);
+   assert.equal(reopenedChange.changeResolvedAt, null);
+   assert.equal((await store.proof(proofId)).status, 'changes_required');
    await assert.rejects(
-    () => store.updateReport(admin, reportId, { status: 'resolved' }),
+    () => store.updateProof(admin, proofId, { status: 'resolved' }),
     (error: any) => error instanceof Problem && error.status === 409 && error.code === 'CHANGES_REQUIRED'
    );
 
    // Deleting the only open requested-change comment restores previous status cleanly.
-   await store.deleteComment(bob, reportId, String(change2._id));
-   assert.equal((await store.report(reportId)).status, 'resolved');
+   await store.deleteProofComment(bob, proofId, String(change2._id));
+   assert.equal((await store.proof(proofId)).status, 'resolved');
 
-   const ordinary = await store.addComment(admin, reportId, 'Looks good');
-   await assert.rejects(store.setCommentChangeState(admin, reportId, String(ordinary._id), true),
+   const ordinary = await store.addProofComment(admin, proofId, 'Looks good');
+   await assert.rejects(store.setProofCommentChangeState(admin, proofId, String(ordinary._id), true),
     (error: unknown) => error instanceof Problem && error.status === 404 && error.message === 'Requested change not found');
 
-   const toggle = (done: boolean) => store.setCommentChangeState(alice, reportId, String(change1._id), done);
+   const toggle = async (done: boolean) => {
+    await store.setProofCommentChangeState(alice, proofId, String(change1._id), done);
+    return store.proof(proofId);
+   };
    await toggle(false);
-   await store.updateReport(admin, reportId, { requiredApproverIds: [String(alice._id)] });
-   assert.equal((await toggle(true)).report.status, 'in_progress');
-   await store.setApproval(alice, reportId, true);
+   await store.updateProof(admin, proofId, { requiredApproverIds: [String(alice._id)] });
+   assert.equal((await toggle(true)).status, 'in_progress');
+   await store.setProofApproval(alice, proofId, true);
    const reopened = await toggle(false);
-   assert.deepEqual(reopened.report.approvals, []);
-   assert.equal(reopened.report.status, 'changes_required');
-   const manual = await store.updateReport(admin, reportId, { status: 'in_progress' });
+   assert.deepEqual(reopened.approvals, []);
+   assert.equal(reopened.status, 'changes_required');
+   const manual = await store.updateProof(admin, proofId, { status: 'in_progress' });
    const repeatedOpen = await toggle(false);
-   assert.equal(repeatedOpen.report.status, 'in_progress');
-   assert.deepEqual(repeatedOpen.report.updatedAt, manual.updatedAt);
-   assert.equal((await toggle(true)).report.status, 'in_progress');
+   assert.equal(repeatedOpen.status, 'in_progress');
+   assert.deepEqual(repeatedOpen.updatedAt, manual.updatedAt);
+   assert.equal((await toggle(true)).status, 'in_progress');
 
    await toggle(false);
-   await store.db.collection('reports').updateOne({ _id: report._id }, { $unset: { statusBeforeChangesRequired: '' } });
-   assert.equal((await toggle(true)).report.status, 'open');
+   await store.db.collection('proofs').updateOne({ _id: proof._id }, { $unset: { statusBeforeChangesRequired: '' } });
+   assert.equal((await toggle(true)).status, 'open');
   });
 
   await t.test('restoring status respects concurrent change requests, manual resolution and approval edits', async () => {
    const { store, admin, projectId } = await initCheckout('requested_changes_races');
    const writer = new Store(store.db);
-   const report = await store.createReport(admin, {
-    projectId, title: 'Payment', page: 'https://example.test/pay', environment: 'staging'
+   const proof = await store.createProof(admin, {
+    projectId, title: 'Payment', pages: ['https://example.test/pay']
    });
-   const id = String(report._id);
-   const request = (body: string) => writer.addComment(admin, id, body, { action: 'require_changes' });
-   const finish = (commentId: string) => store.setCommentChangeState(admin, id, commentId, true);
+   const id = String(proof._id);
+   const request = (body: string) => writer.addProofComment(admin, id, body, { action: 'require_changes' });
+   const finish = async (commentId: string) => {
+    await store.setProofCommentChangeState(admin, id, commentId, true);
+    return store.proof(id);
+   };
 
-   await store.updateReport(admin, id, { status: 'in_progress' });
+   await store.updateProof(admin, id, { status: 'in_progress' });
    const first = await request('Show card errors');
    afterCount(store, () => request('Include a retry button'));
    const interrupted = await finish(String(first._id));
-   assert.equal(interrupted.report.status, 'changes_required');
-   assert.equal(interrupted.report.statusBeforeChangesRequired, 'in_progress');
-   assert.equal(await writer.openChangeRequestCount(id), 1);
+   assert.equal(interrupted.status, 'changes_required');
+   assert.equal(interrupted.statusBeforeChangesRequired, 'in_progress');
+   assert.equal(await writer.openProofChangeRequestCount(id), 1);
 
-   const pending = (await store.reportRequestedChanges(id)).find(c => !c.changeResolvedAt)!;
-   afterCount(store, () => writer.updateReport(admin, id, { status: 'resolved' }));
-   assert.equal((await finish(String(pending._id))).report.status, 'resolved');
+   const pending = (await store.proofRequestedChanges(id)).find(c => !c.changeResolvedAt)!;
+   afterCount(store, () => writer.updateProof(admin, id, { status: 'resolved' }));
+   assert.equal((await finish(String(pending._id))).status, 'resolved');
 
    const third = await request('Review confirmation');
-   afterCount(store, () => writer.updateReport(admin, id, {
+   afterCount(store, () => writer.updateProof(admin, id, {
     assigneeIds: [String(admin._id)], requiredApproverIds: [String(admin._id)]
    }));
-   assert.equal((await finish(String(third._id))).report.status, 'in_progress');
+   assert.equal((await finish(String(third._id))).status, 'in_progress');
 
    const fourth = await request('Add receipt');
    afterCount(store, async () => {
     await request('Include tax');
-    afterCount(store, () => writer.updateReport(admin, id, { status: 'open' }));
+    afterCount(store, () => writer.updateProof(admin, id, { status: 'open' }));
    });
-   assert.equal((await finish(String(fourth._id))).report.status, 'open');
+   assert.equal((await finish(String(fourth._id))).status, 'open');
   });
 
-  await t.test('report reconciliation only undoes the version that raced with an open change', async sub => {
+  await t.test('proof reconciliation only undoes the version that raced with an open change', async sub => {
    const { store: writer, admin, members: [bob], projectId } = await initCheckout(
-    'report_reconciliation', ['bob@example.test']
+    'proof_reconciliation', ['bob@example.test']
    );
    const adminId = String(admin._id);
    const bobId = String(bob._id);
-   const reports = writer.db.collection('reports');
+   const proofs = writer.db.collection('proofs');
 
    async function setup() {
     const store = new Store(writer.db);
-    const { _id } = await store.createReport(admin, {
-     projectId, title: 'Payment', page: 'https://example.test/pay', environment: 'staging'
+    const { _id } = await store.createProof(admin, {
+     projectId, title: 'Payment', pages: ['https://example.test/pay']
     });
     const id = String(_id);
-    const raw = async () => (await reports.findOne({ _id }))!;
-    const request = () => writer.addComment(bob, id, 'Show card errors', { action: 'require_changes' });
-    // Stop at the comment insert, before addComment updates the report.
-    const insertRequest = () => writer.db.collection('comments').insertOne({
-     ...writer.scope, projectId, reportId: id, authorId: bobId, body: 'Show retry button', mentions: [],
+    const raw = async () => (await proofs.findOne({ _id }))!;
+    const request = () => writer.addProofComment(bob, id, 'Show card errors', { action: 'require_changes' });
+    // Stop at the comment insert, before addProofComment updates the proof.
+    const insertRequest = () => writer.db.collection('proofComments').insertOne({
+     ...writer.scope, projectId, proofId: id, authorId: bobId, body: 'Show retry button', mentions: [],
      createdAt: new Date(), changeRequired: true, changeResolvedAt: null, changeResolvedBy: null
     });
     return { store, id, raw, request, insertRequest, afterEmptyCount: (write: () => Promise<unknown>) => afterCount(store, write, true) };
@@ -811,55 +790,55 @@ test('requested-change comments, status restoration, and reconciliation under co
 
    await sub.test('a same-status request invalidates a pending manual resolution', async () => {
     const { store, id, raw, request, afterEmptyCount } = await setup();
-    await store.updateReport(admin, id, { status: 'changes_required' });
+    await store.updateProof(admin, id, { status: 'changes_required' });
     const before = await raw();
     afterEmptyCount(request);
-    await assert.rejects(store.updateReport(admin, id, { status: 'resolved' }), blocked);
+    await assert.rejects(store.updateProof(admin, id, { status: 'resolved' }), blocked);
     const after = await raw();
     assert.equal(after.status, 'changes_required');
     assert.equal(after.stateVersion, before.stateVersion + 1);
-    assert.equal(await writer.openChangeRequestCount(id), 1);
+    assert.equal(await writer.openProofChangeRequestCount(id), 1);
    });
 
    await sub.test('an inserted request rolls back the entire manual edit without side effects', async () => {
     const { store, id, raw, insertRequest, afterEmptyCount } = await setup();
-    await store.updateReport(admin, id, {
+    await store.updateProof(admin, id, {
      status: 'changes_required', assigneeIds: [adminId], requiredApproverIds: [adminId]
     });
-    const approved = await store.setApproval(admin, id, true);
+    const approved = await store.setProofApproval(admin, id, true);
     assert.ok(!('stateVersion' in approved));
     const before = await raw();
-    assert.equal(before.stateVersion, 2);
-    const activity = writer.db.collection('reportActivity');
-    const events = await activity.find({ reportId: id }).toArray();
+    assert.equal(before.stateVersion, 3);
+    const activity = writer.db.collection('proofActivity');
+    const events = await activity.find({ proofId: id }).toArray();
     afterEmptyCount(insertRequest);
-    await assert.rejects(store.updateReport(admin, id, {
+    await assert.rejects(store.updateProof(admin, id, {
      status: 'resolved', assigneeIds: [bobId], requiredApproverIds: []
     }), blocked);
     assert.deepEqual(await raw(), { ...before, stateVersion: before.stateVersion + 2 });
-    assert.deepEqual(await activity.find({ reportId: id }).toArray(), events);
-    assert.equal(await writer.db.collection('notifications').countDocuments({ reportId: id, kind: 'assignment' }), 0);
-    assert.equal(await writer.openChangeRequestCount(id), 1);
+    assert.deepEqual(await activity.find({ proofId: id }).toArray(), events);
+    assert.equal(await writer.openProofChangeRequestCount(id), 1);
    });
 
    await sub.test('a later manual override to the restored status survives reconciliation', async () => {
     const { store, id, raw, request } = await setup();
-    await store.updateReport(admin, id, { status: 'in_progress' });
+    await store.updateProof(admin, id, { status: 'in_progress' });
     const first = await request();
     let reads = 0;
-    store.openChangeRequestCount = async reportId => {
+    store.openProofChangeRequestCount = async proofId => {
      if (++reads === 2) {
       assert.equal((await raw()).status, 'in_progress');
       await request();
-      await writer.updateReport(admin, id, { status: 'in_progress' });
+      await writer.updateProof(admin, id, { status: 'in_progress' });
      }
-     return writer.openChangeRequestCount(reportId);
+     return writer.openProofChangeRequestCount(proofId);
     };
-    const { report } = await store.setCommentChangeState(admin, id, String(first._id), true);
-    assert.equal(report.status, 'in_progress');
+    await store.setProofCommentChangeState(admin, id, String(first._id), true);
+    const proof = await store.proof(id);
+    assert.equal(proof.status, 'in_progress');
     assert.equal((await raw()).status, 'in_progress');
-    assert.equal(await writer.openChangeRequestCount(id), 1);
-    const { activity } = await store.reportActivity(id);
+    assert.equal(await writer.openProofChangeRequestCount(id), 1);
+    const { activity } = await store.proofActivity(id);
     assert.deepEqual(activity.filter(e => e.kind === 'status').map(e => [e.from, e.to]), [
      ['open', 'in_progress'], ['in_progress', 'changes_required'], ['changes_required', 'in_progress'],
      ['in_progress', 'changes_required'], ['changes_required', 'in_progress']
@@ -868,19 +847,20 @@ test('requested-change comments, status restoration, and reconciliation under co
 
    await sub.test('undoing an approval downgrade preserves the original resolved target', async () => {
     const { store, id, request, insertRequest, afterEmptyCount } = await setup();
-    await store.updateReport(admin, id, { status: 'resolved', assigneeIds: [adminId] });
+    await store.updateProof(admin, id, { status: 'resolved', assigneeIds: [adminId] });
     const first = await request();
-    await store.updateReport(admin, id, { requiredApproverIds: [adminId] });
+    await store.updateProof(admin, id, { requiredApproverIds: [adminId] });
     afterEmptyCount(insertRequest);
-    const { report } = await store.setCommentChangeState(admin, id, String(first._id), true);
-    assert.equal(report.status, 'changes_required');
-    assert.equal(report.statusBeforeChangesRequired, 'resolved');
-    assert.deepEqual(report.approvals, []);
-    assert.ok(!('stateVersion' in report));
-    const second = (await store.reportRequestedChanges(id)).find(c => !c.changeResolvedAt)!;
-    await store.setApproval(admin, id, true);
-    const finished = await store.setCommentChangeState(admin, id, String(second._id), true);
-    assert.equal(finished.report.status, 'resolved');
+    await store.setProofCommentChangeState(admin, id, String(first._id), true);
+    const proof = await store.proof(id);
+    assert.equal(proof.status, 'changes_required');
+    assert.equal(proof.statusBeforeChangesRequired, 'resolved');
+    assert.deepEqual(proof.approvals, []);
+    assert.ok(!('stateVersion' in proof));
+    const second = (await store.proofRequestedChanges(id)).find(c => !c.changeResolvedAt)!;
+    await store.setProofApproval(admin, id, true);
+    await store.setProofCommentChangeState(admin, id, String(second._id), true);
+    assert.equal((await store.proof(id)).status, 'resolved');
    });
   });
  } finally {

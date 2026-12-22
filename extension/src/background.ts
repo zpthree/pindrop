@@ -1,8 +1,8 @@
 // Credentials stay in trusted extension contexts; never sent to content scripts.
 chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
 chrome.storage.session.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
-type Settings={reportProjectId?:string;pairedProjectId?:string|null;portal?:string;token?:string;projectId?:string;environment?:string};
-type Activation=Settings&{automatic?:boolean;page:string;visible?:boolean;pendingReport?:string;confirmFile?:boolean};
+type Settings={reportProjectId?:string;portal?:string;token?:string;projectId?:string;environment?:string};
+type Activation=Settings&{automatic?:boolean;page:string;visible?:boolean;pendingReport?:string};
 const canonical=(raw:string)=>{const u=new URL(raw);u.hash='';return u.href;};
 const contextKey=(id:number)=>'activation:'+id;
 async function settings():Promise<Settings>{return chrome.storage.local.get(['portal','token','projectId','environment']);}
@@ -104,42 +104,11 @@ async function api(path:string,method='GET',body?:unknown,bound?:Settings){
  if(!response.ok)throw new Error(data.error||'Request failed');
  return data;
 }
-async function openViewer(context:Activation){
- await verifyPairing(context);
- const viewer=await chrome.tabs.create({url:'about:blank'});
- if(!viewer.id)throw new Error('Could not open file viewer.');
- await chrome.storage.session.set({['pdf:'+viewer.id]:context});
- await chrome.tabs.update(viewer.id,{url:chrome.runtime.getURL('pdf.html')});
- return {ok:true};
-}
-async function openLocalFile(tab:chrome.tabs.Tab){
- const {s,page}=await fileContext(canonical(tab.url!));
- const latest=await chrome.tabs.get(tab.id!);
- if(!latest.url||canonical(latest.url)!==page)throw new Error('The file changed. Reopen feedback.');
- return openViewer({...s,page});
-}
-async function fileContext(expectedPage?:string,requestedProject?:string){
- const [tab]=await chrome.tabs.query({active:true,currentWindow:true});
- if(!tab?.id||!tab.url?.startsWith('file:'))throw new Error('Open the local file you want to review.');
- const page=canonical(tab.url);
- if(expectedPage&&page!==expectedPage)throw new Error('The file changed. Reopen feedback for the current file.');
- const paired=await settings();
- const projects=await api('projects','GET',undefined,paired);
- const suggested=projects.find((item:any)=>item._id===paired.projectId)||projects[0];
- const project=requestedProject?projects.find((item:any)=>item._id===requestedProject):suggested;
- if(requestedProject&&!project)throw new Error('Choose a project you can access.');
- const s={...paired,pairedProjectId:paired.projectId??null,projectId:project?._id};
- await verifyPairing(s);
- return {tab,s,page,project,projects:projectChoices(projects)};
-}
 async function activeTab(){const [tab]=await chrome.tabs.query({active:true,currentWindow:true});if(!tab?.id||!tab.url||!/^https?:/.test(tab.url))throw new Error('Open a website (HTTP or HTTPS)');return tab;}
 async function fromPage(sender:chrome.runtime.MessageSender){if(!sender.tab?.id||sender.frameId!==0)throw new Error('Top-level tab required');const tab=await chrome.tabs.get(sender.tab.id);if(!tab.url||!/^https?:/.test(tab.url))throw new Error('Unsupported page');return tab;}
 async function verifyPairing(s:Settings){
  const current=await settings();
- // Chrome drops undefined values from storage. A null home project keeps a
- // file-specific project distinct from a workspace sign-in after serialization.
- const home=s.pairedProjectId===undefined?s.projectId:s.pairedProjectId??undefined;
- if(!s.token||current.token!==s.token||current.portal!==s.portal||current.projectId!==home)throw new Error('Pairing changed; activate again');
+ if(!s.token||current.token!==s.token||current.portal!==s.portal||current.projectId!==s.projectId)throw new Error('Pairing changed; activate again');
 }
 async function activation(tab:chrome.tabs.Tab):Promise<Activation>{
  const key=contextKey(tab.id!);const s=(await chrome.storage.session.get(key))[key] as Activation|undefined;
@@ -312,21 +281,16 @@ async function performActivation(tab:chrome.tabs.Tab,environment?:string,restore
 chrome.action.onClicked.addListener(async tab=>{
  if(!tab.id)return;
  const tabId=tab.id;
- if(tab.url?.startsWith('file:')){
-  try{await openLocalFile(tab);}
-  catch(error){
-   await chrome.storage.session.set({extensionError:(error as Error).message});
-   await chrome.runtime.openOptionsPage();
-  }
+ if(!tab.url||!/^https?:/.test(tab.url)){
+  await chrome.action.setTitle?.({tabId,title:'pindrop is unavailable on this page'}).catch(()=>{});
   return;
  }
- if(tab.url===chrome.runtime.getURL('pdf.html'))return;
  try{
   await chrome.scripting.executeScript({target:{tabId},files:['content.js']});
   await chrome.tabs.sendMessage(tabId,{type:'toggle-toolbar'},{frameId:0});
  }catch{
   // Chrome restricts script injection on internal pages and the Web Store.
-  await chrome.action.setTitle({tabId,title:'pindrop is unavailable on this page'}).catch(()=>{});
+  await chrome.action.setTitle?.({tabId,title:'pindrop is unavailable on this page'}).catch(()=>{});
  }
 });
 chrome.commands.onCommand.addListener(async(command)=>{
@@ -355,73 +319,13 @@ chrome.tabs.onUpdated.addListener(async(id,change,tab)=>{
 });
 chrome.tabs.onRemoved.addListener(id=>{
  opening.delete(id);
- void chrome.storage.session.remove([contextKey(id),'pdf:'+id]);
+ void chrome.storage.session.remove(contextKey(id));
  void authTransition(async()=>{
   if((await pendingSignIn())?.tabId===id)await chrome.storage.session.remove('pendingSignIn');
  });
 });
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
  (async()=>{
-  if(message.type?.startsWith('pdf-')&&message.type!=='pdf-open'){
-   if(sender.id!==chrome.runtime.id||!sender.tab?.id||sender.url!==chrome.runtime.getURL('pdf.html'))throw new Error('PDF viewer required');
-   const s=(await chrome.storage.session.get('pdf:'+sender.tab.id))['pdf:'+sender.tab.id] as Activation|undefined;
-   if(!s)throw new Error('Reopen Review PDF from the file tab.');
-   await verifyPairing(s);
-   if(message.type==='pdf-mentions'){
-    // The authenticated search already checks the report and project in
-    // this organization. Bind its response to the viewer's exact file.
-    if(!s.projectId||message.projectId&&message.projectId!==s.projectId)throw new Error('Choose a project you can access.');
-    const result=await api('reports/'+encodeURIComponent(message.id)+'/mentions','POST',{query:message.query,after:message.after},s);
-    if(result.report.page!==s.page||result.report.projectId!==s.projectId)throw new Error('Feedback belongs to another file.');
-    return result;
-   }
-   const projects=await api('projects','GET',undefined,s);
-   if(message.type==='pdf-create-project'){
-    const account=await api('me','GET',undefined,s);
-    if(account.user?.role!=='admin')throw new Error('Only admins can create projects.');
-    return api('projects','POST',{name:message.name},s);
-   }
-   if(message.type==='pdf-context'){
-    const account=await api('me','GET',undefined,s);
-    const projectId=message.projectId||s.projectId;
-    const project=projects.find((item:any)=>item._id===projectId);
-    if(projectId&&!project)throw new Error('Choose a project you can access.');
-    const reports=project
-     ?await allReports({page:s.page,projectId:project._id},s):[];
-    if(projectId!==s.projectId){
-     await verifyPairing(s);
-     s.projectId=projectId;delete s.pendingReport;
-     await chrome.storage.session.set({['pdf:'+sender.tab.id]:s});
-    }
-    return {page:s.page,projectId:projectId||'',projectName:project?.name||'',projects:projectChoices(projects),
-     canCreateProjects:account.user?.role==='admin',reports,pendingReport:s.pendingReport,confirmFile:s.confirmFile,profileBase:portal+'/users/'};
-   }
-   if(!projects.some((item:any)=>item._id===s.projectId)||message.projectId&&message.projectId!==s.projectId)
-    throw new Error('Choose a project you can access.');
-   if(message.type==='pdf-note'){
-    return api('reports','POST',{projectId:s.projectId,page:s.page,environment:s.environment||'production',title:message.title,description:message.description},s);
-   }
-   if(message.type==='pdf-create'){
-    if(!message.pdfPin||!message.screenshot)throw new Error('Place a pin on the PDF first.');
-    const {x,y,width,height}=message.pdfPin;
-    return api('reports','POST',{projectId:s.projectId,page:s.page,environment:s.environment||'production',title:message.title,description:message.description,pdfPin:message.pdfPin,screenshot:message.screenshot,screenshotPin:{x,y,width,height}},s);
-   }
-   if(message.type==='pdf-detail'||message.type==='pdf-comment'||message.type==='pdf-update-screenshot'){
-    const path='reports/'+encodeURIComponent(message.id);
-    const detail=await api(path,'GET',undefined,s);
-    if(detail.report.page!==s.page||detail.report.projectId!==s.projectId)throw new Error('Feedback belongs to another file.');
-    if(message.type==='pdf-update-screenshot'){
-     const pin=detail.report.pdfPin;
-     if(!pin||pin.pageNumber!==message.pageNumber||!message.documentId)throw new Error('Open the pinned PDF page first.');
-     // The old coordinates only apply to the exact version that was pinned.
-     const {x,y,width,height}=pin;
-     const screenshotPin=pin.documentId===message.documentId?{x,y,width,height}:undefined;
-     return api(path+'/screenshot','POST',{screenshot:message.screenshot,screenshotPin},s);
-    }
-    return message.type==='pdf-comment'?api(path+'/comments','POST',{body:message.body},s):detail;
-   }
-   throw new Error('Unknown PDF request');
-  }
   if(message.type==='open-settings'&&sender.id===chrome.runtime.id&&sender.tab?.id&&sender.frameId===0){
    await chrome.runtime.openOptionsPage();return {ok:true};
   }
@@ -469,29 +373,12 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   }
   // Keep the older popup message contract for installed clients and their saved hideBubble preference.
   if(trusted){
-   if(message.type==='pdf-open'){
-    const {s,page,project}=await fileContext(message.expectedPage,message.projectId);
-    if(!project)throw new Error('Choose a project for this PDF.');
-    return openViewer({...s,page});
-   }
-   if(message.type==='file-feedback'||message.type==='file-create'){
-    const {s,page,project,projects,tab}=await fileContext(message.expectedPage,message.projectId);
-    if(message.type==='file-create'){
-     if(!project)throw new Error('Choose a project for this file.');
-     if(typeof message.expectedPage!=='string'||message.expectedPage!==page)throw new Error('Reopen feedback for this file.');
-     const latest=await chrome.tabs.get(tab.id!);if(!latest.url||canonical(latest.url)!==page)throw new Error('The file changed. Reopen feedback.');
-     await verifyPairing(s);
-     return api('reports','POST',{projectId:s.projectId,page,environment:s.environment||'production',title:message.title,description:message.description},s);
-    }
-    return {page,projects,projectId:project?._id||'',projectName:project?.name||'',reports:project?await allReports({page,projectId:project._id},s):[]};
-   }
    if(message.type==='settings'){
     const s=await settings();let current:Activation|undefined;
-    const [selectedTab]=await chrome.tabs.query({active:true,currentWindow:true});const filePage=selectedTab?.url?.startsWith('file:')?canonical(selectedTab.url):'';
     try{const tab=await activeTab();const stored=(await chrome.storage.session.get(contextKey(tab.id!)))[contextKey(tab.id!)] as Activation|undefined;
      if(stored&&new URL(stored.page).origin===new URL(tab.url!).origin){await verifyPairing(stored);current=stored;}
     }catch{}
-    return {filePage,environment:current?.environment||s.environment,paired:!!s.token,activated:!!current,visible:!!current?.visible,error:(await chrome.storage.session.get('extensionError')).extensionError||''};
+    return {environment:current?.environment||s.environment,paired:!!s.token,activated:!!current,visible:!!current?.visible,error:(await chrome.storage.session.get('extensionError')).extensionError||''};
    }
    if(message.type==='toggle'){
     const tab=await activeTab();const key=contextKey(tab.id!);const stored=(await chrome.storage.session.get(key))[key] as Activation|undefined;
@@ -553,7 +440,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
    if(latest?.page===s.page&&latest.token===s.token)await chrome.storage.session.set({[contextKey(tab.id!)]:{...latest,reportProjectId:projectId}});
    return report;
   }
-  if(['detail','comment','status','navigate','mentions','update-screenshot'].includes(message.type)){
+  if(['detail','comment','react','status','navigate','mentions','update-screenshot'].includes(message.type)){
    // activation() already verified this tab and its current pairing.
    const path='reports/'+encodeURIComponent(message.id);
    const detail=message.type==='mentions'?await api(path+'/mentions','POST',{query:message.query,after:message.after},s):await api(path,'GET',undefined,s);
@@ -570,27 +457,9 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
    if(message.type==='mentions'&&detail.report.projectId!==(s.reportProjectId||s.projectId))throw new Error('Feedback belongs to another project.');
    if(message.type==='detail'||message.type==='mentions')return detail;
    if(message.type==='comment')return api('reports/'+encodeURIComponent(message.id)+'/comments','POST',{body:message.body},s);
+   if(message.type==='react')return api(path+'/comments/'+encodeURIComponent(message.commentId)+'/reactions','POST',{reaction:message.reaction,active:message.active},s);
    return api('reports/'+encodeURIComponent(message.id),'PATCH',{status:message.status},s);
   }
   throw new Error('Unknown extension request');
  })().then(respond).catch(error=>respond({error:error.message}));return true;
-});
-
-// Only the paired portal may request a viewer; resolve file and project from the API.
-chrome.runtime.onMessageExternal.addListener((message,sender,respond)=>{
- (async()=>{
-  const paired=await settings();
-  if(!paired.portal||!sender.url||sender.frameId!==0||new URL(sender.url).origin!==new URL(paired.portal).origin)throw new Error('Open feedback from your paired pindrop portal.');
-  if(message.type!=='open-pdf-feedback'||typeof message.id!=='string'||!/^[a-f0-9]{24}$/i.test(message.id))throw new Error('Invalid PDF feedback request.');
-  await verifyPairing(paired);
-  const {report}=await api('reports/'+message.id,'GET',undefined,paired);
-  if(!report||!report.page?.startsWith('file:')||!new URL(report.page).pathname.toLowerCase().endsWith('.pdf'))throw new Error('This feedback is not on a local PDF.');
-  const projects=await api('projects','GET',undefined,paired);
-  const project=projects.find((item:any)=>item._id===report.projectId);
-  if(!project)throw new Error('This project is no longer accessible.');
-  // A portal link can refer to someone else's local path. Ask before reading an unfamiliar file.
-  const s={...paired,pairedProjectId:paired.projectId??null,projectId:project._id,page:report.page,pendingReport:report._id,confirmFile:true};
-  return openViewer(s);
- })().then(respond).catch(error=>respond({error:error.message}));
- return true;
 });

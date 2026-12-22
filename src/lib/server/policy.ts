@@ -1,3 +1,5 @@
+import { MAX_SYNC_ENTRIES, SHA256_RE, normalizeRelativePath, type FilePin, type ProjectFileMeta, type SyncFileEntry } from '../file-feedback.js';
+
 export function allowedEmail(email: string, domains: string) {
  let value:string;try{value=normalizeEmail(email);}catch{return false;}
  return domains.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean).includes(value.split('@')[1]);
@@ -19,7 +21,7 @@ export function strictOrigin(value:unknown):string {
 }
 function pinDimensions({x,y,width,height}:any){
  if(width===undefined&&height===undefined)return {};
- if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0||x+width>1||y+height>1)throw new Problem(400,'Invalid selection bounds');
+ if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0||width>1-x||height>1-y)throw new Problem(400,'Invalid selection bounds');
  return {width,height};
 }
 export function pinInput(value:any) {
@@ -38,11 +40,68 @@ export function screenshotPinInput(value:any){
  if(!value||typeof value.x!=='number'||typeof value.y!=='number'||!Number.isFinite(value.x)||!Number.isFinite(value.y)||value.x<0||value.x>1||value.y<0||value.y>1)throw new Problem(400,'Invalid screenshot pin position');
  return {x:value.x,y:value.y,...pinDimensions(value)};
 }
+export function filePinInput(value:any):FilePin|null{
+ if(value===undefined||value===null)return null;
+ if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Invalid file pin');
+ const base=screenshotPinInput(value);
+ const result:FilePin={...base};
+ if(value.pageNumber!==undefined&&value.pageNumber!==null){
+  if(!Number.isSafeInteger(value.pageNumber)||value.pageNumber<1||value.pageNumber>100000)throw new Problem(400,'Invalid page number');
+  result.pageNumber=value.pageNumber;
+ }
+ if(value.timestamp!==undefined&&value.timestamp!==null){
+  if(typeof value.timestamp!=='number'||!Number.isFinite(value.timestamp)||value.timestamp<0||value.timestamp>86400*7)throw new Problem(400,'Invalid timestamp');
+  result.timestamp=value.timestamp;
+ }
+ return result;
+}
+export function fileMetaInput(value:unknown):ProjectFileMeta|undefined{
+ if(value===undefined||value===null)return undefined;
+ if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Invalid file metadata');
+ const input=value as Record<string,unknown>;
+ const result:ProjectFileMeta={};
+ if(input.width!==undefined&&input.width!==null){
+  if(typeof input.width!=='number'||!Number.isInteger(input.width)||input.width<1||input.width>100000)throw new Problem(400,'Invalid image width');
+  result.width=input.width;
+ }
+ if(input.height!==undefined&&input.height!==null){
+  if(typeof input.height!=='number'||!Number.isInteger(input.height)||input.height<1||input.height>100000)throw new Problem(400,'Invalid image height');
+  result.height=input.height;
+ }
+ if(input.pageCount!==undefined&&input.pageCount!==null){
+  if(typeof input.pageCount!=='number'||!Number.isInteger(input.pageCount)||input.pageCount<1||input.pageCount>100000)throw new Problem(400,'Invalid page count');
+  result.pageCount=input.pageCount;
+ }
+ if(input.duration!==undefined&&input.duration!==null){
+  if(typeof input.duration!=='number'||!Number.isFinite(input.duration)||input.duration<0||input.duration>86400*7)throw new Problem(400,'Invalid duration');
+  result.duration=input.duration;
+ }
+ return Object.keys(result).length?result:undefined;
+}
+export function fileSyncEntriesInput(value:unknown):SyncFileEntry[]{
+ if(!Array.isArray(value))throw new Problem(400,'entries must be an array');
+ if(value.length>MAX_SYNC_ENTRIES)throw new Problem(400,`A folder sync supports up to ${MAX_SYNC_ENTRIES} files`);
+ const byPath=new Map<string,SyncFileEntry>();
+ for(const raw of value){
+  if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new Problem(400,'Invalid file entry');
+  const item=raw as Record<string,unknown>;
+  let relativePath:string;
+  try{relativePath=normalizeRelativePath(item.relativePath);}
+  catch(cause){throw new Problem(400,(cause as Error).message||'Invalid relative file path');}
+  if(typeof item.fingerprint!=='string'||!SHA256_RE.test(item.fingerprint))throw new Problem(400,`Invalid fingerprint for ${relativePath}`);
+  if(typeof item.size!=='number'||!Number.isSafeInteger(item.size)||item.size<0)throw new Problem(400,`Invalid size for ${relativePath}`);
+  if(typeof item.lastModified!=='number'||!Number.isFinite(item.lastModified)||item.lastModified<0)throw new Problem(400,`Invalid lastModified for ${relativePath}`);
+  const mimeType=typeof item.mimeType==='string'&&item.mimeType.trim()?textInput(item.mimeType,'MIME type',120):undefined;
+  const meta=fileMetaInput(item.meta);
+  byPath.set(relativePath,{relativePath,mimeType,size:item.size,lastModified:Math.trunc(item.lastModified),fingerprint:item.fingerprint,...(meta?{meta}:{})});
+ }
+ return [...byPath.values()];
+}
 export function requireAdmin(user:{role:string}) {if(user.role!=='admin')throw new Problem(403,'Admin role required');}
 export const statuses=['open','in_progress','changes_required','resolved'] as const;
 export type IssueStatus=(typeof statuses)[number];
 export function isStatus(value:unknown):value is IssueStatus{return typeof value==='string'&&(statuses as readonly string[]).includes(value);}
-export type FeedbackView={projectId:string;status:string;assigneeId:string;q:string;environment:string};
+export type FeedbackView={projectId:string;status:string;assigneeId:string;q:string};
 export function feedbackViewInput(value:unknown):FeedbackView|null{
  if(value===undefined||value===null)return null;
  if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Invalid feedback view');
@@ -55,15 +114,14 @@ export function feedbackViewInput(value:unknown):FeedbackView|null{
  const projectId=optionalField(input.projectId,'projectId',100);
  const assigneeId=optionalField(input.assigneeId,'assigneeId',100);
  const q=optionalField(input.q,'search',200);
- const environment=optionalField(input.environment,'environment',100);
  const rawStatus=optionalField(input.status,'status',32);
  let status='';
  if(rawStatus&&rawStatus!=='unresolved'){
   if(rawStatus!=='all'&&!isStatus(rawStatus))throw new Problem(400,'Invalid status');
   status=rawStatus;
  }
- if(!projectId&&!status&&!assigneeId&&!q&&!environment)return null;
- return {projectId,status,assigneeId,q,environment};
+ if(!projectId&&!status&&!assigneeId&&!q)return null;
+ return {projectId,status,assigneeId,q};
 }
 export const apiKeyScopes=['issues:read','issues:write'] as const;
 export type ApiKeyScope=(typeof apiKeyScopes)[number];
@@ -120,6 +178,11 @@ export function reportFilter(params:URLSearchParams) {
  }
  if(params.get('page'))result.page=canonicalPage(params.get('page'));
  if(params.get('origin')){const origin=strictOrigin(params.get('origin'));result.$and=[{page:{$regex:'^'+origin.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'/'}}];}
+ if(params.get('fileId')){
+  const fileId=textInput(params.get('fileId'),'fileId',24);
+  if(!/^[a-f0-9]{24}$/.test(fileId))throw new Problem(400,'Invalid fileId');
+  result['fileFeedback.fileId']=fileId;
+ }
  const query=params.get('q')?.trim();
  if(query)result.title={$regex:textInput(query,'search',200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),$options:'i'};
  return result;

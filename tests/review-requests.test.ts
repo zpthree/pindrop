@@ -124,8 +124,8 @@ test('review emails validate pages, capture separate deliveries and provide revo
   const content=origin+'/files/'+uploaded.id+'/content';
   assert.equal((await fetch(content)).status,401);
   const viewer=await (await fetch(uploaded.page,{headers:{Cookie:'feedback_session='+admin.token}})).text();
-  const account=viewer.match(/name="account" value="([^"]+)"/)?.[1];
-  assert.equal(account,admin.user._id+':'+store.organizationId);
+  assert.doesNotMatch(viewer,/<input[^>]*name="account"/);
+  const account=admin.user._id+':'+store.organizationId;
   await addTeammate(store,'replacement@example.test');
   const replacement=(await store.consumeLogin(await store.issueLogin('replacement@example.test'),'admin@example.test'))!;
   const postFile=(token:string,title:string)=>fetch(uploaded.page,{method:'POST',headers:{Origin:origin,Cookie:'feedback_session='+token},body:new URLSearchParams({account,title})});
@@ -256,6 +256,12 @@ test('review emails validate pages, capture separate deliveries and provide revo
 });
 
 test('reviewPageHref, reviewEmailText, and reviewEmailHtml handle edge cases consistently',()=>{
+ const shared={projectName:'Design',pages:[],notes:'',reviewUrl:'https://app.test/join/guide',expiresAt:null,filesOnly:true,connectedFiles:true};
+ for(const message of [reviewEmailText(shared),reviewEmailHtml(shared),reviewEmailHtml(shared,true)]){
+  assert.match(message,/appear automatically.*browser already has access.*shared drive/);
+  assert.match(message,/never uploaded/);
+  assert.doesNotMatch(message,/\[Page URL\]|<ol[^>]*><\/ol>|(?:select|choose) (?:a folder|files)/i);
+ }
  assert.equal(reviewPageHref('https://site.test/page','alex+1@example.test',true),'https://site.test/page#fieldnotes-email=alex%2B1%40example.test');
  assert.equal(reviewPageHref('https://site.test/page','  Alex@Example.Test ',true),'https://site.test/page#fieldnotes-email=alex%40example.test');
  assert.equal(reviewPageHref('https://site.test/page','   ',true),'https://site.test/page');

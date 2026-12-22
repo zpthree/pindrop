@@ -110,7 +110,7 @@
    <fieldset>
     <legend>Allow this app to</legend>
     <label class="visitor-toggle"><input type="checkbox" bind:checked={read} /> Read issues, comments and screenshots</label>
-    <label class="visitor-toggle"><input type="checkbox" bind:checked={write} /> Create issues and post comments as you</label>
+    <label class="visitor-toggle"><input type="checkbox" bind:checked={write} /> Create issues, update screenshots, and post comments as you</label>
    </fieldset>
    {#if write && !read && projectId === 'all'}
     <small>Choose one project to let the app post without asking you for a project ID.</small>

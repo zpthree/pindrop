@@ -124,7 +124,7 @@ const handler:RequestHandler=async(event)=>{
   return json({
    error:known?error.message:'Service unavailable; check private server configuration',
    code:known?(error.code||defaultErrorCode(status)):'SERVICE_UNAVAILABLE'
-  },{status,headers});
+  },{status,headers:status===413?{...headers,Connection:'close'}:headers});
  }
 };
 

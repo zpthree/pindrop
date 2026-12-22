@@ -38,7 +38,7 @@ try {
  page.on('pageerror',error=>errors.push(error.message));
  const click = name => page.getByRole('button',{name,exact:true}).click();
  const fits = async () => assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth));
- const checkDivider = async selector => {
+ const checkDivider = async (selector, expectedWidth) => {
   const divider = await page.locator(selector).evaluate(element => {
    const rule = element.tagName === 'HR';
    const style = getComputedStyle(element, rule ? null : '::after');
@@ -50,7 +50,7 @@ try {
     pattern: style.backgroundImage
    };
   });
-  assert.equal(divider.width, divider.expectedWidth);
+  assert.equal(divider.width, expectedWidth ?? divider.expectedWidth);
   assert.equal(divider.height, '1.5px');
   if (selector.startsWith('header') || selector.startsWith('footer')) assert.equal(divider.edge, '0px');
   assert.match(divider.pattern, /repeating-linear-gradient.*10px.*16px/);
@@ -68,15 +68,15 @@ try {
   await button.hover();
   assert.deepEqual(await styles(), [outline ? ink : accent, paper, 'none', '6px']);
  };
- const checkFooter = async () => {
-  await checkDivider('footer.marketing-bar');
+ const checkFooter = async (home = false) => {
+  if (!home) await checkDivider('footer.marketing-bar');
   const footer = page.locator('footer .bar-inner');
   assert.equal(await footer.locator('a[href="https://zachpatrick.com/"]').innerText(),'Zach Patrick');
   const {x, width} = await footer.boundingBox();
   const {viewport, expected} = await page.evaluate(() => {
    const probe = document.createElement('div');
    probe.style.cssText = 'width:var(--shell-max-width);max-width:calc(100% - 2 * var(--gutter))';
-   document.body.appendChild(probe);
+   (document.querySelector('.landing') || document.body).appendChild(probe);
    const expected = probe.getBoundingClientRect().width;
    probe.remove();
    return {viewport:document.documentElement.clientWidth, expected};
@@ -84,9 +84,9 @@ try {
   assert.ok(Math.abs(width - expected) < 1 && Math.abs(x - (viewport - expected) / 2) < 1);
   return {x, width};
  };
- const checkMarketing = async () => {
-  await checkDivider('header.marketing-bar');
-  await checkFooter();
+ const checkMarketing = async (home = false) => {
+  if (!home) await checkDivider('header.marketing-bar');
+  await checkFooter(home);
   assert.equal(await page.locator('header a[href="/#how"]').count(), 1);
   assert.equal(await page.locator('header .wordmark').getAttribute('href'), '/');
  };
@@ -107,9 +107,9 @@ try {
     }
    };
    matches('.marketing', 'backgroundColor', '--fn-canvas');
-   matches('.marketing-bar', 'backgroundImage', '--fn-border', '::after');
-   matches('.sign-in .card, .sign-in input', 'backgroundColor', '--fn-surface');
-   matches('.chrome span, .marketing-button:not(.outline, #request-access button)', 'backgroundColor', '--fn-soft');
+   matches('.marketing:not(.landing) .marketing-bar', 'backgroundImage', '--fn-border', '::after');
+   matches('.sign-in .card, .sign-in input, .landing .inbox, #request-access label', 'backgroundColor', '--fn-surface');
+   matches('.marketing:not(.landing) .marketing-button:not(.outline)', 'backgroundColor', '--fn-soft');
   });
   await page.emulateMedia({colorScheme:'light',reducedMotion:'no-preference'});
  };
@@ -139,32 +139,100 @@ try {
   getComputedStyle(heading).fontFamily.includes('Rubik') && document.fonts.check('600 34px "Rubik Variable"'))));
  assert.ok(await page.locator('h1').evaluate(title => [title,...title.querySelectorAll('*')].every(element =>
   getComputedStyle(element).fontStyle==='normal' && getComputedStyle(element).color===getComputedStyle(title).color)));
- for (const width of [1440, 1024, 851, 850, 600, 390, 320]) {
+ assert.equal(await page.locator('h1 .highlight').textContent(),'where it matters.');
+ const homeSignIn = page.locator('header').getByRole('link',{name:'Sign in',exact:true});
+ const repository = page.locator('header').getByRole('link',{name:'GitHub repository'});
+ const preview = page.getByRole('region',{name:'Interactive sample website with feedback pins'});
+ const inbox = page.getByRole('group',{name:'Interactive sample inbox'});
+ const pdf = page.getByRole('group',{name:'Interactive sample PDF review'});
+ const previousPage = pdf.getByRole('button',{name:'Previous PDF page'});
+ const nextPage = pdf.getByRole('button',{name:'Next PDF page'});
+ await preview.getByRole('img',{name:/Joe's Fruit Market/}).waitFor();
+ assert.equal(await preview.locator('#sample-note strong').textContent(),'Jerry');
+ assert.equal(await preview.locator('#sample-note p').textContent(),'can we not use AI slop on our company landing page?');
+ await inbox.getByText("Joe's Fruit Market").waitFor();
+ await pdf.getByRole('img',{name:/Joe's Fruit Market/}).waitFor();
+ assert.deepEqual(await inbox.getByRole('img').evaluateAll(images=>images.map(image=>image.alt)),[
+  'Assigned to Elaine','Assigned to Jerry','Assigned to George'
+ ]);
+ assert.equal(await preview.getByRole('button').count(),2);
+ assert.equal(await homeSignIn.getAttribute('href'),'/login');
+ assert.equal(await repository.getAttribute('href'),'https://github.com/zpthree/usepindrop.com');
+ for (const width of [1440, 1024, 851, 850, 701, 700, 600, 390, 320]) {
   await page.setViewportSize({width,height:900});
   await fits();
-  await checkMarketing();
-  for (const number of [2,3,1]) {
-   const pin=page.getByRole('button',{name:'Show feedback '+number});
+  await checkMarketing(true);
+  await checkDivider('main > hr',await page.locator('#how').evaluate(section=>section.clientWidth));
+  assert.ok(await homeSignIn.isVisible());
+  assert.ok(await repository.isVisible());
+  assert.equal(await page.locator('header a[href="#file-reviews"]').isVisible(),width>700);
+  assert.equal(await page.locator('header a[href="#chrome-extension"]').isVisible(),width>700);
+  for (const number of [2,1]) {
+   const pin=preview.getByRole('button',{name:new RegExp('Read note '+number)});
    await pin.click();
-   const bubble=page.locator('#sample-note');
-   assert.equal(await bubble.locator('.status-tag').textContent(), ['Open','Done','In progress'][number-1]);
-   assert.equal(await bubble.getAttribute('data-pin'),String(number));
-   assert.match(await bubble.innerText(),new RegExp('#'+number));
+   const bubble=preview.locator('#sample-note .note');
+   assert.equal(await pin.getAttribute('aria-pressed'),'true');
+   assert.equal(await bubble.locator('strong').textContent(),number===1 ? 'Jerry' : 'Elaine');
+   assert.match(await bubble.innerText(),number===1 ? /AI slop/ : /Shop produce/);
    const box=await bubble.boundingBox();
    const frame=await page.locator('.art').boundingBox();
+   if(number===2){
+    const shop=await preview.getByText('Shop now',{exact:true}).boundingBox();
+    const marker=await pin.boundingBox();
+    assert.ok(shop.x+shop.width<=marker.x && shop.y+shop.height<=box.y, 'Shop now is covered at '+width);
+   }
    assert.ok(box.x>=frame.x && box.y>=frame.y && box.x+box.width<=frame.x+frame.width && box.y+box.height<=frame.y+frame.height);
    for(const button of await page.locator('.art button').all()){
     const rect=await button.boundingBox();
     const dx=Math.max(box.x-rect.x-rect.width,rect.x-box.x-box.width,0);
     const dy=Math.max(box.y-rect.y-rect.height,rect.y-box.y-box.height,0);
     assert.ok(dx>0 || dy>0, 'bubble covers a pin at '+width);
-    if(await button.getAttribute('aria-pressed')==='true')assert.ok(Math.hypot(dx,dy)<24,'bubble too far from pin '+number+' at '+width);
+    if(await button.getAttribute('aria-pressed')==='true')assert.ok(Math.hypot(dx,dy)<frame.width*.12,'bubble too far from pin '+number+' at '+width);
    }
   }
  }
+ await preview.getByRole('button',{name:/Read note 1/}).click();
+ assert.equal(await preview.locator('#sample-note').innerText(),'');
+ for (const width of [320,701,1280]) {
+  await page.setViewportSize({width,height:900});
+  const comment = pdf.locator('#file-comment');
+  assert.ok(await previousPage.isDisabled());
+  assert.equal(await comment.locator('strong').textContent(),'George');
+  assert.match(await comment.innerText(),/Navel oranges/);
+  const headlinePin = pdf.getByRole('button',{name:'Comment 1 on the headline'});
+  await headlinePin.click();
+  assert.ok(await comment.isHidden());
+  await nextPage.click();
+  assert.ok(await nextPage.isDisabled());
+  assert.equal(await comment.locator('strong').textContent(),'Kramer');
+  assert.ok(await pdf.getByRole('img',{name:/Page 2 of 2.*Cherries/}).isVisible());
+  assert.equal(await pdf.getByRole('button',{name:'Comment 2 on the price'}).getAttribute('aria-expanded'),'true');
+  assert.match(await comment.innerText(),/sale price/);
+  await previousPage.click();
+  assert.equal(await headlinePin.getAttribute('aria-expanded'),'true');
+  assert.match(await comment.innerText(),/Navel oranges/);
+ }
+ const statuses = inbox.getByRole('button');
+ assert.deepEqual(await statuses.allTextContents(),['Open','In progress','Done']);
+ for (const [i,status] of ['Open','In progress','Done'].entries()) {
+  const control = statuses.nth(i);
+  await control.click();
+  assert.equal(await control.textContent(),status==='Done' ? 'Open' : 'Done');
+  await control.click();
+  assert.equal(await control.textContent(),status);
+ }
+ await page.setViewportSize({width:1280,height:900});
+ for (const [link,id] of [['How it works','how'],['File reviews','file-reviews'],['Chrome extension','chrome-extension'],['Request access','request-access']]) {
+  await page.getByRole('link',{name:link,exact:true}).click();
+  await page.waitForURL(origin+'/#'+id);
+  assert.ok(await page.locator('#'+id).evaluate(el=>{
+   const {top,bottom}=el.getBoundingClientRect();
+   return top<innerHeight && bottom>0;
+  }), id+' is visible after following its link');
+ }
+ assert.match(await page.getByRole('link',{name:'Add to Chrome'}).getAttribute('href'),/^https:\/\/chromewebstore\.google\.com\/detail\//);
+ assert.equal(await page.locator('#request-access form').evaluate(form=>form.checkValidity()),false);
  await checkDarkPalette();
- await checkButton('header .marketing-button', true);
- await checkButton('main a.marketing-button[href="/login"]');
  for (const title of ['Privacy Policy','Terms and Conditions']) {
   await page.locator('footer').getByRole('link',{name:title}).click();
   await page.getByRole('heading',{name:title,exact:true}).waitFor();
@@ -237,7 +305,7 @@ try {
  await click('Request access');
  await page.getByText(/Request received/).waitFor();
  assert.equal(messages.at(-1).To[0].Email,'admin@shared.test');
- await page.getByRole('link',{name:'Sign in to pindrop'}).click();
+ await homeSignIn.click();
  await page.waitForURL(origin+'/login');
  await page.getByLabel('Email address').waitFor();
  await checkDarkPalette();
@@ -327,7 +395,7 @@ try {
  assert.equal(await menu.count(),0);
  await click('Preview');
  await page.locator('.preview a.mention').filter({hasText:'@guest@example.test'}).waitFor();
- await click('Post comment');
+ await click('Comment');
  await composer.waitFor();
  await page.locator('a.mention').filter({hasText:'@guest@example.test'}).waitFor();
  const edit=page.getByRole('button',{name:'Edit comment'});
@@ -468,7 +536,7 @@ try {
  await page.getByRole('link',{name:'Projects',exact:true}).click();
  await page.waitForURL(origin+'/projects');
  await page.goto(origin,{waitUntil:'networkidle'});
- await page.getByRole('link',{name:'Sign in to pindrop'}).click();
+ await homeSignIn.click();
  await page.waitForURL(origin+'/inbox');
  assert.ok(await session()===originalSession, 'navigating through Organizations must keep the session');
  assert.equal(messages.length,2);

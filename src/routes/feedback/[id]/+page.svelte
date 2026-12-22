@@ -590,7 +590,7 @@
         <input id="comment-email" bind:this={commentEmailInput} type="email" bind:value={email} required={data.requireEmail} maxlength="254" autocomplete="email" placeholder="you@example.com" disabled={commentBusy} oninvalid={()=>{emailCollapsed=false;}} oninput={(event)=>{clearEmailValidity();rememberContact(event.currentTarget.value);}}/>
        </div>
        {#if commentError}<p class="error" role="alert">{commentError}</p>{/if}
-       <button type="submit" disabled={commentBusy||!commentBody.trim()}>{commentBusy?'Posting…':replyingTo?'Post reply':'Post comment'}</button>
+       <button type="submit" disabled={commentBusy||!commentBody.trim()}>{commentBusy?'Posting…':replyingTo?'Post reply':'Comment'}</button>
       </form>
      {/if}
     </div>
@@ -833,10 +833,15 @@
  .reply-btn{padding:3px 8px;border-radius:6px;background:var(--fn-soft);color:var(--fn-accent-ink);font-size:12px;flex:none}
  .reply-btn[aria-pressed=true]{background:var(--fn-accent);color:var(--fn-accent-contrast,white)}
  .comment-body{color:var(--fn-ink);font-size:13.5px;overflow-wrap:anywhere}
+@supports (color: contrast-color(red)){.comment-body{color:contrast-color(var(--fn-surface))}}
  .deleted-comment{margin:0;font-size:12px;color:var(--fn-muted);font-style:italic}
  .empty-thread{margin:6px 0 0;font-size:13px}
  .comment-form{margin-top:16px;padding-top:14px;border-top:1px solid var(--fn-border)}
  .comment-form label:not(.field-label-inline){margin:12px 0}
+ .comment-form textarea{transition:border-color .15s ease,box-shadow .15s ease}
+ .comment-form textarea:focus {outline:2px solid var(--fn-ink);outline-offset:2px}
+@media (forced-colors: active) { .comment-form textarea:focus {outline-color:Highlight} }
+ @media(prefers-reduced-motion:reduce){.comment-form textarea{transition:none}}
  .replying-banner{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:7px;background:var(--fn-soft);font-size:12.5px;color:var(--fn-ink)}
  .cancel-reply{padding:4px 8px;border-radius:6px;background:transparent;color:var(--fn-accent-ink);font-size:12px}
  .proof-banner{margin:0 0 14px;padding:12px;border:1px solid var(--fn-border);border-radius:8px;background:var(--fn-soft)}

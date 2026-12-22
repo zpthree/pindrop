@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { MongoClient } from 'mongodb';
-import { Store, oid } from '../src/lib/server/store.js';
+import { Store, oid, uploadPageUrl } from '../src/lib/server/store.js';
 import { addTeammate } from './team-fixture.js';
 
 test('proofs lifecycle: review creation, 0-issue sign-off, URL feedback routing, and completion gates', async () => {
@@ -272,28 +272,78 @@ test('proof comments, review guides and workflow invariants', async t => {
    assert.equal(String((await store.findActiveProofForPage(projectId, page))?._id), String(active._id));
   });
 
-  await t.test('concurrent parent proof resolution rolls back reopened report change requests', async () => {
+  await t.test('linked issues with changes_required status block proof resolution and reject comment-level change requests', async () => {
    const proof = await create();
    const proofId = String(proof._id);
    const linked = await store.createReport(admin, { ...issue, proofId });
    const reportId = String(linked._id);
-   const change = await store.addComment(admin, reportId, 'Fix map legend', { action: 'require_changes' });
-   const done = await store.setCommentChangeState(admin, reportId, String(change._id), true);
+   await assert.rejects(
+    store.addComment(admin, reportId, 'Fix map legend', { action: 'require_changes' }),
+    { status: 400 }
+   );
+   await store.updateReport(admin, reportId, { status: 'changes_required' });
+   assert.equal((await store.report(reportId)).status, 'changes_required');
+   await assert.rejects(
+    store.updateProof(admin, proofId, { status: 'resolved' }),
+    { status: 409, code: 'OPEN_ISSUES_REQUIRED' }
+   );
    await store.updateReport(admin, reportId, { status: 'resolved' });
-   const racer = new Store(store.db);
-   let checks = 0;
-   const isResolved = store['isProofResolved'].bind(store);
-   racer['isProofResolved'] = async (target: string) => {
-    if (++checks === 1) {
-     await store.updateProof(admin, proofId, { status: 'resolved' });
-     return false;
-    }
-    return isResolved(target);
-   };
-   await assert.rejects(racer.setCommentChangeState(admin, reportId, String(change._id), false), { status: 409, code: 'PROOF_RESOLVED' });
-   const persisted = await store.db.collection('comments').findOne({ _id: change._id });
-   assert.deepEqual(persisted?.changeResolvedAt, done.comment.changeResolvedAt);
-   assert.equal(persisted?.changeResolvedBy, done.comment.changeResolvedBy);
+   await store.updateProof(admin, proofId, { status: 'resolved' });
+   await assert.rejects(
+    store.updateReport(admin, reportId, { status: 'changes_required' }),
+    { status: 409, code: 'PROOF_RESOLVED' }
+   );
+  });
+
+  await t.test('file revisions are scoped to the proof and only one concurrent replacement wins', async () => {
+   const upload = async (name: string, project = projectId) => String((await store.db.collection('uploads').insertOne({
+    ...store.scope, projectId: project, name, type: 'application/pdf', createdBy: String(admin._id), createdAt: new Date()
+   })).insertedId);
+   const original = await upload('draft.pdf');
+   const next = await upload('revised.pdf');
+   const alternate = await upload('alternate.pdf');
+   const otherProject = await store.createProject(admin, { name: 'Separate project' });
+   const foreign = await upload('foreign.pdf', String(otherProject._id));
+   const pages = [page, uploadPageUrl(original)];
+   const first = String((await store.createProof(admin, { projectId, pages }))._id);
+   const second = String((await store.createProof(admin, { projectId, pages }))._id);
+   await assert.rejects(store.createProof(reviewer, { projectId, pages }), { status: 403 });
+   await assert.rejects(store.updateProof(reviewer, first, { pages: [...pages, uploadPageUrl(next)] }), { status: 403 });
+   await store.updateProof(reviewer, first, { pages, notes: 'Retain existing upload' });
+   const input = { currentFileId: original, fileId: next, source: 'upload' };
+   const guest = { ...reviewer, guest: true };
+   await assert.rejects(store.proofRevisionChoices(guest, first, ''), { status: 403 });
+   await assert.rejects(store.addProofFileRevision(guest, first, input), { status: 403 });
+   await assert.rejects(store.addProofFileRevision(reviewer, first, input), { status: 403 });
+   await assert.rejects(store.addProofFileRevision(admin, first, { ...input, fileId: foreign }), { status: 404 });
+   await assert.rejects(store.addProofFileRevision(admin, first, { ...input, currentFileId: alternate }), { status: 404 });
+   assert.deepEqual(await store.proofRevisionChoices(admin, first, 'foreign'), []);
+   const results = await Promise.allSettled([next, alternate].map(fileId =>
+    store.addProofFileRevision(admin, first, { ...input, fileId })
+   ));
+   const won = results.find(result => result.status === 'fulfilled');
+   assert.ok(won);
+   assert.equal(results.find(result => result.status === 'rejected')?.reason.status, 409);
+   const updated = await store.proof(first);
+   assert.deepEqual(updated.pages, [page, uploadPageUrl(won.value.fileId)]);
+   assert.equal(updated.fileRevisions.length, 2);
+   const revisedComment = store.formatProofFeedbackComment('Much clearer', '', uploadPageUrl(won.value.fileId), updated);
+   assert.ok(revisedComment.includes('Revision 2 · ' + won.value.name));
+   assert.deepEqual((await store.proof(second)).pages, pages);
+   const fileFeedback = { source: 'upload', fileId: original, pin: { x: 0.3, y: 0.7 } };
+   const sharedFilePin = await store.createReport(admin, {
+    projectId, proofId: second, title: 'For the other proof only', fileFeedback
+   });
+   await store.createReport(admin, { projectId, proofId: first, title: 'Original revision', fileFeedback });
+   const single = await store.uploadDetail(original, { proofId: second });
+   assert.deepEqual(single.reports.map(report => report.title), ['For the other proof only']);
+   const detail = await store.uploadDetail(won.value.fileId, { proofId: first });
+   assert.deepEqual(detail.reports.map(report => report.title), ['Original revision']);
+   await store.updateReport(admin, String(sharedFilePin._id), { status: 'resolved' });
+   await assert.rejects(store.updateProof(admin, first, { pages }), { status: 409 });
+   await assert.rejects(store.updateProof(admin, first, { pages: [] }), { status: 400 });
+   await store.updateProof(admin, second, { status: 'resolved' });
+   await assert.rejects(store.addProofFileRevision(admin, second, input), { status: 409 });
   });
 
   await t.test('all live guides inherit edits and only stored labels for removed files are pruned', async () => {

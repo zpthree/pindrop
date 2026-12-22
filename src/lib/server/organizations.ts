@@ -1,10 +1,15 @@
 import { reschedule } from './notification-email.js';
 import { events, personalEvents, effectiveFrequency, frequencies, inherited, initialDefaults, type NotificationSettings, type Overrides, type Preferences } from '../notification-settings.js';
 import { effectiveSessionDays, MAX_SESSION_DAYS, type SessionDays } from '../session-duration.js';
-import { MongoServerError, ObjectId, type Db } from 'mongodb';
+import { ObjectId, type Db } from 'mongodb';
+import { getBillingAdapter, loadBillingAdapter } from './billing-adapter.js';
+import { isDuplicateKey } from './mongo.js';
 import { allowedEmail, normalizeEmail, Problem, textInput } from './policy.js';
 
 export const ORIGINAL_ORG = '000000000000000000000001';
+export function requiresSubscription(id: string) {
+ return getBillingAdapter().requiresSubscription(id);
+}
 type Role = 'admin' | 'member';
 type Seat = { email: string; role: Role; expiresAt?: Date; notifications?: Overrides };
 type Organization = { _id: string; name: string; members: Seat[]; bootstrapped: boolean; notifications?: Preferences; sessionDays?: SessionDays };
@@ -39,7 +44,7 @@ function sessionDaysInput(value: unknown): SessionDays {
 }
 
 function membershipConflict(error: unknown): never {
- if (error instanceof MongoServerError && error.code === 11000) {
+ if (isDuplicateKey(error)) {
   throw new Problem(409, 'This account already belongs to an organization.');
  }
  throw error;
@@ -56,6 +61,7 @@ export class Organizations {
  private get requests() { return this.db.collection<AccessRequest>('accessRequests'); }
 
  async upgrade() {
+  await (await loadBillingAdapter()).upgrade(this.db);
   await this.requests.createIndex({ email: 1 }, { unique: true });
   // Both fields are on the same array element. All accepted seats have a
   // missing (null) expiry, so concurrent joins and creates cannot both win.
@@ -63,7 +69,7 @@ export class Organizations {
   try {
    await this.teams.createIndex({ 'members.email': 1, 'members.expiresAt': 1 }, { unique: true });
   } catch (error) {
-   if (error instanceof MongoServerError && error.code === 11000) {
+   if (isDuplicateKey(error)) {
     throw new Error('Resolve duplicate organization memberships before upgrading. See the upgrade instructions in docs/deployment.md.');
    }
    throw error;
@@ -112,7 +118,7 @@ export class Organizations {
    }, { upsert: true });
    return result.upsertedCount === 1;
   } catch (error) {
-   if (error instanceof MongoServerError && error.code === 11000) return false;
+   if (isDuplicateKey(error)) return false;
    throw error;
   }
  }
@@ -146,8 +152,14 @@ export class Organizations {
   throw new Problem(409, 'This request changed. Refresh the page and try again.');
  }
 
+ async hasAccess(id: string) {
+  const adapter = await loadBillingAdapter();
+  return adapter.hasAccess(this.db, id);
+ }
+
  async canCreate(email: string) {
-  return !!await this.requests.findOne({ email, approvedAt: { $type: 'date' } }, { projection: { _id: 1 } });
+  const adapter = await loadBillingAdapter();
+  return adapter.isConfigured() || !!await this.requests.findOne({ email, approvedAt: { $type: 'date' } }, { projection: { _id: 1 } });
  }
 
  async canSignIn(email: string) {
@@ -168,11 +180,15 @@ export class Organizations {
  async create(email: string, rawName: unknown) {
   email = normalizeEmail(email);
   const name = nameInput(rawName);
-  // Claim the approval atomically so a concurrent revocation or second creation cannot also win.
-  const approval = await this.requests.findOneAndDelete({ email, approvedAt: { $type: 'date' } });
-  if (!approval) throw new Problem(403, 'The site owner must approve your request before you can create an organization.');
+  const adapter = await loadBillingAdapter();
+  if (!adapter.isConfigured()) {
+   // Claim the approval atomically so a concurrent revocation or second creation cannot also win.
+   const approval = await this.requests.findOneAndDelete({ email, approvedAt: { $type: 'date' } });
+   if (!approval) throw new Problem(403, 'The site owner must approve your request before you can create an organization.');
+  }
   const id = new ObjectId().toHexString();
   await this.teams.insertOne({ _id: id, name, members: [{ email, role: 'admin' }], bootstrapped: true }).catch(membershipConflict);
+  if (adapter.isConfigured()) await this.requests.deleteOne({ email });
   return id;
  }
 

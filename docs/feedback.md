@@ -38,13 +38,41 @@ Admins can select **Request review** from **All feedback** or a project's action
 3. Enter up to 20 reviewers’ email addresses and optional notes. Choose 1, 3, 7, or 28 days of access, or **Until revoked** for a guide with no expiration date. The default is 3 days.
 4. Preview the message, then select **Send review email**. Check the delivery results. For a link you can share with several people, use **Copy review link**.
 
-Each emailed link includes the recipient's email to prefill the form. When visitor feedback is enabled for the project, website links in review emails, review guides, proofs, and inbox reports also include the reviewer's or signed-in member's email in the URL fragment so the widget can prefill it. **Copy review link** includes the address for a single reviewer and omits it for multiple reviewers. Anyone who receives a working link can view the included files and submit feedback. For PDFs, include the page number in the note.
+Each emailed link includes the recipient's email to prefill the form. When visitor feedback is enabled for the project, website links in review emails, review guides, proofs, and inbox reports also include the reviewer's or signed-in member's email in the URL fragment so the widget can prefill it. **Copy review link** includes the address for a single reviewer and omits it for multiple reviewers. Anyone who receives a working link can view the uploaded files and submit feedback. For PDFs, include the page number in the note.
+
+For files on a shared drive, open the proof and select **Request review**. The guide automatically shows the current revision if the reviewer has already connected that file or folder to the proof in the same browser profile. The browser needs its own read access even when the drive is mounted.
+
+The guide uses the same notices as the proof. **Local copy not connected** means the browser couldn’t find a matching copy. If you see **Permission needed**, select **Grant access** to renew read access. If you see **Drive disconnected**, reconnect the drive and select **Retry**.
+
+Connected files stay on the drive. The browser sends the reviewer’s feedback, a file fingerprint and any pin coordinates without uploading the file or a screenshot.
 
 Revoke a link under **Organization settings → Review guides**. Removing a teammate does not revoke a shared link. Removing an upload from a draft or letting a guide expire leaves the stored file in MongoDB.
 
+## Add a file revision
+
+In **Pages & files** on an open proof, select **Add revision** beside an upload or connected file. You can also do this in the file viewer. If the file already has revisions, select its revision number.
+
+- **Choose existing file** groups another file on the proof with the original. Admins can also search uploads from the same project.
+- **Upload revision** lets an admin upload a new image or PDF up to 10 MiB. The filename can change.
+- **Connect local file** uses a file on your computer or shared drive without uploading it. This requires a browser with file picker access, such as Chrome or Edge.
+
+Confirm the new revision. The proof shows the latest file and counts issues across all its revisions. Select the revision number to open an earlier file. Connected files still need to be available on your drive for a preview. Changes at the same path continue to appear in the local file's version menu.
+
+The **Feedback** sidebar defaults to **All comments**. Each thread shows its revision number. Expand a thread to read or reply while keeping the current file on screen. Choose **See in revision** to open the original file with that thread selected. Only pins for the open file appear on the preview.
+
+Choose **Current revision** to see just the threads on the file you’re viewing, even when you open an earlier revision. **Show resolved** works with either filter.
+
+Active review guides show only the latest revision for this file. Choosing a local revision removes the previous upload from those guides. The new revision appears automatically in browsers that already have access to the connected copy.
+
+### Update a screenshot from another revision
+
+Open the revision you want to capture. In **All comments**, expand the original thread. For a PDF, scroll to the page or enter its number in the page controls. The button names the open page and revision. For example, select **Use page 42 from revision 3** to save that page. For an image or video, the button captures the image or current frame.
+
+The comment and pin stay on the original revision. Select **Current screenshot** to open the screenshot and browse earlier versions. **Undo** restores the previous screenshot as a new version, keeping both in history.
+
 ## Work through the inbox
 
-**All feedback** starts with unresolved reports. Filter by project, status, assignee, environment, or title. Open a report to comment, assign it, or change its status. Use **All statuses** to find a resolved report.
+**All feedback** starts with unresolved reports. Filter by project, status, assignee, or title. Open a report to comment, assign it, or change its status. Use **All statuses** to find a resolved report.
 
 Set your username in **Profile settings → Profile**. Type `@` in a comment and select a teammate to notify them. Existing mentions stay linked if someone changes their username.
 
@@ -66,14 +94,13 @@ Each website screenshot keeps the marker at its captured position. Compare hides
 
 ## Chrome extension
 
-The optional extension supports sign-in only on a development server with `PRIVATE_DEV_SETUP=true` and `APP_ENV=development` (the default when unset). The [local preview](../README.md#run-locally) supplies these settings. Staging, test, and production environments disable extension sign-in.
+The [local preview](../README.md#run-locally) enables the bundled extension with `PRIVATE_DEV_SETUP=true` and `APP_ENV=development` on a development server. For other deployments, set `CHROME_EXTENSION_IDS` to a comma-separated list of trusted Chrome extension IDs. Only listed extensions can sign in outside private development.
 
 1. Start the local preview. In another terminal, run `npm run build:extension` from the repository root.
 2. Open `chrome://extensions`, enable **Developer mode**, choose **Load unpacked**, and select `extension/dist/`.
 3. Open **Settings** in the extension toolbar and select **Sign in**. In the browser tab, check the email address and select **Connect extension**. If it shows the wrong account, close the tab and switch accounts before trying again.
 4. On a website, open the toolbar and select **Show pins**. If you have multiple projects, choose which project to view. Select **Drop pin** to mark a point or drag across an area.
-5. For local files, grant the extension file URL access in Chrome. Open the toolbar on the file to review existing feedback or add a note.
 
-To capture progress, open an existing pin and select **Update screenshot**. In the PDF viewer, the extension shares the entire pinned page. If the PDF has changed, the new screenshot omits the old marker. Open the report in the inbox to browse earlier versions.
+To capture progress, open an existing pin and select **Update screenshot**. Open the report in the inbox to browse earlier versions.
 
 The build reads `APP_ORIGIN` and also produces `extension/pindrop-extension.zip`. If the origin changes, rebuild and reload the extension.

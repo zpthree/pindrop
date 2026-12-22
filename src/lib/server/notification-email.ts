@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { MongoServerError, ObjectId, type Db, type Filter } from 'mongodb';
+import { ObjectId, type Db, type Filter } from 'mongodb';
+import { isDuplicateKey } from './mongo.js';
 import { personalEvents, effectiveFrequency, initialDefaults, inherited, type Frequency, type Kind } from '../notification-settings.js';
 import type { Store, NotificationRecord, User } from './store.js';
 import { sendNotificationEmail } from './mail.js';
@@ -79,7 +80,7 @@ async function claimBatch(db: Db, first: Queued, now: Date, claim: string) {
  try {
   await locks.updateOne({ _id, expiresAt: { $lte: now } }, { $set: { claim, expiresAt: new Date(+now + lockMs) } }, { upsert: true });
  } catch (error) {
-  if (error instanceof MongoServerError && error.code === 11000) return 0;
+  if (isDuplicateKey(error)) return 0;
   throw error;
  }
  try {
@@ -116,7 +117,9 @@ export async function deliverNext(store: Store, now: Date, send = sendNotificati
   });
   const scoped = store.forOrganization(organizationId);
   const branding = await scoped.getBranding();
-  const settings = user && await store.organizations.notificationSettings(organizationId, user.email);
+  const settings = user && await store.organizations.hasAccess(organizationId)
+   ? await store.organizations.notificationSettings(organizationId, user.email)
+   : null;
   if (settings && user) {
    // Never send a disabled category, even when the preference changed
    // after the notification was queued.

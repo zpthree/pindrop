@@ -71,7 +71,7 @@ try{
  await button('Create feedback').click();
  await page.waitForURL(/\/inbox\/[a-f0-9]{24}/);
  await page.getByLabel('Add a comment').fill('**Browser QA comment**');
- await button('Post comment').click();
+ await button('Comment').click();
  await page.locator('#conversation strong').filter({hasText:'Browser QA comment'}).waitFor();
  await page.reload();
  await page.locator('#conversation strong').filter({hasText:'Browser QA comment'}).waitFor();

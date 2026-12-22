@@ -1,10 +1,7 @@
 <script lang="ts">
  export let url: string;
- export let reportId: string;
- export let extensionId: string;
 
  let message = '';
- let opening = false;
  let chooseManually = false;
  let picker: HTMLInputElement;
  $: local = url.startsWith('file:');
@@ -19,24 +16,11 @@
   }
  }
 
- async function openLocal() {
-  if (opening) return;
+ function openLocal() {
   message = '';
-  const startingUrl = url;
-  if (pdf && extensionId && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
-   opening = true;
-   try {
-    const result = await chrome.runtime.sendMessage(extensionId, { type: 'open-pdf-feedback', id: reportId });
-    if (result?.ok) return;
-   } catch {
-    // Chrome can expose messaging even when the paired extension is absent.
-   } finally {
-    opening = false;
-   }
-  }
   // A web page cannot navigate directly to a local file. Request a local
   // selection without uploading the file or sending its contents to the app.
-  if (!picker?.isConnected || startingUrl !== url) return;
+  if (!picker?.isConnected) return;
   message = 'Choose the file on this device, or paste its copied URL into the address bar.';
   chooseManually = navigator.userActivation?.isActive === false;
   if (!chooseManually) picker.click();
@@ -75,11 +59,9 @@
   Copy file URL
  </button>
  {#if local}
-  <button type="button" class="secondary" disabled={opening} onclick={openLocal}>{@render openLabel()}</button>
+  <button type="button" class="secondary" onclick={openLocal}>{@render openLabel()}</button>
   {#if chooseManually}<button type="button" class="secondary" onclick={() => picker.click()}>Choose file</button>{/if}
   <input hidden type="file" bind:this={picker} accept={pdf ? '.pdf' : undefined} onchange={openSelected} />
- {:else if /^https?:\/\//i.test(url)}
-  <a class="secondary" href={url} target="_blank" rel="noreferrer">{@render openLabel()}</a>
  {/if}
  {#if message}<small role="status">{message}</small>{/if}
 </div>

@@ -3,7 +3,15 @@
  overflow-wrap: anywhere;
  white-space: normal;
  line-height: 1.6;
+ color: var(--fn-ink);
 }
+@supports (color: contrast-color(red)) {
+ .comment-markdown {
+  color: contrast-color(var(--fn-comment-bg, var(--fn-surface)));
+ }
+}
+.rc-row.done .rc-text .comment-markdown,
+.comment-excerpt .comment-markdown { color: inherit; }
 .comment-markdown :is(p, ul, ol, pre, blockquote, table, hr) { margin: .75em 0; }
 .comment-markdown p { white-space: normal; color: inherit; }
 .comment-markdown :is(h1,h2,h3,h4,h5,h6) {
@@ -29,7 +37,8 @@
 .comment-markdown blockquote {
  padding-left: 1em;
  border-left: 3px solid var(--fn-border);
- color: var(--fn-body);
+ color: inherit;
+ opacity: 0.85;
 }
 .comment-markdown code, .comment-markdown pre {
  font: .92em/1.55 ui-monospace, monospace;

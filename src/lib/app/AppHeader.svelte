@@ -29,6 +29,9 @@
      <span>Proofs</span>
      {#if proofsTotal > 0}<b class="nav-count">{proofsTotal}</b>{/if}
     </a>
+    <a href="/folders" class:active={view === 'folders'} aria-current={view === 'folders' ? 'page' : undefined}>
+     <span>Files</span>
+    </a>
     <a href="/projects" class:active={view === 'projects'} aria-current={view === 'projects' ? 'page' : undefined}>
      <span>Projects</span>
     </a>
@@ -81,7 +84,10 @@
   transition:background-color .15s ease,color .15s ease;
  }
  .primary-nav a:hover {background:var(--fn-soft);color:var(--fn-ink)}
- .primary-nav a.active {background:var(--fn-soft);color:var(--fn-accent-ink)}
+ .primary-nav a.active {background:var(--fn-soft);color:var(--fn-ink)}
+ @supports (color: contrast-color(red)) {
+  .primary-nav a.active {color:contrast-color(var(--fn-soft))}
+ }
  .nav-count {font-size:11px;font-weight:700;line-height:1;padding:3px 7px;border-radius:999px;background:var(--fn-surface);border:1px solid var(--fn-border);color:var(--fn-ink)}
  .topbar-actions:empty {display:none}
  .topbar-actions {display:flex;align-items:center;gap:8px;flex-shrink:0}

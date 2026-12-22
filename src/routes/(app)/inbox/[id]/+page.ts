@@ -1,4 +1,5 @@
 import {loadApi,withPeople} from '#lib/app/api.ts';
+import {allReactionUserIds} from '#lib/reactions.ts';
 import type {PageLoad} from './$types';
 export const load:PageLoad=async({fetch,url,params,parent,depends})=>{
  const {users}=await parent();depends('app:detail');
@@ -12,6 +13,6 @@ export const load:PageLoad=async({fetch,url,params,parent,depends})=>{
   detail.report.reporterId,
   ...(detail.report.requiredApproverIds||[]),
   ...(detail.report.approvals||[]).map((a:{userId:string})=>a.userId),
-  ...[...detail.activity,...detail.screenshots,...(detail.requestedChanges||[])].flatMap(item=>[item.authorId,item.changeResolvedBy,...(item.added||[]),...(item.removed||[])])
+  ...[...detail.activity,...detail.screenshots].flatMap(item=>[item.authorId,...(item.added||[]),...(item.removed||[]),...allReactionUserIds(item.reactions)])
  ])};
 };

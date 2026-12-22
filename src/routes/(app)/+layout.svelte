@@ -43,6 +43,7 @@
  $: isFeedbackList = view === 'feedback' && !isFeedbackDetail;
  $: isProofDetail = view === 'proofs' && Boolean($reportId);
  $: isProofsList = view === 'proofs' && !isProofDetail;
+ $: isFullscreenFileViewer = pathname.startsWith('/folders/view/');
  $: projectId = $pageUrl.searchParams.get('projectId') || (isFeedbackList ? user?.feedbackView?.projectId || '' : '');
  $: header = pageHeader(view, pathname);
 
@@ -63,6 +64,10 @@
    const startedWith = loadedCount;
    try {
     const response = await fetch('/api/notifications/unread-count');
+    if (response.status === 402) {
+     location.replace('/billing?next=' + encodeURIComponent(location.pathname + location.search));
+     return;
+    }
     if (!response.ok) return;
     const payload = await response.json();
     if (startedWith !== loadedCount) return;
@@ -89,8 +94,11 @@
  <meta name="referrer" content="no-referrer" />
 </svelte:head>
 
-<div class="dashboard">
+<div class="dashboard" class:fullscreen-viewer={isFullscreenFileViewer}>
  <ConfirmationDialog bind:this={confirmation} />
+ {#if isFullscreenFileViewer}
+  <slot />
+ {:else}
  <div class="app">
   <AppHeader {branding} {view} {isFeedbackList} {isProofsList} feedbackTotal={data.feedbackTotal} proofsTotal={data.proofsTotal ?? 0}>
    <svelte:fragment slot="actions">
@@ -119,11 +127,11 @@
     {/if}
    </svelte:fragment>
    <NotificationBell unreadCount={unreadNotifications} active={view === 'notifications'} />
-   <ProfileMenu {user} siteOwner={data.siteOwner} active={view === 'settings'} />
+   <ProfileMenu {user} showBilling={data.showBilling} siteOwner={data.siteOwner} active={view === 'settings'} />
   </AppHeader>
 
-  <main class="content" class:list-content={isFeedbackList || isProofsList || view === 'projects'} class:settings-content={view === 'settings'}>
-   {#if view !== 'settings' && !isFeedbackDetail && !isProofDetail}
+  <main class="content" class:list-content={isFeedbackList || isProofsList || view === 'projects' || view === 'folders'} class:settings-content={view === 'settings'}>
+   {#if view !== 'settings' && view !== 'folders' && !isFeedbackDetail && !isProofDetail}
     <header class="page-header">
      <div>
       <h1>{header.heading ?? header.title}</h1>
@@ -136,6 +144,7 @@
   </main>
   <SiteFooter {branding} />
  </div>
+ {/if}
 
  {#if showReview && user.role === 'admin'}
   <ReviewRequestDialog
@@ -151,6 +160,7 @@
  {#if showNewProof}
   <NewProof
    canUpload={user.role === 'admin'}
+   organizationId={data.organization.id}
    {projects}
    initialProject={reviewProject}
    onClose={() => showNewProof = false}

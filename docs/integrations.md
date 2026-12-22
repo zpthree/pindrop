@@ -48,7 +48,7 @@ Issue details include the newest 300 comments in chronological order. While `has
 ## Connect a chat app
 
 1. In **Account settings → MCP access**, select your app. Copy the server URL and follow the setup instructions shown for the selected client. Hosted clients need to reach pindrop over HTTPS.
-2. Sign in to pindrop, check the app and return address, and select a project. Read access allows the app to see issues, comments, and screenshots. Enable **Create issues and post comments as you** if you want it to post.
+2. Sign in to pindrop, check the app and return address, and select a project. Read access allows the app to see issues, comments, and screenshots. Enable **Create issues, update screenshots, and post comments as you** if you want it to post.
 3. Select **Allow access**. The connection lasts 30 days. Disconnect earlier under **Manage access**.
 
 Try asking “Find the open checkout issue and summarize the discussion here.” If you enabled posting, you can also ask “Draft a comment with the fix and test results for me to review.”
@@ -68,9 +68,9 @@ The server accepts Streamable HTTP at `/mcp` on the app origin. Send a personal 
 | Permission | Tools |
 | --- | --- |
 | `issues:read` | `list_projects`, `search_issues`, `get_issue`, `get_issue_screenshot` |
-| `issues:write` | `create_issue`, `add_comment` |
+| `issues:write` | `create_issue`, `update_issue_screenshot`, `add_comment` |
 
-Issue tools accept a 24-character ID or an inbox URL. For older replies, pass `nextCommentOffset` back as `commentOffset`. The detail tool returns up to ten comments per call. Fetch screenshots separately. Reuse `idempotencyKey` for retries and only include `conversationUrl` when you intend to share a chat link.
+Issue tools accept a 24-character ID or an inbox URL. For older replies, pass `nextCommentOffset` back as `commentOffset`. `get_issue` returns up to ten comments per call and the screenshot version history in `screenshots`, newest first. Fetch screenshots separately with `get_issue_screenshot` (optionally passing `version` for earlier captures). `create_issue` can attach a PNG screenshot (`data:image/png;base64,...` or raw base64, up to 2 MiB decoded), a point pin or rectangular area marking on the screenshot (`screenshotPin`) and/or live page element (`pin`, with an HTTP(S) `page`), and `viewport` dimensions. Use `update_issue_screenshot` to add or update screenshots on an existing issue while preserving version history. Omitting `screenshotPin` or `viewport` clears that field on the new version. For both `create_issue` and `update_issue_screenshot`, use a unique `idempotencyKey` per operation and reuse it only for retries. Only include `conversationUrl` when you intend to share a chat link.
 
 The server accepts one JSON-RPC message per POST and returns JSON. It checks credentials and membership on each request. The limit is 300 POSTs per IP per minute.
 

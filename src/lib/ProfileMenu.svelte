@@ -5,6 +5,8 @@
  import { toStore } from 'svelte/store';
  import { afterNavigate, goto } from '$app/navigation';
  import { api } from '#lib/app/api.ts';
+ import StorageIndicator from '#lib/app/StorageIndicator.svelte';
+ import type { StorageUsage } from '#lib/billing.ts';
  import UserAvatar from '#lib/UserAvatar.svelte';
 
  const pageUrl = toStore(() => page.url);
@@ -19,12 +21,14 @@
  };
  export let active = false;
  export let siteOwner = false;
+ export let showBilling = false;
 
  const menuId = 'nav-profile-menu';
  let trigger: HTMLButtonElement;
  let panel: HTMLDivElement;
  let expanded = false;
  let busy = false;
+ let storage: Promise<StorageUsage> | null = null;
  let error = '';
 
  $: displayName = user.name || user.email;
@@ -137,6 +141,7 @@
   expanded = panel.matches(':popover-open');
   if (expanded) {
    error = '';
+   storage = api('storage');
    position();
   }
  }}
@@ -154,6 +159,18 @@
   </div>
  </div>
 
+ {#if expanded && storage}
+  <div class="usage">
+   {#await storage}
+    Checking storage…
+   {:then usage}
+    <StorageIndicator storage={usage} compact />
+   {:catch}
+    Storage unavailable
+   {/await}
+  </div>
+ {/if}
+
  <hr />
 
  <div class="profile-group">
@@ -169,6 +186,9 @@
     <span>{group.title}</span>
    </a>
   {/each}
+  {#if showBilling}
+   <a href="/billing" role="menuitem" class="profile-item">Billing</a>
+  {/if}
  </div>
 
  <hr />
@@ -281,6 +301,7 @@
   font-size: 11px !important;
  }
 
+ .usage {padding:2px 10px 10px;color:var(--fn-muted);font-size:12px}
  hr {margin:4px 0}
 
  .profile-group {

@@ -14,12 +14,14 @@
  } from '#lib/app/feedback.ts';
  import { createFormAction } from '#lib/app/action.ts';
  import CommentComposer from '#lib/app/CommentComposer.svelte';
+ import LinkedIssues from '#lib/app/LinkedIssues.svelte';
  import RequestedChanges from '#lib/app/RequestedChanges.svelte';
  import FormMessages from '#lib/app/FormMessages.svelte';
- import StatusBadge from '#lib/app/StatusBadge.svelte';
  import NewFeedback from '#lib/app/NewFeedback.svelte';
  import ReviewRequestDialog from '#lib/ReviewRequestDialog.svelte';
  import CommentMarkdown from '#lib/CommentMarkdown.svelte';
+ import CommentReactions from '#lib/CommentReactions.svelte';
+ import { toggleReactionLocally, type CommentReactionKey, type CommentReactions as CommentReactionsMap } from '#lib/reactions.ts';
  import UserAvatar from '#lib/UserAvatar.svelte';
  import AssigneePicker from '#lib/AssigneePicker.svelte';
  import { page } from '$app/state';
@@ -27,8 +29,12 @@
  import { goto, invalidate } from '$app/navigation';
  import { searchSelect } from '#lib/search-select.ts';
  import ProofFileUploader from '#lib/app/ProofFileUploader.svelte';
+ import ProofFileRevisions from '#lib/files/components/ProofFileRevisions.svelte';
+ import ProofConnectedFilesList from '#lib/files/components/ProofConnectedFilesList.svelte';
+ import { isFilePickerSupported, isFileSystemAccessSupported } from '#lib/files/handles-db.ts';
  import { normalizeProofPage, proofPageLabel, proofUploadId, type ProofUpload } from '#lib/app/proof-pages.ts';
- import { api, inboxUrl, threadSearch } from '#lib/app/api.ts';
+ import { fileViewerUrl, indexProofRevisions, type ProofFileRevision } from '#lib/file-feedback.ts';
+ import { api, threadSearch } from '#lib/app/api.ts';
  import { reviewTarget } from '#lib/review-target.ts';
  import { reviewPageHref } from '#lib/review-email.ts';
 
@@ -50,6 +56,9 @@
  let deletingId = '';
  let changeAction = createFormAction();
  let changeCommentId = '';
+ let reactionOverrides: Record<string, CommentReactionsMap> = {};
+ let reactionBusy: Record<string, boolean> = {};
+ let reactionErrors: Record<string, string> = {};
  const issueAction = createFormAction();
  const notesAction = createFormAction();
  const pagesAction = createFormAction();
@@ -61,12 +70,19 @@
  let pendingUploads: ProofUpload[] = [];
  let uploadingFiles = false;
  let uploadError = '';
+ let connectedFilesRef: ProofConnectedFilesList;
  $: newUrls = newPagesText.split('\n').map(reviewTarget).filter(Boolean);
 
  $: selected = data.detail.proof;
+ $: histories = indexProofRevisions(selected.fileRevisions);
+ $: proofConnections = data.detail.connections || [];
+ $: proofConnectedFiles = data.detail.connectedFiles || [];
+ $: totalProofItems = (selected.pages?.length || 0) + (selected.connectedFileCount || 0);
  $: linkedIssues = (data.detail.linkedIssues || []) as Item[];
- $: filteredIssues = pageFilter ? linkedIssues.filter((i: Item) => normalizeProofPage(i.page, $pageUrl.origin) === pageFilter) : linkedIssues;
- $: pageIssueCounts = countPageIssues(linkedIssues, $pageUrl.origin);
+ $: issuesByTarget = groupIssues(linkedIssues, histories, $pageUrl.origin);
+ $: fileFilter = /^file:[a-f0-9]{24}$/.test(pageFilter);
+ $: if (/^file:[a-f0-9]{24}$/.test(pageFilter) && !proofConnectedFiles.some((f: Item) => 'file:' + f._id === pageFilter)) pageFilter = '';
+ $: filteredIssues = pageFilter ? issuesByTarget.get(pageFilter) || [] : linkedIssues;
  $: openIssuesCount = linkedIssues.filter((i: Item) => i.status !== 'resolved').length;
  $: offset = data.detail.commentOffset;
  $: limit = data.detail.commentLimit;
@@ -81,6 +97,8 @@
  $: if (selected._id !== proofId) {
   proofId = selected._id;
   statusSync = 0;
+  showNewIssue = false;
+  showReviewRequest = false;
   pageFilter = '';
   editingId = '';
   deletingId = '';
@@ -94,6 +112,9 @@
   notesAction.clear();
   pagesAction.clear();
   editingNotes = false;
+  reactionOverrides = {};
+  reactionBusy = {};
+  reactionErrors = {};
   addingPages = false;
   newPagesText = '';
   pendingUploads = [];
@@ -121,13 +142,24 @@
   return '/proofs/' + selected._id + (query ? '?' + query : '') + '#conversation';
  }
 
- function countPageIssues(issues: Item[], origin: string) {
-  const counts = new Map<string, number>();
+ function groupIssues(issues: Item[], histories: Map<string, ProofFileRevision[]>, origin: string) {
+  const groups = new Map<string, Item[]>();
   for (const issue of issues) {
-   const key = normalizeProofPage(issue.page, origin);
-   counts.set(key, (counts.get(key) || 0) + 1);
+   const id = issue.fileFeedback?.fileId || proofUploadId(issue.page, origin);
+   const latest = histories.get(id)?.at(-1);
+   const key = latest
+    ? latest.source === 'local' ? 'file:' + latest.fileId : origin + '/files/' + latest.fileId
+    : issue.fileFeedback && issue.fileFeedback.source !== 'upload' ? 'file:' + id : normalizeProofPage(issue.page, origin);
+   const group = groups.get(key) ?? [];
+   group.push(issue);
+   groups.set(key, group);
   }
-  return counts;
+  return groups;
+ }
+
+ async function revisionSaved() {
+  pageFilter = '';
+  await Promise.all([invalidate('app:proof-detail'), invalidate('app:workspace'), invalidate('app:proofs')]);
  }
 
  const userById = (id: string) => users.find((u: Item) => u._id === id) || null;
@@ -185,12 +217,25 @@
   });
  }
 
- async function unlinkIssue(reportId: string) {
+ async function toggleIssueStatus(reportId: string, done: boolean) {
   await issueAction.run(async () => {
-   await api('reports/' + reportId, 'PATCH', { proofId: null });
-   await invalidate('app:proof-detail');
-   await invalidate('app:workspace');
+   await api('reports/' + reportId, 'PATCH', { status: done ? 'resolved' : 'open' });
+   await Promise.all([
+    invalidate('app:proof-detail'),
+    invalidate('app:proofs'),
+    invalidate('app:workspace')
+   ]);
   });
+ }
+
+ function issueTargetLabel(issue: Item) {
+  const id = issue.fileFeedback?.fileId || proofUploadId(issue.page, $pageUrl.origin);
+  const revision = histories.get(id)?.find(rev => rev.fileId === id);
+  if (revision) return revision.name + ' · Revision ' + revision.number;
+  if (proofUploadId(issue.page, $pageUrl.origin)) {
+   return proofPageLabel(issue.page, $pageUrl.origin, selected.fileLabels);
+  }
+  return issue.fileFeedback?.relativePath || proofPageLabel(issue.page, $pageUrl.origin, selected.fileLabels);
  }
 
  let highlightedCommentId = '';
@@ -219,7 +264,7 @@
    clearTimeout(highlightTimer);
    highlightTimer = setTimeout(() => {
     if (highlightedCommentId === commentId) highlightedCommentId = '';
-   }, 1200);
+   }, 1400);
    return;
   }
   const params = new URLSearchParams($pageUrl.search);
@@ -307,17 +352,70 @@
   document.getElementById('comment-' + posted._id)?.scrollIntoView({ block: 'nearest' });
  }
 
- function openIssueRow(event: MouseEvent, id: string) {
-  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  if (window.getSelection()?.toString()) return;
-  if ((event.target as HTMLElement | null)?.closest('a,button')) return;
-  void goto(inboxUrl(id));
+ async function toggleReaction(comment: Item, reaction: CommentReactionKey, active: boolean) {
+  const id = selected._id;
+  const commentId = comment._id;
+  const key = commentId;
+  if (reactionBusy[key]) return;
+  const hadOverride = Object.hasOwn(reactionOverrides, commentId);
+  const previousOverride = reactionOverrides[commentId];
+  const current = hadOverride ? previousOverride : comment.reactions;
+  reactionOverrides = {
+   ...reactionOverrides,
+   [commentId]: toggleReactionLocally(current, reaction, data.user._id, active)
+  };
+  reactionBusy = { ...reactionBusy, [key]: true };
+  if (reactionErrors[commentId]) {
+   const { [commentId]: _cleared, ...rest } = reactionErrors;
+   reactionErrors = rest;
+  }
+  try {
+   const updated = await api(`proofs/${id}/comments/${commentId}/reactions`, 'POST', { reaction, active });
+   if (id !== selected._id) return;
+   reactionOverrides = { ...reactionOverrides, [commentId]: updated.reactions };
+   try {
+    await invalidate('app:proof-detail');
+   } catch {
+    // Keep the server-confirmed reaction if refreshing the thread fails.
+    return;
+   }
+   if (id === selected._id) {
+    const { [commentId]: _done, ...rest } = reactionOverrides;
+    reactionOverrides = rest;
+   }
+  } catch (cause) {
+   if (id !== selected._id) return;
+   if (hadOverride) {
+    reactionOverrides = { ...reactionOverrides, [commentId]: previousOverride };
+   } else {
+    const { [commentId]: _reverted, ...rest } = reactionOverrides;
+    reactionOverrides = rest;
+   }
+   reactionErrors = {
+    ...reactionErrors,
+    [commentId]: cause instanceof Error ? cause.message : 'Could not update reaction.'
+   };
+  } finally {
+   if (id === selected._id) {
+    const { [key]: _done, ...rest } = reactionBusy;
+    reactionBusy = rest;
+   }
+  }
  }
 </script>
 
 <svelte:head>
  <title>{selected.title} · {data.branding?.appName || 'pindrop'}</title>
 </svelte:head>
+
+{#snippet revisions(fileId: string, name: string)}
+ <ProofFileRevisions
+  proofId={selected._id} projectId={selected.projectId} organizationId={data.organization.id}
+  {fileId} {name} history={histories.get(fileId)}
+  canRevise={!data.detail.guest && selected.status !== 'resolved'} canUpload={data.user?.role === 'admin'}
+  onSaved={revisionSaved}
+ />
+{/snippet}
 
 {#key selected._id}
  <article id="proof-detail" class="feedback-detail-page" aria-label="Proof detail">
@@ -331,82 +429,77 @@
 
   <div class="detail-grid">
    <header class="detail-header">
-    <h1>{selected.title}</h1>
-    <div class="detail-header-actions">
-     {#if data.user?.role === 'admin'}
-      <button type="button" class="secondary" onclick={() => showReviewRequest = true}>
-       Request review
-      </button>
-     {/if}
-     {#if invitation}
+    <div class="detail-header-row">
+     <h1>{selected.title}</h1>
+     <div class="detail-header-actions">
       {#if data.user?.role === 'admin'}
-       <a class="secondary open-issue" href="/settings/reviews">
-        {invitation.active ? 'Review guide active' : 'Review guide inactive'}
-       </a>
-      {:else}
-       <span class="badge environment">
-        {invitation.active ? 'Review guide active' : 'Review guide inactive'}
-       </span>
+       <button
+        type="button"
+        class="secondary"
+        disabled={selected.status === 'resolved' || !totalProofItems}
+        title={selected.status === 'resolved' ? 'Reopen this proof before requesting a review' : totalProofItems ? undefined : 'Add a page, upload a file, or connect a file to create a review guide'}
+        onclick={() => showReviewRequest = true}
+       >
+        Request review
+       </button>
       {/if}
-     {/if}
+      {#if invitation}
+       {#if data.user?.role === 'admin'}
+        <a class="secondary open-issue" href="/settings/reviews">
+         {invitation.active ? 'Review guide active' : 'Review guide inactive'}
+        </a>
+       {:else}
+        <span class="badge environment">
+         {invitation.active ? 'Review guide active' : 'Review guide inactive'}
+        </span>
+       {/if}
+      {/if}
+     </div>
     </div>
    </header>
 
    <div class="detail-main">
-    <section class="panel" aria-label="Proof summary">
-     <header class="reporter-line">
-      Requested by
-      <a class="person-chip" href={'/users/' + selected.createdBy}>
-       <UserAvatar user={creator} size={20} />
-       <span>{person(selected.createdBy)}</span>
-      </a>
-      <time datetime={selected.createdAt}>{formatDate(selected.createdAt)}</time>
-     </header>
-     <div class="detail-card">
-      <div class="description-section">
-       {#if editingNotes}
-        <form class="inline-editor" onsubmit={(e) => { e.preventDefault(); void saveDescription(); }}>
-         <label>
-          Description
-          <textarea bind:value={notesDraft} rows="4" maxlength="2000" disabled={$notesAction.busy} placeholder="What should reviewers focus on?"></textarea>
-         </label>
-         <FormMessages error={$notesAction.error} />
-         <div class="inline-editor-actions">
-          <button type="submit" disabled={$notesAction.busy}>{$notesAction.busy ? 'Saving…' : 'Save description'}</button>
-          <button type="button" class="secondary" disabled={$notesAction.busy} onclick={() => { editingNotes = false; notesAction.clear(); }}>Cancel</button>
-         </div>
-        </form>
-       {:else}
-        <div class="description-head">
-         {#if selected.notes}
-          <div class="description">
-           <CommentMarkdown docId={'proof-' + selected._id} body={selected.notes} />
-          </div>
-         {:else}
-          <p class="description">No description provided.</p>
-         {/if}
-         {#if !data.detail.guest}
-          <button type="button" class="link-btn" onclick={startEditingNotes}>
-           {selected.notes ? 'Edit description' : '+ Add description'}
-          </button>
-         {/if}
-        </div>
-       {/if}
+    {#if editingNotes}
+     <form class="inline-editor" onsubmit={(e) => { e.preventDefault(); void saveDescription(); }}>
+      <label>
+       Description
+       <textarea bind:value={notesDraft} rows="4" maxlength="2000" disabled={$notesAction.busy} placeholder="What should reviewers focus on?"></textarea>
+      </label>
+      <FormMessages error={$notesAction.error} />
+      <div class="inline-editor-actions">
+       <button type="submit" disabled={$notesAction.busy}>{$notesAction.busy ? 'Saving…' : 'Save description'}</button>
+       <button type="button" class="secondary" disabled={$notesAction.busy} onclick={() => { editingNotes = false; notesAction.clear(); }}>Cancel</button>
       </div>
+     </form>
+    {:else}
+     <div class="description-head">
+      {#if selected.notes}
+       <div class="description">
+        <CommentMarkdown docId={'proof-' + selected._id} body={selected.notes} />
+       </div>
+      {:else}
+       <p class="description">No description provided.</p>
+      {/if}
+      {#if !data.detail.guest}
+       <button type="button" class="link-btn" onclick={startEditingNotes}>
+        {selected.notes ? 'Edit description' : '+ Add description'}
+       </button>
+      {/if}
+     </div>
+    {/if}
 
-      <div class="proof-pages">
+    <section class="detail-summary" aria-label="Proof summary">
+     <div class="proof-pages">
        <div class="proof-pages-head">
-        <h3>Pages &amp; files ({selected.pages?.length || 0})</h3>
-        <div class="proof-pages-actions">
-         {#if pageFilter}
-          <button type="button" class="link-btn" onclick={() => pageFilter = ''}>Show all issues</button>
-         {/if}
-         {#if !data.detail.guest && (selected.pages?.length || 0) < 20}
-          <button type="button" class="link-btn" disabled={$pagesAction.busy || uploadingFiles} onclick={() => { addingPages = !addingPages; pagesAction.clear(); uploadError = ''; }}>
-           {addingPages ? 'Cancel' : '+ Add pages or files'}
-          </button>
-         {/if}
-        </div>
+        <h3>Pages &amp; files ({totalProofItems})</h3>
+        {#if !data.detail.guest}
+         <button type="button" class="link-btn" disabled={$pagesAction.busy || uploadingFiles} onclick={() => { addingPages = !addingPages; pagesAction.clear(); uploadError = ''; }}>
+          {addingPages ? 'Cancel' : '+ Add pages or files'}
+         </button>
+        {/if}
+        {#if pageFilter}
+         <button type="button" class="link-btn proof-pages-clear" onclick={() => pageFilter = ''}>Show all issues</button>
+        {/if}
        </div>
 
        {#if addingPages && !data.detail.guest}
@@ -425,6 +518,40 @@
           bind:uploading={uploadingFiles}
           bind:error={uploadError}
          />
+         {#if isFileSystemAccessSupported() || isFilePickerSupported()}
+          <fieldset class="local-connect-assets">
+           <legend>Local or shared folders &amp; files</legend>
+           <small>Files stay on your computer or shared drive — nothing is uploaded. You can attach multiple folders or files.</small>
+           <div class="local-connect-buttons">
+            {#if isFileSystemAccessSupported()}
+             <button
+              type="button"
+              class="secondary"
+              disabled={$pagesAction.busy || uploadingFiles}
+              onclick={async () => {
+               addingPages = false;
+               await connectedFilesRef?.connectFolder();
+              }}
+             >
+              + Connect folder
+             </button>
+            {/if}
+            {#if isFilePickerSupported()}
+             <button
+              type="button"
+              class="secondary"
+              disabled={$pagesAction.busy || uploadingFiles}
+              onclick={async () => {
+               addingPages = false;
+               await connectedFilesRef?.connectFiles();
+              }}
+             >
+              + Connect files
+             </button>
+            {/if}
+           </div>
+          </fieldset>
+         {/if}
          <FormMessages error={uploadError || $pagesAction.error} />
          <div class="inline-editor-actions">
           <button
@@ -442,129 +569,100 @@
         <FormMessages error={$pagesAction.error} />
        {/if}
 
-       <ul class="page-list">
-        {#each selected.pages || [] as target (target)}
-         {@const isUpload = Boolean(proofUploadId(target, $pageUrl.origin))}
-         {@const label = proofPageLabel(target, $pageUrl.origin, selected.fileLabels)}
-         {@const key = normalizeProofPage(target, $pageUrl.origin)}
-         {@const count = pageIssueCounts.get(key) || 0}
-         {@const activeFilter = pageFilter === key}
-         {@const targetHref = !isUpload ? reviewPageHref(target, userEmail, widgetEnabled) : target}
-         <li class:filtered={activeFilter}>
-          <a class="page-target" href={targetHref} target="_blank" rel="noreferrer">
-           {#if isUpload}
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
-           {:else}
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
-           {/if}
-           <span>{label}</span>
-          </a>
-          <div class="page-row-actions">
-           <button
-            type="button"
-            class="page-count-btn"
-            class:active={activeFilter}
-            onclick={() => pageFilter = activeFilter ? '' : key}
-           >
-            {count} {count === 1 ? 'issue' : 'issues'}
-           </button>
-           {#if !data.detail.guest && (selected.pages?.length || 0) > 1}
+       {#if (selected.pages || []).length}
+        <ul class="page-list">
+         {#each selected.pages || [] as target (target)}
+          {@const uploadId = proofUploadId(target, $pageUrl.origin)}
+          {@const isUpload = Boolean(uploadId)}
+          {@const label = proofPageLabel(target, $pageUrl.origin, selected.fileLabels)}
+          {@const key = normalizeProofPage(target, $pageUrl.origin)}
+          {@const count = (issuesByTarget.get(key) || []).filter((i: Item) => i.status !== 'resolved').length}
+          {@const activeFilter = pageFilter === key}
+          {@const targetHref = uploadId ? fileViewerUrl(uploadId, { source: 'upload', proofId: selected._id }) : reviewPageHref(target, userEmail, widgetEnabled)}
+          <li class:filtered={activeFilter}>
+           <a class="page-target" href={targetHref} target={isUpload ? undefined : '_blank'} rel={isUpload ? undefined : 'noreferrer'}>
+            {#if isUpload}
+             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"/><path d="M14 2v6h6"/></svg>
+            {:else}
+             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10Z"/></svg>
+            {/if}
+            <span>{label}</span>
+           </a>
+           <div class="page-row-actions">
+            {#if uploadId}{@render revisions(uploadId, label)}{/if}
             <button
              type="button"
-             class="page-remove-btn"
-             aria-label={'Remove ' + label}
-             title="Remove from proof"
-             disabled={$pagesAction.busy}
-             onclick={() => removePage(target)}
+             class="page-count-btn"
+             class:active={activeFilter}
+             onclick={() => pageFilter = activeFilter ? '' : key}
             >
-             ×
+             {count} open {count === 1 ? 'issue' : 'issues'}
             </button>
-           {/if}
-          </div>
-         </li>
-        {/each}
-       </ul>
-      </div>
-     </div>
-    </section>
+            {#if !data.detail.guest && (selected.pages?.length || 0) > 1}
+             <button
+              type="button"
+              class="page-remove-btn"
+              aria-label={'Remove ' + label}
+              title="Remove from proof"
+              disabled={$pagesAction.busy}
+              onclick={() => removePage(target)}
+             >
+              ×
+             </button>
+            {/if}
+           </div>
+          </li>
+         {/each}
+        </ul>
+       {/if}
 
-    <section aria-labelledby="linked-issues-heading">
-     <div class="linked-issues-header">
-      <h2 class="section-heading" id="linked-issues-heading">
-       Linked issues ({filteredIssues.length}{#if pageFilter} of {linkedIssues.length}{/if})
-      </h2>
-      {#if !data.detail.guest}
-       <button type="button" class="link-btn add-issue-btn" onclick={() => showNewIssue = true}>
-        + Add issue
-       </button>
+       <ProofConnectedFilesList
+        bind:this={connectedFilesRef}
+        organizationId={data.organization.id}
+        projectId={selected.projectId}
+        proofId={selected._id}
+        readOnly={Boolean(data.detail.guest)}
+        connections={proofConnections}
+        files={proofConnectedFiles}
+        {issuesByTarget}
+        {revisions}
+        {pageFilter}
+        onFilterFile={(next) => (pageFilter = next)}
+        onRefresh={async () => {
+         await Promise.all([invalidate('app:proof-detail'), invalidate('app:workspace')]);
+        }}
+       />
+
+      {#if !(selected.pages || []).length && !proofConnections.length && !proofConnectedFiles.length}
+       <p class="muted empty-pages-note">No pages or files added yet. Click "+ Add pages or files" to add URLs, upload files, or connect local folders and files.</p>
       {/if}
      </div>
 
-     <FormMessages error={$issueAction.error} />
-
-     {#if filteredIssues.length}
-      <div class="linked-table-wrap">
-       <table class="data-table feedback-table linked-issues-table">
-        <thead>
-         <tr>
-          <th class="col-title">Title</th>
-          <th class="col-status">Status</th>
-          <th>Assignees</th>
-          {#if !data.detail.guest}<th class="col-actions"><span class="sr-only">Actions</span></th>{/if}
-         </tr>
-        </thead>
-        <tbody>
-         {#each filteredIssues as issue (issue._id)}
-          {@const assignees = assigneeIds(issue)}
-          <tr class="report-row" onclick={(e) => openIssueRow(e, issue._id)}>
-           <th scope="row" class="report-title-cell">
-            <a class="report-link" href={inboxUrl(issue._id)}>
-             <b>{issue.title}</b>
-            </a>
-            <span class="muted report-meta">{proofPageLabel(issue.page, $pageUrl.origin, selected.fileLabels)}</span>
-           </th>
-           <td class="report-status-cell">
-            <StatusBadge status={issue.status} />
-           </td>
-           <td>
-            {#if assignees.length}
-             <div class="avatar-stack">
-              {#each assignees.slice(0, 3) as uid (uid)}
-               <UserAvatar user={userById(uid)} size={22} />
-              {/each}
-             </div>
-            {:else}
-             <span class="muted">—</span>
-            {/if}
-           </td>
-           {#if !data.detail.guest}
-            <td class="unlink-cell">
-             <button
-              type="button"
-              class="secondary unlink-btn"
-              disabled={$issueAction.busy}
-              title="Remove from this proof and keep as a standalone issue"
-              onclick={() => unlinkIssue(issue._id)}
-             >
-              Unlink
-             </button>
-            </td>
-           {/if}
-          </tr>
-         {/each}
-        </tbody>
-       </table>
-      </div>
-     {:else}
-      <div class="panel empty-issues">
-       {#if pageFilter}
-        <p>No linked issues for this page.</p>
-       {:else}
-        <p>No issues on this proof yet. Reviewers can comment, require changes, or approve directly below without creating an issue.</p>
-       {/if}
-      </div>
-     {/if}
+     <div class="reporter-line">
+      Requested by
+      <a class="person-chip" href={'/users/' + selected.createdBy}>
+       <UserAvatar user={creator} size={20} />
+       <span>{person(selected.createdBy)}</span>
+      </a>
+      <time datetime={selected.createdAt}>{formatDate(selected.createdAt)}</time>
+     </div>
     </section>
+
+    <LinkedIssues
+     items={filteredIssues}
+     totalCount={linkedIssues.length}
+     filtered={Boolean(pageFilter)}
+     proofResolved={selected.status === 'resolved'}
+     {person}
+     {userById}
+     targetLabel={issueTargetLabel}
+     disabled={$issueAction.busy}
+     error={$issueAction.error}
+     readOnly={data.detail.guest}
+     onToggle={toggleIssueStatus}
+     onAdd={() => (showNewIssue = true)}
+     onClearFilter={() => (pageFilter = '')}
+    />
 
     <RequestedChanges
      items={requestedChanges}
@@ -654,6 +752,14 @@
              <path d="m9 5-7 7 7 7M2 12h11a8 8 0 0 1 8 8" />
             </svg>
            </button>
+           <CommentReactions
+            inline
+            disabled={Boolean(reactionBusy[c._id])}
+            reactions={reactionOverrides[c._id] ?? c.reactions}
+            currentUserId={data.user._id}
+            {person}
+            onToggle={(reaction, active) => toggleReaction(c, reaction, active)}
+           />
           </div>
          {/if}
         </div>
@@ -679,6 +785,7 @@
         {:else}
          <div class="bubble"><CommentMarkdown linkImages={Boolean(c.unverifiedAuthor || c.apiSubmitted)} docId={c._id} body={c.body} mentions={c.mentions || []} /></div>
         {/if}
+        {#if reactionErrors[c._id]}<FormMessages error={reactionErrors[c._id]} />{/if}
         {#if changeCommentId === c._id}<FormMessages error={$changeAction.error} />{/if}
         {#if deletingId === c._id}<FormMessages error={$deletion.error} />{/if}
        </div>
@@ -842,7 +949,7 @@
   <NewFeedback
    {projects}
    initialProject={selected.projectId}
-   initialPage={pageFilter || selected.pages?.[0] || ''}
+   initialPage={(!fileFilter && pageFilter) || selected.pages?.[0] || ''}
    proofId={selected._id}
    proofTitle={selected.title}
    onCreated={() => {
@@ -894,11 +1001,16 @@
   margin-bottom: 20px;
  }
  .detail-header {
+  grid-column: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: 12px;
+ }
+ .detail-header-row {
   display: flex;
   align-items: center;
   gap: 16px;
-  padding-bottom: 24px;
-  margin-bottom: 24px;
  }
  .detail-header-actions {
   display: inline-flex;
@@ -920,6 +1032,10 @@
   margin: 0;
   line-height: 1.2;
  }
+ .detail-main .description {
+  --fn-markdown-surface: var(--fn-canvas);
+  margin: 0;
+ }
  .detail-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 324px;
@@ -929,8 +1045,15 @@
   grid-column: 1;
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
   min-width: 0;
+ }
+ .detail-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
  }
  .detail-card {
   padding: 28px;
@@ -938,6 +1061,8 @@
   overflow-wrap: anywhere;
  }
  .detail-sidebar {
+  grid-column: 2;
+  grid-row: 2;
   position: sticky;
   top: 84px;
   padding: 0 24px;
@@ -946,21 +1071,22 @@
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 8px;
-  padding: 12px 20px;
-  background: var(--fn-ink);
-  color: var(--fn-surface);
-  border-top-left-radius: calc(var(--fn-radius) - 1px);
-  border-top-right-radius: calc(var(--fn-radius) - 1px);
+  gap: 6px;
+  margin-top: 4px;
+  color: var(--fn-muted);
   font-size: 13px;
+ }
+ .reporter-line .person-chip {
+  color: var(--fn-ink);
+  font-weight: 600;
+  text-decoration: none;
+ }
+ .reporter-line .person-chip:hover {
+  text-decoration: underline;
  }
  .reporter-line time {
   margin-left: auto;
-  opacity: 0.8;
   font-size: 12px;
- }
- .reporter-line .person-chip {
-  color: inherit;
  }
  .person-chip {
   display: inline-flex;
@@ -972,7 +1098,7 @@
  }
  .description-head {
   display: flex;
-  align-items: flex-start;
+  align-items: baseline;
   justify-content: space-between;
   gap: 12px;
  }
@@ -992,22 +1118,15 @@
   padding: 7px 12px;
   font-size: 13px;
  }
- .proof-pages {
-  margin-top: 22px;
-  padding-top: 18px;
-  border-top: 1px solid var(--fn-border);
- }
  .proof-pages-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 8px;
   margin-bottom: 10px;
  }
- .proof-pages-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
+ .proof-pages-clear {
+  margin-left: auto;
  }
  .add-pages-box {
   margin: 12px 0 16px;
@@ -1092,19 +1211,9 @@
   color: var(--fn-accent-ink);
   background: var(--fn-soft);
  }
- .linked-issues-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 12px;
- }
  .section-heading {
   margin: 0 0 12px;
   font-size: 18px;
- }
- .linked-issues-header .section-heading {
-  margin: 0;
  }
  .link-btn {
   background: transparent;
@@ -1116,32 +1225,6 @@
  }
  .link-btn:hover {
   background: var(--fn-soft);
- }
- .linked-table-wrap {
-  overflow-x: auto;
- }
- .linked-issues-table {
-  min-width: 480px;
- }
- .avatar-stack {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
- }
- .unlink-cell {
-  width: 1%;
-  white-space: nowrap;
-  text-align: right;
- }
- .unlink-btn {
-  padding: 5px 10px;
-  font-size: 12px;
- }
- .empty-issues {
-  padding: 20px 24px;
- }
- .empty-issues p {
-  margin: 0;
  }
  .sidebar-fields label:first-child {
   margin-top: 0;
@@ -1221,11 +1304,14 @@
   grid-template-columns: 32px minmax(0, 1fr);
   gap: 12px;
   align-items: start;
+  border-radius: 8px;
+  transition: background 0.35s ease, box-shadow 0.35s ease;
  }
  .message.flash {
-  outline: 2px solid var(--fn-focus);
-  outline-offset: 6px;
-  border-radius: 8px;
+  background: color-mix(in srgb, var(--fn-focus) 18%, var(--fn-surface));
+  box-shadow:
+   0 0 0 6px color-mix(in srgb, var(--fn-focus) 18%, var(--fn-surface)),
+   0 0 0 8px var(--fn-focus);
  }
  .activity-icon {
   display: inline-flex;
@@ -1249,14 +1335,22 @@
   align-items: center;
   gap: 4px;
   margin-left: auto;
+  line-height: 1;
  }
- .comment-actions button {
+ .comment-actions > button {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  margin: 0;
+  padding: 0;
   background: transparent;
   border: 0;
   color: var(--fn-muted);
-  padding: 4px;
  }
- .comment-actions button:hover {
+ .comment-actions > button:hover {
   color: var(--fn-ink);
   background: var(--fn-soft);
  }
@@ -1283,15 +1377,60 @@
  .bubble {
   color: var(--fn-ink);
  }
+ @supports (color: contrast-color(red)) {
+  .bubble {
+   color: contrast-color(var(--fn-surface));
+  }
+ }
  .deleted {
   color: var(--fn-muted);
   font-style: italic;
  }
+ .local-connect-assets {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin: 14px 0 18px;
+ }
+ .local-connect-assets legend {
+  font-size: 13px;
+  font-weight: 600;
+  padding: 0;
+  margin-bottom: 5px;
+ }
+ .local-connect-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
+ }
+ .local-connect-buttons button {
+  padding: 7px 12px;
+ }
+ .empty-pages-note {
+  margin: 8px 0 0;
+  font-size: 13px;
+ }
+ @media (max-width: 700px) {
+  .detail-header-row {
+   flex-wrap: wrap;
+  }
+  .detail-header h1 {
+   font-size: 26px;
+  }
+ }
+ @media (max-width: 620px) {
+  .page-list li { flex-wrap: wrap; gap: 6px; }
+  .page-row-actions { margin-left: auto; }
+ }
  @media (max-width: 960px) {
   .detail-grid {
    grid-template-columns: 1fr;
+   grid-template-rows: auto;
   }
   .detail-sidebar {
+   grid-column: 1;
+   grid-row: auto;
    position: static;
    padding: 24px 0 0;
    margin-top: 24px;

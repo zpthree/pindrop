@@ -84,7 +84,7 @@
        <li>In your app’s settings, choose <strong>Add MCP server</strong>.</li>
        <li>Name it <strong>pindrop</strong>, paste the link and choose <strong>Streamable HTTP</strong> if asked.</li>
       {/if}
-      <li>Sign in to pindrop and choose a project. To share summaries, check <strong>Create issues and post comments as you</strong>. Select <strong>Allow access</strong>.</li>
+      <li>Sign in to pindrop and choose a project. To share summaries, check <strong>Create issues, update screenshots, and post comments as you</strong>. Select <strong>Allow access</strong>.</li>
       {#if app === 'Google Gemini'}
        <li>In a Gemini 4 Neon chat, type <strong>@</strong> and select pindrop.</li>
       {/if}

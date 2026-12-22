@@ -13,6 +13,7 @@ async function consent({ url, cookies }: RequestEvent) {
  const identity = await root.identity(cookies.get('feedback_session') || '');
  if (!identity) redirect(303, '/login?next=' + encodeURIComponent(url.pathname + url.search));
  if (!identity.active) error(403, 'Join an organization before connecting a chat app.');
+ if (!await root.organizations.hasAccess(identity.active.id)) redirect(303, '/billing?next=' + encodeURIComponent(url.pathname + url.search));
  return { request, user: identity.user, team: identity.active, store: root.forOrganization(identity.active.id) };
 }
 

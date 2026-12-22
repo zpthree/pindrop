@@ -9,8 +9,9 @@ export const oauthHeaders = { 'Cache-Control': 'no-store', 'Referrer-Policy': 'n
 
 export function oauthFailure(reason: unknown) {
  const known = reason instanceof Problem;
+ const status = known ? reason.status : 503;
  return Response.json({ error: known ? reason.code || 'invalid_request' : 'server_error' },
-  { status: known ? reason.status : 503, headers: oauthHeaders });
+  { status, headers: status === 413 ? { ...oauthHeaders, Connection: 'close' } : oauthHeaders });
 }
 
 const redirectUri = z.string().max(2048).refine(raw => {
@@ -92,7 +93,7 @@ export async function exchangeToken(store: Store, params: URLSearchParams) {
  const grant = await grants.findOne({ ...filter, ...proof });
  if (!grant) throw invalid;
  const key = await store.db.collection('apiKeys').findOne({ _id: grant.keyId, revokedAt: { $exists: false }, expiresAt: { $gt: now } });
- if (!key) throw invalid;
+ if (!key || !await store.organizations.hasAccess(key.organizationId)) throw invalid;
  const access = 'fnm_' + secret(), refresh = secret();
  const seconds = Math.min(3600, Math.floor((key.expiresAt.getTime() - now.getTime()) / 1000));
  if (seconds < 1) throw invalid;

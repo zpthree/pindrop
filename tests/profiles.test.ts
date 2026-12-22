@@ -95,8 +95,11 @@ test('saved feedback view is persisted on user profile, scoped by organization, 
   await addTeammate(store,'member@example.test');
   const member=await login('member@example.test');
   assert.equal(store.feedbackViewOf(member),null);
-  const saved=await store.updateFeedbackView(member,{projectId:'proj1',status:'resolved',assigneeId:String(member._id),q:'  nav  ',environment:'staging'});
-  assert.deepEqual(saved,{projectId:'proj1',status:'resolved',assigneeId:String(member._id),q:'nav',environment:'staging'});
+  await store.db.collection('users').updateOne({_id:member._id},{$set:{feedbackViews:{[store.organizationId]:{environment:'production'}}}});
+  const legacy=await store.db.collection('users').findOne({_id:member._id});
+  assert.equal(store.feedbackViewOf(legacy as any),null);
+  const saved=await store.updateFeedbackView(member,{projectId:'proj1',status:'resolved',assigneeId:String(member._id),q:'  nav  '});
+  assert.deepEqual(saved,{projectId:'proj1',status:'resolved',assigneeId:String(member._id),q:'nav'});
   const reloaded=await store.db.collection('users').findOne({_id:member._id});
   assert.deepEqual(store.feedbackViewOf(reloaded as any),saved);
   assert.equal(store.forOrganization('b'.repeat(24)).feedbackViewOf(reloaded as any),null);
