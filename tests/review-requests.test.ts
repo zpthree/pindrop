@@ -193,7 +193,12 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.equal((await store.userProfile(report.reporterId)).total,2);
   const unrelated=await store.createProject(admin.user,{name:'Other project'});
   assert.equal((await post({...payload,projectId:String(unrelated._id),pages:[uploaded.page]})).status,400);
-  const uploadInvite=await store.invitation(uploadToken);await store.revokeInvitation(admin.user,String(uploadInvite!._id));
+  const uploadInvite=await store.invitation(uploadToken);
+  await store.updateProof(admin.user,uploadInvite!.proofId,{status:'resolved'});
+  for(const url of [uploadGuide.url,fileUrl,content+'?review='+uploadToken])assert.equal((await fetch(url)).status,410);
+  await assert.rejects(store.uploadGuestFeedback(id,uploaded.page,{review:uploadToken,email:fileEmail,title:'Late',separateIssue:true}),{status:410});
+  await store.updateProof(admin.user,uploadInvite!.proofId,{status:'open'});
+  await store.revokeInvitation(admin.user,String(uploadInvite!._id));
   assert.equal((await fetch(content+'?review='+uploadToken)).status,410);
   assert.equal((await fetch(fileUrl,{method:'POST',headers:{Origin:origin},body:new URLSearchParams({title:'Revoked'})})).status,410);
   await store.setVisitorFeedback(admin.user,id,true);

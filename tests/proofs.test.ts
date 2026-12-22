@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { MongoClient } from 'mongodb';
 import { Store, oid, uploadPageUrl } from '../src/lib/server/store.js';
+import { storageUsage } from '../src/lib/server/storage.js';
 import { addTeammate } from './team-fixture.js';
 
 test('proofs lifecycle: review creation, 0-issue sign-off, URL feedback routing, and completion gates', async () => {
@@ -271,6 +272,8 @@ test('proof comments, review guides and workflow invariants', async t => {
    await assert.rejects(store.createReviewRequest(admin, { proofId: closingId, pages: ['https://guide.test/other'], recipients }), { status: 400 });
    await assert.rejects(store.createReviewRequest(admin, { proofId: closingId, fileLabels: {}, recipients }), { status: 400 });
    await store.updateProof(admin, closingId, { status: 'resolved' });
+   assert.equal(await store.invitation(review.token), null);
+   await assert.rejects(store.reviewProject(projectId, page, review.token), { status: 410 });
    assert.equal(await store.findActiveProofForPage(projectId, page, review.token), null);
    assert.equal(String((await store.findActiveProofForPage(projectId, page))?._id), String(active._id));
   });
@@ -534,10 +537,13 @@ test('proof comments, review guides and workflow invariants', async t => {
 
   await t.test('a proof closed during issue creation does not retain an open issue', async () => {
    const proofId = String((await create())._id);
+   const before = await storageUsage(store);
+   const screenshot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=';
    await assert.rejects(store.createReport(async () => {
     await store.updateProof(admin, proofId, { status: 'resolved' });
     return admin;
-   }, { ...issue, proofId }), { code: 'PROOF_RESOLVED' });
+   }, { ...issue, proofId, screenshot }), { code: 'PROOF_RESOLVED' });
+   assert.deepEqual(await storageUsage(store), before);
    assert.equal(await store.openProofIssueCount(proofId), 0);
   });
 

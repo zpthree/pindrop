@@ -543,17 +543,26 @@ export class Store {
   });
  }
  async uploadGuestFeedback(projectId:string,page:string,input:any){
+  const {title,description,name,separateIssue,requireChanges,review,fileFeedback,screenshot}=input;
+  const invite=typeof review==='string'?await this.invitation(review):null;
+  if(invite?.kind!=='review'||invite.organizationId!==this.organizationId||invite.projectId!==projectId||
+     !invite.reviewPages?.includes(normalizeProofPage(page)))throw new Problem(410,'This file review is no longer available.');
   const id=reviewUploadId(page);
   if(!id||new URL(page).search||!(await this.reviewFileNames(projectId,[page]))[id])throw new Problem(403,'File is not available');
   const email=normalizeEmail(input.email);
-  return this.submitPageFeedback(()=>this.visitorUser(email,input.name),projectId,normalizeProofPage(page),{
-   ...input,environment:'review'
+  return this.submitPageFeedback(()=>this.visitorUser(email,name),projectId,normalizeProofPage(page),{
+   title,description,name,email,separateIssue,requireChanges,review,fileFeedback,screenshot,environment:'review'
   });
  }
  async submitPageFeedback(author:User|(()=>Promise<User>),projectId:string,page:string,input:any){
   const separateIssue=input.separateIssue===true;
   const guest=typeof author==='function'||author.guest;
   const proof=separateIssue||(guest&&!input.review)?null:await this.findActiveProofForPage(projectId,page,input.review);
+  if(guest&&input.review&&!separateIssue&&!proof){
+   // A guide can close between validation and routing. Only legacy guides lack a proof.
+   const invite=await this.invitation(input.review);
+   if(invite?.kind!=='review'||invite.proofId)throw new Problem(410,'This proof is no longer open for review.');
+  }
   if(proof&&!this.hasVisualFeedback(input)){
    const proofId=String(proof._id);
    const body=this.formatProofFeedbackComment(input.title,input.description,page,proof,input.fileFeedback?.fileId);
@@ -722,6 +731,7 @@ export class Store {
    $or:[{expiresAt:{$gt:new Date()}},{kind:'review',reviewMode:{$in:['guide','files']},expiresAt:{$type:'null'}}]
   });
   if(!invite||!await this.organizations.hasAccess(invite.organizationId))return null;
+  if(invite.kind==='review'&&invite.proofId&&await this.forOrganization(invite.organizationId).isProofResolved(invite.proofId))return null;
   return invite;
  }
  private async visitorUser(email:string,name:unknown){
@@ -1545,18 +1555,20 @@ export class Store {
    :await this.nextFeedbackNumber(projectId,page);
   // Binary is embedded in the same bounded document: report and screenshot are atomic.
   try{
-   await withStorage(this,screenshot?.length()??0,()=>this.db.collection('reports').insertOne({...report,...(clientMutationId?{clientMutationId}:{}),...(screenshot?{screenshot}:{})}));
+   await withStorage(this,screenshot?.length()??0,async()=>{
+    await this.db.collection('reports').insertOne({...report,...(clientMutationId?{clientMutationId}:{}),...(screenshot?{screenshot}:{})});
+    if(proofId&&await this.isProofResolved(proofId)){
+     // A proof may have closed after the lookup but before insertion.
+     const undo=await this.db.collection('reports').deleteOne({...this.scope,_id:report._id,proofId,status:'open',stateVersion:{$exists:false}});
+     if(undo.deletedCount)throw resolvedProofLinkError();
+    }
+   });
   }catch(error){
    if(isDuplicateKey(error)&&clientMutationId){
     const existing=await this.db.collection('reports').findOne({...this.scope,projectId,clientMutationId},{projection:{screenshot:0}});
     if(existing)return presentReport(existing);
    }
    throw error;
-  }
-  if(proofId&&await this.isProofResolved(proofId)){
-   // A proof may have closed after the lookup but before insertion.
-   const undo=await this.db.collection('reports').deleteOne({...this.scope,_id:report._id,proofId,status:'open',stateVersion:{$exists:false}});
-   if(undo.deletedCount)throw resolvedProofLinkError();
   }
   await this.notifyNewIssue(report);
   return report;

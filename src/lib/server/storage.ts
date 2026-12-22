@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { MongoError, type Db } from 'mongodb';
 import type { StorageUsage } from '../billing.js';
 import { loadBillingAdapter } from './billing-adapter.js';
@@ -9,6 +10,7 @@ type Counter = {
  _id: string;
  usedBytes: number;
  pending: number;
+ reservations: string[];
  revision: number;
  updatedAt: Date;
 };
@@ -42,7 +44,7 @@ async function counter(workspace: Workspace): Promise<Counter> {
   // No write can reserve space until the first reader finishes counting legacy data.
   const usedBytes = await measure(workspace);
   return (await retryUpsert(() => collection.findOneAndUpdate({ _id }, { $setOnInsert: {
-   usedBytes, pending: 0, revision: 0, updatedAt: new Date()
+   usedBytes, pending: 0, reservations: [], revision: 0, updatedAt: new Date()
   } }, { upsert: true, returnDocument: 'after' })))!;
  }
  if (!record.pending || record.updatedAt.getTime() > Date.now() - 5 * 60_000) return record;
@@ -51,7 +53,7 @@ async function counter(workspace: Workspace): Promise<Counter> {
  // Reconcile only after an idle period and discard a scan raced by another write.
  const usedBytes = await measure(workspace);
  return await collection.findOneAndUpdate({ _id, revision: record.revision }, {
-  $set: { usedBytes, pending: 0 }, $inc: { revision: 1 }, $currentDate: { updatedAt: true }
+  $set: { usedBytes, pending: 0, reservations: [] }, $inc: { revision: 1 }, $currentDate: { updatedAt: true }
  }, { returnDocument: 'after' }) ?? counter(workspace);
 }
 
@@ -73,14 +75,16 @@ export async function withStorage<T>(workspace: Workspace, bytes: number, write:
  const { limitBytes } = await storageUsage(workspace);
  const collection = counters(workspace.db);
  const _id = workspace.organizationId;
+ const reservationId = randomUUID();
  const reserved = await collection.updateOne({
   _id, ...(limitBytes === null ? {} : { usedBytes: { $lte: limitBytes - bytes } })
- }, { $inc: { usedBytes: bytes, pending: 1, revision: 1 }, $currentDate: { updatedAt: true } });
+ }, { $push: { reservations: reservationId }, $inc: { usedBytes: bytes, pending: 1, revision: 1 }, $currentDate: { updatedAt: true } });
  if (!reserved.matchedCount) {
   throw new Problem(409, 'This file would exceed your organization’s storage limit. Contact an organization admin.', 'STORAGE_LIMIT_EXCEEDED');
  }
  async function settle(saved: boolean) {
-  await collection.updateOne({ _id, pending: { $gt: 0 } }, {
+  await collection.updateOne({ _id, reservations: reservationId }, {
+   $pull: { reservations: reservationId },
    $inc: { usedBytes: saved ? 0 : -bytes, pending: -1, revision: 1 }, $currentDate: { updatedAt: true }
   });
  }

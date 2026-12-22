@@ -141,6 +141,29 @@ test('in-memory custom adapter enforces access gates and storage limits', async 
  }
 });
 
+test('a reconciled storage reservation cannot refund a newer write', async () => {
+ const team = root.forOrganization(String(new ObjectId()));
+ const counters = team.db.collection<{ _id: string; pending: number; reservations: string[]; updatedAt: Date }>('organizationStorage');
+ const key = { _id: team.organizationId };
+ const ready = Promise.withResolvers<void>();
+ const write = Promise.withResolvers<void>();
+ const old = withStorage(team, 40, async () => {
+  ready.resolve();
+  await write.promise;
+ });
+ await ready.promise;
+ await counters.updateOne(key, { $set: { updatedAt: new Date(0) } });
+ assert.equal((await storageUsage(team)).usedBytes, 0);
+ await withStorage(team, 70, async () => {
+  write.reject(Error('failed'));
+  await assert.rejects(old, /failed/);
+  assert.equal((await storageUsage(team)).usedBytes, 70);
+  assert.equal((await counters.findOne(key))?.pending, 1);
+  return true;
+ });
+ assert.deepEqual((await counters.findOne(key))?.reservations, []);
+});
+
 test('runtime BILLING_ADAPTER module integrates with HTTP billing, checkout, webhook, and access gating', async () => {
  const dir = mkdtempSync(join(tmpdir(), 'pindrop-adapter-'));
  const adapterPath = join(dir, 'adapter.mjs');
