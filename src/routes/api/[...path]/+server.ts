@@ -187,7 +187,7 @@ const handler:RequestHandler=async(event)=>{
    if(op==='members'&&method==='POST'){
     await root.rate('organization-invite:'+user._id,30,3600000);
     const invite=await teams.invite(id,user.email,body.email,body.role);
-    try{await sendOrganizationInvite(invite.email,invite.name,portal);}
+    try{if(!invite.suppressed)await sendOrganizationInvite(invite.email,invite.name,portal);}
     catch{return reply({delivered:false},201);}
     return reply({delivered:true},201);
    }

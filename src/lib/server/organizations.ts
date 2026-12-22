@@ -13,7 +13,12 @@ export function requiresSubscription(id: string) {
 type Role = 'admin' | 'member';
 type Seat = { email: string; role: Role; expiresAt?: Date; notifications?: Overrides };
 type Organization = { _id: string; name: string; members: Seat[]; bootstrapped: boolean; notifications?: Preferences; sessionDays?: SessionDays };
-type AccessRequest = { email: string; requestedAt: Date; approvedAt?: Date };
+type AccessRequest = { email: string; requestedAt: Date; approvedAt?: Date; claimingAt?: Date };
+
+// A crashed creator must not lock an approval indefinitely.
+const availableApproval = () => ({ $or: [
+ { claimingAt: { $exists: false } }, { claimingAt: { $lt: new Date(Date.now() - 5 * 60e3) } }
+] });
 
 export function isSiteOwner(email: string, team?: {id: string; role: string}) {
  return team?.id === ORIGINAL_ORG && team.role === 'admin' &&
@@ -146,7 +151,7 @@ export class Organizations {
    const request = await this.requests.findOneAndUpdate(pending, { $set: { approvedAt: new Date() } });
    if (request) return request.email;
   } else if (decision === 'decline' || decision === 'revoke') {
-   const result = await this.requests.deleteOne({ _id: id, approvedAt: { $exists: decision === 'revoke' } });
+   const result = await this.requests.deleteOne({ _id: id, approvedAt: { $exists: decision === 'revoke' }, ...availableApproval() });
    if (result.deletedCount) return null;
   } else throw new Problem(400, 'Choose approve, decline or revoke');
   throw new Problem(409, 'This request changed. Refresh the page and try again.');
@@ -181,14 +186,19 @@ export class Organizations {
   email = normalizeEmail(email);
   const name = nameInput(rawName);
   const adapter = await loadBillingAdapter();
-  if (!adapter.isConfigured()) {
-   // Claim the approval atomically so a concurrent revocation or second creation cannot also win.
-   const approval = await this.requests.findOneAndDelete({ email, approvedAt: { $type: 'date' } });
-   if (!approval) throw new Problem(403, 'The site owner must approve your request before you can create an organization.');
-  }
+  const claimingAt = new Date();
+  const approval = adapter.isConfigured() ? null : await this.requests.findOneAndUpdate(
+   { email, approvedAt: { $type: 'date' }, ...availableApproval() }, { $set: { claimingAt } });
+  if (!adapter.isConfigured() && !approval) throw new Problem(403, 'The site owner must approve your request before you can create an organization.');
+  const claim = approval ? { _id: approval._id, claimingAt } : { email };
   const id = new ObjectId().toHexString();
-  await this.teams.insertOne({ _id: id, name, members: [{ email, role: 'admin' }], bootstrapped: true }).catch(membershipConflict);
-  if (adapter.isConfigured()) await this.requests.deleteOne({ email });
+  try {
+   await this.teams.insertOne({ _id: id, name, members: [{ email, role: 'admin' }], bootstrapped: true });
+  } catch (error) {
+   if (approval) await this.requests.updateOne(claim, { $unset: { claimingAt: '' } });
+   membershipConflict(error);
+  }
+  await this.requests.deleteOne(claim);
   return id;
  }
 
@@ -278,19 +288,19 @@ export class Organizations {
 
  async invite(id: string, actor: string, address: unknown, role: unknown) {
   const email = normalizeEmail(address);
-  if (await this.teams.findOne({ members: { $elemMatch: { email, expiresAt: { $exists: false } } } }, { projection: { _id: 1 } })) {
-   throw new Problem(409, 'This address is already a member of an organization.');
-  }
   const seat = { email, role: roleInput(role), expiresAt: new Date(Date.now() + 7 * 86400e3) };
-  const team = await this.teams.findOneAndUpdate({
-   _id: id, members: { $elemMatch: adminSeat(actor), $not: { $elemMatch: { email, ...live() } } }
-  }, [{ $set: { members: { $concatArrays: [
+  const eligible = { _id: id, members: { $elemMatch: adminSeat(actor), $not: { $elemMatch: { email, ...live() } } } };
+  const suppressed = !!await this.teams.findOne({
+   _id: { $ne: id }, members: { $elemMatch: { email, expiresAt: { $exists: false } } }
+  }, { projection: { _id: 1 } });
+  const team = suppressed ? await this.teams.findOne(eligible, { projection: { name: 1 } })
+   : await this.teams.findOneAndUpdate(eligible, [{ $set: { members: { $concatArrays: [
    { $filter: { input: '$members', cond: { $or: [
     { $eq: [{ $type: '$$this.expiresAt' }, 'missing'] }, { $gt: ['$$this.expiresAt', '$$NOW'] }
    ] } } }, { $literal: [seat] }
   ] } } }]).catch(membershipConflict);
   if (!team) throw new Problem(409, 'Already a member or invited, or admin access changed');
-  return { ...seat, name: organizationName(id, team.name) };
+  return { ...seat, suppressed, name: organizationName(id, team.name) };
  }
 
  async accept(id: string, email: string) {

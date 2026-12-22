@@ -101,6 +101,30 @@ test('upgrading overlapping rosters stops without dropping either membership and
  } finally { await client.close(); await mongo.stop(); }
 });
 
+test('creation releases failed claims and recovers stale claims without racing revocation', async () => {
+ const mongo = await MongoMemoryServer.create({ binary });
+ const client = await new MongoClient(mongo.getUri()).connect();
+ try {
+  const db = client.db('claims');
+  const store = new Store(db);
+  await store.init();
+  await approveCreator(store, admin);
+  const requests = db.collection('accessRequests');
+  const { _id } = (await requests.findOne({ email: admin }))!;
+  await db.command({ collMod: 'organizations', validator: { name: { $ne: 'Fail' } } });
+  await assert.rejects(store.organizations.create(admin, 'Fail'), { code: 121 });
+  assert.equal((await requests.findOne({ _id }))?.claimingAt, undefined);
+  assert.equal(await store.organizations.canCreate(admin), true);
+  await requests.updateOne({ _id }, { $set: { claimingAt: new Date() } });
+  await assert.rejects(store.organizations.decideAccess(_id, 'revoke'), { status: 409 });
+  await assert.rejects(store.organizations.create(admin, 'Concurrent'), { status: 403 });
+  await requests.updateOne({ _id }, { $set: { claimingAt: new Date(0) } });
+  const results = await Promise.allSettled(['Retry', 'Concurrent'].map(name => store.organizations.create(admin, name)));
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+  assert.equal(await requests.countDocuments(), 0);
+ } finally { await client.close(); await mongo.stop(); }
+});
+
 test('concurrent creates and invitation acceptance only grant one membership', async () => {
  const mongo = await MongoMemoryServer.create({ binary });
  const client = await new MongoClient(mongo.getUri()).connect();
@@ -389,7 +413,17 @@ test('church team only sees its website, including direct URLs, API keys and fil
   assert.equal(choices.at(-1)._id,directory.find((u:any)=>u.name==='Church visitor')._id);
   assert.equal(choices.at(-1).email,admin);
 
-  assert.equal((await request(pastor,'/api/'+members,'POST',{email:admin,role:'member'})).status,409);
+  const mailCount = mail.length;
+  const invite = (email: string) => request(pastor, '/api/'+members, 'POST', { email, role: 'member' });
+  const suppressed = await invite(admin);
+  assert.equal(suppressed.status, 201);
+  assert.equal(mail.length, mailCount);
+  assert.ok(!(await api(pastor, 'organizations')).members.some((seat:any) => seat.email === admin));
+  const sent = await invite('another@shared.test');
+  assert.equal(sent.status, 201);
+  assert.deepEqual(await suppressed.json(), await sent.json());
+  assert.equal(mail.length, mailCount + 1);
+  for (const email of [volunteer, 'another@shared.test', 'invited@shared.test']) assert.equal((await invite(email)).status, 409);
   assert.equal((await request(owner,'/api/organizations','POST',{name:'Second team'})).status,409);
   await denied(owner,'/api/organizations/'+church+'/accept','POST',{});
   await denied(owner,'/api/organizations/'+office+'/select','POST',{});
