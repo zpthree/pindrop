@@ -19,7 +19,7 @@ import { proofFileHistory, indexProofRevisions, type ProofFileRevision, type Fil
 import { classifyFile, inferMimeType, isMediaKind } from '../files/registry.js';
 import { connectionKey } from '../files/handles-db.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
-import { type Db, type Document, ObjectId, Binary } from 'mongodb';
+import { type Db, type Document, type AnyBulkWriteOperation, ObjectId, Binary } from 'mongodb';
 import { checkRecapture, currentScreenshot, screenshotInput } from './screenshots.js';
 
 export const hash = (value:string) => createHash('sha256').update(value).digest('hex');
@@ -170,6 +170,7 @@ export class Store {
    this.db.collection('proofActivity').createIndex({organizationId:1,proofId:1,createdAt:-1,_id:-1}),
    this.db.collection('uploads').createIndex({organizationId:1}),
    this.db.collection('commentImages').createIndex({organizationId:1,createdAt:-1,_id:-1}),
+   this.db.collection('fileSyncLocks').createIndex({expiresAt:1},{expireAfterSeconds:0}),
    this.db.collection('folderConnections').createIndex({organizationId:1,projectId:1,proofId:1,createdAt:-1}),
    this.db.collection('folderConnections').createIndex({organizationId:1,createdAt:-1}),
    this.db.collection('projectFiles').createIndex({organizationId:1,projectId:1,status:1,updatedAt:-1}),
@@ -2991,7 +2992,7 @@ export class Store {
    const pattern=textInput(query,'search',200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
    filter.$or=[{relativePath:{$regex:pattern,$options:'i'}},{name:{$regex:pattern,$options:'i'}}];
   }
-  const docs=await this.db.collection<Record<string,any>>('projectFiles').find(filter,{projection:{revisions:{$slice:-20}}}).sort({status:1,relativePath:1}).toArray();
+  const docs=await this.db.collection<Record<string,any>>('projectFiles').find(filter,{projection:{revisions:{$slice:-20}}}).sort({status:1,relativePath:1}).limit(2000).toArray();
   const stats=await this.fileFeedbackStats(projectId,docs.map(doc=>String(doc._id)));
   const files:Record<string,any>[]=docs.map(doc=>{
    const counts=stats.get(String(doc._id));
@@ -3006,6 +3007,21 @@ export class Store {
    project:{_id:project._id,name:project.name,folderMeta:project.folderMeta??null},
    files
   };
+ }
+ private async withFileSyncLock<T>(scope:string,run:()=>Promise<T>){
+  const locks=this.db.collection<{_id:string;claim:string;expiresAt:Date}>('fileSyncLocks');
+  const _id=this.organizationId+':'+scope,claim=secret(),now=new Date();
+  try{
+   await locks.updateOne({_id,expiresAt:{$lte:now}},{$set:{claim,expiresAt:new Date(now.getTime()+60_000)}},{upsert:true});
+  }catch(error){
+   if(isDuplicateKey(error))throw new Problem(409,'A folder sync is already in progress. Try again shortly.');
+   throw error;
+  }
+  try{
+   return await run();
+  }finally{
+   await locks.deleteOne({_id,claim});
+  }
  }
  private async reconcileScopedFiles(
   user:User,
@@ -3035,6 +3051,11 @@ export class Store {
      {connectionDeleted:{$ne:true}}
     ]
    };
+  // Keep deletes and parking ahead of their dependent moves, even across batches.
+  const operations:AnyBulkWriteOperation[]=[];
+  const updateFile=(_id:ObjectId,update:Document)=>{
+   operations.push({updateOne:{filter:{...this.scope,projectId,_id},update}});
+  };
   const existingDocs=await collection.find(scopeFilter).toArray();
   const activeByPath=new Map<string,Record<string,any>>();
   const deletedDocs:Record<string,any>[]=[];
@@ -3054,13 +3075,28 @@ export class Store {
   const actorId=String(user._id);
   const summary:SyncSummary={added:0,modified:0,renamed:0,deleted:0,restored:0,unchanged:0};
 
-  // Precompute unmatched fingerprints so unambiguous rename chains (a -> b, b -> c) preserve both file identities.
-  const preliminaryDisappearedFps=new Set<string>();
-  const preliminaryNewFps=new Set<string>();
-  if(!partial){
-   for(const [path,doc] of activeByPath)if(!incomingByPath.has(path))preliminaryDisappearedFps.add(doc.currentFingerprint);
-   for(const [path,entry] of incomingByPath)if(!activeByPath.has(path))preliminaryNewFps.add(entry.fingerprint);
+  // Parking changes only relativePath. Recover the original name from the saved
+  // metadata, including after a crash that already moved another file into it.
+  const displaced:Record<string,any>[]=[];
+  for(const [path,doc] of activeByPath){
+   if(path!==`__rename_tmp__/${doc._id}`)continue;
+   const original=doc.folder?doc.folder+'/'+doc.name:doc.name;
+   if(!original||original===path)continue;
+   activeByPath.delete(path);
+   doc.relativePath=original;
+   if(activeByPath.has(original)&&!partial){
+    displaced.push(doc);
+   }else if(activeByPath.has(original)){
+    updateFile(doc._id,{$set:{status:'deleted',relativePath:original,deletedAt:now}});
+    deletedDocs.push(doc);
+   }else{
+    updateFile(doc._id,{$set:{relativePath:original}});
+    activeByPath.set(original,doc);
+   }
   }
+  // Defer every displaced identity, including interior links and cycles.
+  const activeFps=new Set([...activeByPath.values(),...displaced].map(doc=>doc.currentFingerprint));
+  const incomingFps=new Set(entries.map(entry=>entry.fingerprint));
   const deferredChainPaths=new Set<string>();
 
   // Pass 1: Still-present active files (unchanged or modified in place).
@@ -3078,8 +3114,8 @@ export class Store {
     if(existing.mimeType!==mimeType)setFields.mimeType=mimeType;
     if(existing.mediaKind!==mediaKind)setFields.mediaKind=mediaKind;
     if(incoming.meta)setFields.meta=nextMeta;
-    await collection.updateOne({_id:existing._id},{$set:setFields});
-   }else if(!partial&&preliminaryDisappearedFps.has(incoming.fingerprint)&&preliminaryNewFps.has(existing.currentFingerprint)){
+    updateFile(existing._id,{$set:setFields});
+   }else if(!partial&&(activeFps.has(incoming.fingerprint)||incomingFps.has(existing.currentFingerprint))){
     deferredChainPaths.add(relativePath);
    }else{
     summary.modified++;
@@ -3089,7 +3125,7 @@ export class Store {
      size:incoming.size,lastModified:incoming.lastModified,mimeType,detectedAt:now,detectedBy:actorId
     };
     const revisions=this.appendRevision(existing.revisions,rev);
-    await collection.updateOne({_id:existing._id},{$set:{
+    updateFile(existing._id,{$set:{
      mimeType,mediaKind,size:incoming.size,lastModified:incoming.lastModified,
      currentFingerprint:incoming.fingerprint,currentRevision:nextRevision,
      ...(nextMeta?{meta:nextMeta}:{}),revisions,updatedAt:now,lastSeenAt:now,lastSyncedBy:actorId
@@ -3097,7 +3133,7 @@ export class Store {
    }
   }
 
-  const disappearedActive=partial?[]:[...activeByPath.values()].filter(doc=>!incomingByPath.has(doc.relativePath)||deferredChainPaths.has(doc.relativePath));
+  const disappearedActive=partial?[]:[...activeByPath.values()].filter(doc=>!incomingByPath.has(doc.relativePath)||deferredChainPaths.has(doc.relativePath)).concat(displaced);
   const newEntries=entries.filter(entry=>!activeByPath.has(entry.relativePath)||deferredChainPaths.has(entry.relativePath));
 
   // Pass 2: Match renames/moves (disappeared active file + new path with identical SHA-256 fingerprint).
@@ -3136,8 +3172,8 @@ export class Store {
     mimeType:doc.mimeType,detectedAt:now,detectedBy:actorId
    };
    const revisions=this.appendRevision(doc.revisions,rev);
-   await collection.updateOne({_id:doc._id},{$set:{
-    status:'deleted',deletedAt:now,updatedAt:now,lastSyncedBy:actorId,revisions
+   updateFile(doc._id,{$set:{
+    status:'deleted',relativePath:doc.relativePath,deletedAt:now,updatedAt:now,lastSyncedBy:actorId,revisions
    }});
   }
 
@@ -3146,7 +3182,7 @@ export class Store {
    const targetPaths=new Set(matchedRenames.map(r=>r.entry.relativePath));
    for(const {doc} of matchedRenames){
     if(targetPaths.has(doc.relativePath)){
-     await collection.updateOne({_id:doc._id},{$set:{relativePath:`__rename_tmp__/${doc._id}`}});
+     updateFile(doc._id,{$set:{relativePath:`__rename_tmp__/${doc._id}`}});
     }
    }
    for(const {doc,entry} of matchedRenames){
@@ -3161,7 +3197,7 @@ export class Store {
     };
     const revisions=this.appendRevision(doc.revisions,rev);
     const nextMeta=entry.meta?{...(doc.meta||{}),...entry.meta}:doc.meta;
-    await collection.updateOne({_id:doc._id},{$set:{
+    updateFile(doc._id,{$set:{
      relativePath:entry.relativePath,name:fileNameOf(entry.relativePath),folder:parentFolderOf(entry.relativePath),
      mimeType,mediaKind,size:entry.size,lastModified:entry.lastModified,
      currentRevision:nextRevision,previousPaths,...(nextMeta?{meta:nextMeta}:{}),
@@ -3196,7 +3232,7 @@ export class Store {
     };
     const revisions=this.appendRevision(restored.revisions,rev);
     const nextMeta=entry.meta?{...(restored.meta||{}),...entry.meta}:restored.meta;
-    await collection.updateOne({_id:restored._id},{$set:{
+    updateFile(restored._id,{$set:{
      status:'active',deletedAt:null,relativePath:entry.relativePath,name:fileNameOf(entry.relativePath),
      folder:parentFolderOf(entry.relativePath),mimeType,mediaKind,size:entry.size,lastModified:entry.lastModified,
      currentFingerprint:entry.fingerprint,currentRevision:nextRevision,previousPaths,
@@ -3208,7 +3244,7 @@ export class Store {
      revision:1,event:'created',relativePath:entry.relativePath,fingerprint:entry.fingerprint,
      size:entry.size,lastModified:entry.lastModified,mimeType,detectedAt:now,detectedBy:actorId
     };
-    await collection.insertOne({
+    operations.push({insertOne:{document:{
      ...this.scope,_id:new ObjectId(),projectId,
      connectionId:scope.connectionId,proofId:scope.proofId,
      relativePath:entry.relativePath,
@@ -3217,29 +3253,32 @@ export class Store {
      currentFingerprint:entry.fingerprint,currentRevision:1,status:'active',previousPaths:[],
      ...(entry.meta?{meta:entry.meta}:{}),revisions:[rev],
      createdAt:now,updatedAt:now,deletedAt:null,lastSeenAt:now,lastSyncedBy:actorId
-    });
+    }}});
    }
   }
 
+  for(let i=0;i<operations.length;i+=500)await collection.bulkWrite(operations.slice(i,i+500),{ordered:true});
   const activeCount=await collection.countDocuments({...scopeFilter,status:'active'});
   return {summary,partial,requiresEmptyConfirmation,preservedActiveCount:requiresEmptyConfirmation?activeByPath.size:0,activeCount,rootLabel,now,actorId};
  }
  async syncProjectFiles(user:User,projectId:string,input:any){
-  const project=await this.project(projectId);
-  const outcome=await this.reconcileScopedFiles(user,projectId,{connectionId:null,proofId:null},input);
-  const nextFolderMeta={
-   ...(project.folderMeta||{}),
-   ...(outcome.rootLabel?{rootLabel:outcome.rootLabel}:{}),
-   lastSyncedAt:outcome.now,
-   lastSyncedBy:outcome.actorId,
-   fileCount:outcome.activeCount
-  };
-  await this.db.collection('projects').updateOne({...this.scope,_id:oid(projectId)},{$set:{folderMeta:nextFolderMeta}});
-  const listing=await this.projectFiles(projectId);
-  return {
-   summary:outcome.summary,partial:outcome.partial,requiresEmptyConfirmation:outcome.requiresEmptyConfirmation,
-   preservedActiveCount:outcome.preservedActiveCount,...listing
-  };
+  return this.withFileSyncLock('project:'+oid(projectId),async()=>{
+   const project=await this.project(projectId);
+   const outcome=await this.reconcileScopedFiles(user,projectId,{connectionId:null,proofId:null},input);
+   const nextFolderMeta={
+    ...(project.folderMeta||{}),
+    ...(outcome.rootLabel?{rootLabel:outcome.rootLabel}:{}),
+    lastSyncedAt:outcome.now,
+    lastSyncedBy:outcome.actorId,
+    fileCount:outcome.activeCount
+   };
+   await this.db.collection('projects').updateOne({...this.scope,_id:oid(projectId)},{$set:{folderMeta:nextFolderMeta}});
+   const listing=await this.projectFiles(projectId);
+   return {
+    summary:outcome.summary,partial:outcome.partial,requiresEmptyConfirmation:outcome.requiresEmptyConfirmation,
+    preservedActiveCount:outcome.preservedActiveCount,...listing
+   };
+  });
  }
  async createFolderConnection(user:User,input:any){
   if(user.guest)throw new Problem(403,'A member account is required to connect folders');
@@ -3264,60 +3303,64 @@ export class Store {
   return doc;
  }
  async syncFolderConnection(user:User,connectionId:string,input:any){
-  const conn=await this.db.collection<Record<string,any>>('folderConnections').findOne({...this.scope,_id:oid(connectionId)});
-  if(!conn)throw new Problem(404,'Folder connection not found');
-  const projectId=String(conn.projectId);
-  await this.project(projectId);
-  const outcome=await this.reconcileScopedFiles(user,projectId,{connectionId:String(conn._id),proofId:conn.proofId??null},input);
-  const setFields:Record<string,unknown>={
-   lastSyncedAt:outcome.now,lastSyncedBy:outcome.actorId,updatedAt:outcome.now,fileCount:outcome.activeCount
-  };
-  if(outcome.rootLabel)setFields.label=outcome.rootLabel;
-  await this.db.collection('folderConnections').updateOne({_id:conn._id},{$set:setFields});
-  const listing=await this.listFolderConnections(new URLSearchParams({connectionId:String(conn._id)}));
-  return {
-   summary:outcome.summary,partial:outcome.partial,requiresEmptyConfirmation:outcome.requiresEmptyConfirmation,
-   preservedActiveCount:outcome.preservedActiveCount,connection:listing.connections[0]??null,files:listing.files
-  };
+  return this.withFileSyncLock('connection:'+oid(connectionId),async()=>{
+   const conn=await this.db.collection<Record<string,any>>('folderConnections').findOne({...this.scope,_id:oid(connectionId)});
+   if(!conn)throw new Problem(404,'Folder connection not found');
+   const projectId=String(conn.projectId);
+   await this.project(projectId);
+   const outcome=await this.reconcileScopedFiles(user,projectId,{connectionId:String(conn._id),proofId:conn.proofId??null},input);
+   const setFields:Record<string,unknown>={
+    lastSyncedAt:outcome.now,lastSyncedBy:outcome.actorId,updatedAt:outcome.now,fileCount:outcome.activeCount
+   };
+   if(outcome.rootLabel)setFields.label=outcome.rootLabel;
+   await this.db.collection('folderConnections').updateOne({...this.scope,_id:conn._id},{$set:setFields});
+   const listing=await this.listFolderConnections(new URLSearchParams({connectionId:String(conn._id)}));
+   return {
+    summary:outcome.summary,partial:outcome.partial,requiresEmptyConfirmation:outcome.requiresEmptyConfirmation,
+    preservedActiveCount:outcome.preservedActiveCount,connection:listing.connections[0]??null,files:listing.files
+   };
+  });
  }
  async deleteFolderConnection(user:User,connectionId:string){
-  if(user.guest)throw new Problem(403,'A member account is required to remove folder connections');
-  const conn=await this.db.collection<Record<string,any>>('folderConnections').findOne({...this.scope,_id:oid(connectionId)});
-  if(!conn)throw new Problem(404,'Folder connection not found');
-  const cid=String(conn._id);
-  const scope={...this.scope,projectId:conn.projectId};
-  const files=await this.db.collection('projectFiles').find({...scope,connectionId:cid},{projection:{_id:1}}).toArray();
-  const fileIds=files.map(f=>String(f._id));
-  const referencedIds=fileIds.length
-   ?new Set(await this.db.collection('reports').distinct('fileFeedback.fileId',{...scope,'fileFeedback.fileId':{$in:fileIds}}))
-   :new Set<string>();
-  if(conn.proofId){
-   const proof=await this.db.collection('proofs').findOne({...scope,_id:oid(conn.proofId)},{projection:{fileRevisions:1}});
-   for(const rev of proof?.fileRevisions??[])referencedIds.add(rev.fileId);
-  }
-  const removable=files.filter(f=>!referencedIds.has(String(f._id))).map(f=>f._id);
-  const preserve=files.filter(f=>referencedIds.has(String(f._id))).map(f=>f._id);
-  if(removable.length)await this.db.collection('projectFiles').deleteMany({...scope,connectionId:cid,_id:{$in:removable}});
-  if(preserve.length){
-   const now=new Date();
-   const actorId=String(user._id);
-   const retained=await this.db.collection('projectFiles').find({...scope,connectionId:cid,_id:{$in:preserve}}).toArray();
-   if(retained.length)await this.db.collection('projectFiles').bulkWrite(retained.map(file=>{
-    const rev:FileRevisionRecord={
-     revision:file.currentRevision||1,event:'deleted',relativePath:file.relativePath,
-     fingerprint:file.currentFingerprint,size:file.size,lastModified:file.lastModified,
-     mimeType:file.mimeType,detectedAt:now,detectedBy:actorId
-    };
-    return {updateOne:{
-     filter:{...scope,_id:file._id,connectionId:cid},
-     update:{$set:{connectionId:null,connectionDeleted:true,updatedAt:now,...(file.status==='active'?{
-      status:'deleted',deletedAt:now,lastSyncedBy:actorId,revisions:this.appendRevision(file.revisions,rev)
-     }:{})}}
-    }};
-   }));
-  }
-  await this.db.collection('folderConnections').deleteOne({...scope,_id:conn._id});
-  return {ok:true,removedFiles:removable.length,preservedAnnotatedFiles:preserve.length};
+  return this.withFileSyncLock('connection:'+oid(connectionId),async()=>{
+   if(user.guest)throw new Problem(403,'A member account is required to remove folder connections');
+   const conn=await this.db.collection<Record<string,any>>('folderConnections').findOne({...this.scope,_id:oid(connectionId)});
+   if(!conn)throw new Problem(404,'Folder connection not found');
+   const cid=String(conn._id);
+   const scope={...this.scope,projectId:conn.projectId};
+   const files=await this.db.collection('projectFiles').find({...scope,connectionId:cid},{projection:{_id:1}}).toArray();
+   const fileIds=files.map(f=>String(f._id));
+   const referencedIds=fileIds.length
+    ?new Set(await this.db.collection('reports').distinct('fileFeedback.fileId',{...scope,'fileFeedback.fileId':{$in:fileIds}}))
+    :new Set<string>();
+   if(conn.proofId){
+    const proof=await this.db.collection('proofs').findOne({...scope,_id:oid(conn.proofId)},{projection:{fileRevisions:1}});
+    for(const rev of proof?.fileRevisions??[])referencedIds.add(rev.fileId);
+   }
+   const removable=files.filter(f=>!referencedIds.has(String(f._id))).map(f=>f._id);
+   const preserve=files.filter(f=>referencedIds.has(String(f._id))).map(f=>f._id);
+   if(removable.length)await this.db.collection('projectFiles').deleteMany({...scope,connectionId:cid,_id:{$in:removable}});
+   if(preserve.length){
+    const now=new Date();
+    const actorId=String(user._id);
+    const retained=await this.db.collection('projectFiles').find({...scope,connectionId:cid,_id:{$in:preserve}}).toArray();
+    if(retained.length)await this.db.collection('projectFiles').bulkWrite(retained.map(file=>{
+     const rev:FileRevisionRecord={
+      revision:file.currentRevision||1,event:'deleted',relativePath:file.relativePath,
+      fingerprint:file.currentFingerprint,size:file.size,lastModified:file.lastModified,
+      mimeType:file.mimeType,detectedAt:now,detectedBy:actorId
+     };
+     return {updateOne:{
+      filter:{...scope,_id:file._id,connectionId:cid},
+      update:{$set:{connectionId:null,connectionDeleted:true,updatedAt:now,...(file.status==='active'?{
+       status:'deleted',deletedAt:now,lastSyncedBy:actorId,revisions:this.appendRevision(file.revisions,rev)
+      }:{})}}
+     }};
+    }));
+   }
+   await this.db.collection('folderConnections').deleteOne({...scope,_id:conn._id});
+   return {ok:true,removedFiles:removable.length,preservedAnnotatedFiles:preserve.length};
+  });
  }
  async listFolderConnections(params?:URLSearchParams){
   const connFilter:Record<string,unknown>={...this.scope};

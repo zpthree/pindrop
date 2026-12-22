@@ -304,6 +304,59 @@ test('project files sync, collaboration, revisions, renames, disconnect protecti
  }
 });
 
+test('folder sync leases serialize deletion, preserve long rename chains and recover parked files', async () => {
+ const mongo = await MongoMemoryServer.create({ binary: { downloadDir: '.data/mongodb-binaries' } });
+ const client = await new MongoClient(mongo.getUri()).connect();
+ try {
+  const store = new Store(client.db('file_sync_races'));
+  await store.init();
+  const admin = (await store.consumeLogin(await store.issueLogin('admin@example.test'), 'admin@example.test'))!.user;
+  const projectId = String((await store.createProject(admin, { name: 'Race' }))._id);
+  const connectionId = String((await store.createFolderConnection(admin, { projectId, label: 'Images' }))._id);
+  const scan = (names: string[]) => ({ entries: names.map((name, i) => ({
+   relativePath: name + '.png', size: 100, lastModified: 1000, fingerprint: sha(String(i))
+  })) });
+  const other = new Store(store.db);
+  const project = other.project.bind(other);
+  other.project = async id => {
+   const conflict = { status: 409, message: 'A folder sync is already in progress. Try again shortly.' };
+   await assert.rejects(store.syncFolderConnection(admin, connectionId, scan(['x'])), conflict);
+   await assert.rejects(store.deleteFolderConnection(admin, connectionId), conflict);
+   return project(id);
+  };
+  const initial = await other.syncFolderConnection(admin, connectionId, scan(['a', 'b', 'c']));
+  const moved = await store.syncFolderConnection(admin, connectionId, scan(['b', 'c', 'd']));
+  assert.equal(moved.summary.renamed, 3);
+  assert.deepEqual(moved.files.map(f => f._id), initial.files.map(f => f._id));
+  const parked = moved.files[1];
+  const files = store.db.collection('projectFiles');
+  await files.updateOne({ _id: parked._id }, { $set: { relativePath: '__rename_tmp__/' + parked._id } });
+  const recovered = await store.syncFolderConnection(admin, connectionId, scan(['b', 'c', 'd']));
+  assert.equal(recovered.files[1].relativePath, 'c.png');
+  assert.deepEqual(recovered.files[1]._id, parked._id);
+  // Simulate a crash after b -> c but before c -> d and d -> e.
+  await files.updateOne({ _id: parked._id }, { $set: { relativePath: '__rename_tmp__/' + parked._id } });
+  await files.updateOne({ _id: moved.files[0]._id }, { $set: { relativePath: 'c.png', name: 'c.png' } });
+  const resumed = await store.syncFolderConnection(admin, connectionId, scan(['c', 'd', 'e']));
+  assert.deepEqual(resumed.files.map(f => f._id), initial.files.map(f => f._id));
+  assert.deepEqual(resumed.files.map(f => f.relativePath), ['c.png', 'd.png', 'e.png']);
+  assert.deepEqual(resumed.files[1].previousPaths, ['b.png', 'c.png']);
+  await store.deleteFolderConnection(admin, connectionId);
+  await assert.rejects(store.syncFolderConnection(admin, connectionId, scan(['x'])), { status: 404 });
+  assert.equal(await files.countDocuments({ connectionId, status: 'active' }), 0);
+  assert.equal(await store.db.collection('fileSyncLocks').countDocuments(), 0);
+
+  const large = scan(Array.from({ length: 2001 }, (_, i) => String(i)));
+  const result = await store.syncProjectFiles(admin, projectId, large);
+  assert.equal(result.summary.added, 2001);
+  assert.equal(result.files.length, 2000);
+  assert.equal(result.project.folderMeta.fileCount, 2001);
+ } finally {
+  await client.close();
+  await mongo.stop();
+ }
+});
+
 test('scanner and probeDirectoryAccess handle disconnected network drives, partial errors, and permission states cleanly', async () => {
  function makeFileHandle(name: string, content: string, type = 'image/png', lastModified = 1000): FileSystemFileHandle {
   const bytes = new TextEncoder().encode(content);
