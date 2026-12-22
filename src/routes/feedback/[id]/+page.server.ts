@@ -1,5 +1,6 @@
 import {DEFAULT_BRANDING} from '#lib/branding.ts';
 import {error} from '@sveltejs/kit';
+import {reviewUploadId} from '#lib/server/store.ts';
 import {getStore} from '#lib/server/db.ts';
 import {canonicalPage,Problem,reviewEmailHint,visitorEnvironment} from '#lib/server/policy.ts';
 
@@ -10,6 +11,7 @@ export const load:PageServerLoad=async({params,url,setHeaders,depends})=>{
   const store=await getStore();
   const review=url.searchParams.get('review');
   const page=canonicalPage(url.searchParams.get('page'));
+  if(review===null&&reviewUploadId(page))throw new Problem(400,'Invalid visitor page');
   const environment=review===null?visitorEnvironment(url.searchParams.get('environment')):'review';
   const project=review===null?await store.visitorProject(params.id):await store.reviewProject(params.id,page,review);
   const parentOrigin=page.startsWith('file:')?url.origin:new URL(page).origin;
@@ -21,7 +23,7 @@ export const load:PageServerLoad=async({params,url,setHeaders,depends})=>{
   depends('widget:issues');
   const [issueGroups,foundProof]=await Promise.all([
    embedded&&!page.startsWith('file:')?store.widgetIssues(params.id,page):Promise.resolve(null),
-   scoped.findActiveProofForPage(params.id,page,review)
+   review===null?null:scoped.findActiveProofForPage(params.id,page,review)
   ]);
   const activeProof=foundProof?{title:String(foundProof.title||'')}:null;
   return {issueGroups,activeProof,branding,review,projectId:params.id,projectName:project.name,page,parentOrigin,embedded,environment,reviewerEmail:reviewEmailHint(url),requireEmail:review!==null||project.requireVisitorEmail===true,captureSupported:url.searchParams.get('capture')==='1'};

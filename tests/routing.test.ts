@@ -357,9 +357,10 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   response=await fetch(feedbackUrl);assert.equal(response.status,200);
   const feedback=await response.text();
   assertFooter(feedback);
-  assert.ok(feedback.includes(proof.title));
+  assert.ok(!feedback.includes(proof.title));
   assert.ok(!feedback.includes(String(proof._id)));
   const review=await store.createReviewRequest(auth.user,{proofId:String(proof._id),recipients:['guest@outside.test']});
+  assert.ok((await (await fetch(feedbackUrl+'&review='+review.token)).text()).includes(proof.title));
   const memberProofList=await (await fetch(origin+'/api/proofs',{headers:memberHeaders})).json();
   assert.ok(!JSON.stringify(memberProofList).includes('guest@outside.test'));
   const memberProofDetail=await (await fetch(origin+'/api/proofs/'+proof._id,{headers:memberHeaders})).json();
@@ -377,7 +378,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
     body:JSON.stringify({page:proof.pages[0],title:'Public note',email:'guest@outside.test',environment:'production',...(channel==='review'?{review:review.token}:{})})
    });
    assert.equal(posted.status,201);
-   assert.deepEqual(await posted.json(),{ok:true,kind:'proof_comment'});
+   assert.deepEqual(await posted.json(),channel==='review'?{ok:true,kind:'proof_comment'}:{ok:true});
   }
   const embeddedFooter=assertFooter(await (await fetch(feedbackUrl+'&embed=1')).text(),true);
   assert.equal(embeddedFooter.match(/target="_blank"/g)?.length,2);

@@ -533,13 +533,14 @@ export class Store {
  }
  async submitPageFeedback(author:User|(()=>Promise<User>),projectId:string,page:string,input:any){
   const separateIssue=input.separateIssue===true;
-  const proof=separateIssue?null:await this.findActiveProofForPage(projectId,page,input.review);
+  const guest=typeof author==='function'||author.guest;
+  const proof=separateIssue||(guest&&!input.review)?null:await this.findActiveProofForPage(projectId,page,input.review);
   if(proof&&!this.hasVisualFeedback(input)){
    const proofId=String(proof._id);
    const body=this.formatProofFeedbackComment(input.title,input.description,page,proof,input.fileFeedback?.fileId);
    const comment=await this.addProofComment(author,proofId,body,{
     action:input.requireChanges===true?'require_changes':undefined,
-    ...(typeof author==='function'?{allowGuestAction:true,unverifiedAuthor:true}:{})
+    ...(guest?{allowGuestAction:true,unverifiedAuthor:true}:{})
    });
    return {kind:'proof_comment',proofId,comment};
   }
@@ -935,6 +936,7 @@ export class Store {
  }
  async submitVisitorFeedback(id:string,input:any){
   const project=await this.visitorProject(id),page=canonicalPage(input.page);
+  if(reviewUploadId(page))throw new Problem(400,'Invalid visitor page');
   const rawEmail=input.email;
   const hasEmail=rawEmail!==undefined&&rawEmail!==null&&(typeof rawEmail!=='string'||rawEmail.trim().length>0);
   if(!hasEmail&&project.requireVisitorEmail===true)throw new Problem(400,'Email is required');
@@ -946,7 +948,7 @@ export class Store {
   return store.submitPageFeedback(()=>email?store.visitorUser(email,input.name):store.anonymousVisitorUser(input.name),id,page,{
    title,description,widgetPublic:input.widgetPublic===true,publicAuthorName,
    pin:input.pin,environment,screenshot:input.screenshot,screenshotPin:input.screenshotPin,viewport:input.viewport,
-   separateIssue:input.separateIssue,requireChanges:input.requireChanges
+   separateIssue:input.separateIssue
   });
  }
  async portalExtensionCode(user:User,projectId:string) {
@@ -2559,13 +2561,15 @@ export class Store {
   return `Page: ${label}\n\n${body}`;
  }
  async findActiveProofForPage(projectId:string,page:string,reviewToken?:unknown){
-  if(typeof reviewToken==='string'&&/^[A-Za-z0-9_-]{43}$/.test(reviewToken)){
+  if(reviewToken!=null){
+   if(typeof reviewToken!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(reviewToken))return null;
    const invite=await this.invitation(reviewToken);
-   if(invite?.proofId&&invite.projectId===projectId){
+   if(invite?.kind==='review'&&invite.proofId&&invite.projectId===projectId&&invite.organizationId===this.organizationId){
     return this.db.collection('proofs').findOne({
      ...this.scope,_id:oid(invite.proofId),projectId,status:{$ne:'resolved'}
     });
    }
+   return null;
   }
   return this.db.collection('proofs').findOne(
    {...this.scope,projectId,status:{$ne:'resolved'},pages:normalizeProofPage(page)},
@@ -2847,7 +2851,7 @@ export class Store {
     throw new Problem(403,'Only required approvers can approve this proof');
    }
   }
-  const mentions=await this.commentMentions(proof.projectId,text);
+  const mentions=options.unverifiedAuthor?[]:await this.commentMentions(proof.projectId,text);
   const now=new Date();
   const changeFields=action==='require_changes'?{changeRequired:true,changeResolvedAt:null,changeResolvedBy:null}:{};
   const comment={...this.scope,_id:new ObjectId(),proofId:id,authorId:String(user._id),body:text,mentions,createdAt:now,...changeFields,...source,...thread};

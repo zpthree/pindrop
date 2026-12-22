@@ -95,18 +95,22 @@ test('proofs lifecycle: review creation, 0-issue sign-off, URL feedback routing,
   });
   assert.equal(review2.proofNumber, 2);
 
-  // Text-only widget feedback (no pin/screenshot) becomes a normal comment on the proof.
+  // The public channel must ignore proof controls, even when sent a review token.
   const textOutcome: any = await store.submitVisitorFeedback(projectId, {
    page: 'https://trailhead.test/trails',
    email: 'guest@external.test',
    name: 'Alex',
    title: 'Love the new header',
    description: 'Reads super cleanly.',
+   requireChanges: true, review: review2.token,
    environment: 'production'
   });
-  assert.equal(textOutcome.kind, 'proof_comment');
-  assert.equal(textOutcome.proofId, review2.proofId);
-  assert.equal(textOutcome.comment.changeRequired, undefined);
+  assert.equal(textOutcome.proofId, null);
+  assert.equal(await store.db.collection('proofComments').countDocuments({proofId:review2.proofId}), 0);
+  assert.notEqual((await store.proof(review2.proofId)).status, 'changes_required');
+  assert.equal(await store.findActiveProofForPage(projectId, review2.pages[0], 'x'.repeat(43)), null);
+  const memberNote = await store.submitPageFeedback(admin, projectId, review2.pages[0], { title: 'Team note' });
+  assert.equal(memberNote.kind, 'proof_comment');
 
   // Text-only review-guide feedback with requireChanges=true flags a requested change & blocks done.
   const changeOutcome: any = await store.submitReviewFeedback(projectId, {
@@ -114,11 +118,12 @@ test('proofs lifecycle: review creation, 0-issue sign-off, URL feedback routing,
    page: 'https://trailhead.test/trails',
    email: 'guest@external.test',
    title: 'Update mileage',
-   description: 'Ridge Loop is 4.2 miles, not 4.8.',
+   description: 'Ridge Loop is 4.2 miles, not 4.8. @' + reviewer.username,
    requireChanges: true
   });
   assert.equal(changeOutcome.kind, 'proof_comment');
   assert.equal(changeOutcome.comment.changeRequired, true);
+  assert.deepEqual(changeOutcome.comment.mentions, []);
   assert.equal((await store.proof(review2.proofId)).status, 'changes_required');
 
   await assert.rejects(
@@ -139,9 +144,7 @@ test('proofs lifecycle: review creation, 0-issue sign-off, URL feedback routing,
   assert.equal(separate.proofId, null);
 
   // Pinned feedback on a proof URL creates a linked issue inside the proof.
-  const pinned: any = await store.submitVisitorFeedback(projectId, {
-   page: 'https://trailhead.test/trails',
-   email: 'guest@external.test',
+  const pinned: any = await store.submitPageFeedback(admin, projectId, review2.pages[0], {
    title: 'Button overlaps trail map',
    description: 'Overlaps on mobile',
    environment: 'production',

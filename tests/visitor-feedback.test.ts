@@ -399,22 +399,28 @@ test('website visitors can submit only to enabled projects without access to pri
   const emailInboxHtml=await (await fetch(origin+'/inbox/'+report._id,{headers:cookie})).text();
   assert.match(emailInboxHtml,/Email unverified/);
   const proof=await store.createProof(admin.user,{projectId:id,title:'Widget proof',pages:['https://website.test/proof-page']});
-  const contactsBeforeFailed=await store.db.collection('contacts').countDocuments({});
-  assert.equal((await post('visitor-feedback/'+id,{title:'Too long comment',description:'x'.repeat(6000),page:'https://website.test/proof-page',email:''})).status,400);
-  assert.equal(await store.db.collection('contacts').countDocuments({}),contactsBeforeFailed);
-  assert.equal((await post('visitor-feedback/'+id,{title:'Anon proof note',description:'Looks good',page:'https://website.test/proof-page',email:''})).status,201);
-  // Standalone screenshot on an active proof page creates a linked issue on the proof rather than a proof comment.
+  const uploadPage=origin+'/files/'+new ObjectId();
+  assert.equal((await fetch(origin+'/feedback/'+id+'?page='+encodeURIComponent(uploadPage))).status,400);
+  assert.equal((await post('visitor-feedback/'+id,{title:'Upload probe',page:uploadPage})).status,400);
+  const publicForm=await (await fetch(origin+'/feedback/'+id+'?embed=1&page='+encodeURIComponent(proof.pages[0]))).text();
+  assert.ok(!publicForm.includes(proof.title));
+  const note=await post('visitor-feedback/'+id,{title:'Anon proof note',description:'Looks good',page:proof.pages[0],requireChanges:true});
+  assert.equal(note.status,201);
+  assert.deepEqual(await note.json(),{ok:true});
+  assert.equal((await store.db.collection('reports').findOne({title:'Anon proof note'}))?.proofId,null);
+  assert.equal((await store.proof(String(proof._id))).status,proof.status);
+  // A public screenshot also stays independent of the internal proof.
   const proofShotRes=await post('visitor-feedback/'+id,{title:'Proof standalone screenshot',page:'https://website.test/proof-page',email:'',screenshot,viewport:{width:1280,height:900,scrollX:0,scrollY:0}});
   assert.equal(proofShotRes.status,201);
   assert.deepEqual(await proofShotRes.json(),{ok:true});
   const proofShotReport=await store.db.collection('reports').findOne({title:'Proof standalone screenshot'});
   assert.ok(proofShotReport);
-  assert.equal(proofShotReport.proofId,String(proof._id));
+  assert.equal(proofShotReport.proofId,null);
   assert.equal(proofShotReport.hasScreenshot,true);
   assert.equal(proofShotReport.pin,null);
-  assert.equal(await store.db.collection('proof_comments').countDocuments({proofId:String(proof._id),body:/Proof standalone screenshot/}),0);
+  assert.equal(await store.db.collection('proofComments').countDocuments({proofId:String(proof._id)}),0);
   const proofHtml=await (await fetch(origin+'/proofs/'+proof._id,{headers:cookie})).text();
-  assert.match(proofHtml,/No email provided/);
+  assert.doesNotMatch(proofHtml,/Anon proof note|Proof standalone screenshot/);
   assert.ok(proofHtml.includes('https://website.test/proof-page#fieldnotes-email='+encodeURIComponent('admin@example.test')));
   await addTeammate(store,'nonadmin@example.test');
   const nonAdmin=(await store.consumeLogin(await store.issueLogin('nonadmin@example.test'),'nonadmin@example.test'))!;
