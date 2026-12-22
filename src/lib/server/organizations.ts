@@ -302,10 +302,15 @@ export class Organizations {
 
  async change(id: string, actor: string, address: unknown, role: unknown) {
   const email = normalizeEmail(address);
+  if (id === ORIGINAL_ORG && email === process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase()) {
+   throw new Problem(409, 'The site owner cannot be demoted or removed');
+  }
   if (email === actor) throw new Problem(409, 'Another admin must change your access');
   // The acting admin must still be present when the write wins.
   const previous = await this.teams.findOneAndUpdate({
-   _id: id, members: { $elemMatch: adminSeat(actor) }, 'members.email': email
+   _id: id, members: { $all: [
+    { $elemMatch: adminSeat(actor) }, { $elemMatch: role === null ? { email } : { email, ...live() } }
+   ] }
   }, role === null ? { $pull: { members: { email } } } : { $set: { 'members.$[target].role': roleInput(role) } },
   role === null ? {} : { arrayFilters: [{ 'target.email': email }] });
   if (!previous) throw new Problem(404, 'Member unavailable or admin access changed');
@@ -316,7 +321,7 @@ export class Organizations {
    const account = await this.db.collection('users').findOne({ email }, { projection: { _id: 1 } });
    if (account && role === null) {
     const userId = String(account._id);
-    await this.db.collection('sessions').deleteMany({ userId: account._id });
+    await this.db.collection('sessions').deleteMany({ userId: account._id, organizationId: { $in: [id, null] } });
     await this.db.collection('notifications').updateMany({ organizationId: id, recipientId: userId, 'delivery.dueAt': { $exists: true } }, { $unset: { delivery: '' } });
     type ApprovalRecord = { organizationId: string; status: string; requiredApproverIds?: string[]; approvals?: { userId: string }[] };
     for (const collection of ['reports', 'proofs']) {
@@ -327,7 +332,8 @@ export class Organizations {
     }
    }
    if (account) await this.db.collection('apiKeys').updateMany(
-    { organizationId: id, createdBy: account._id, revokedAt: { $exists: false } }, { $set: { revokedAt: new Date() }, $unset: { mcpSlot: '' } });
+    { organizationId: id, createdBy: account._id, revokedAt: { $exists: false },
+     ...(role === 'member' ? { prefix: { $not: /^(mcp|pdm)_/ } } : {}) }, { $set: { revokedAt: new Date() }, $unset: { mcpSlot: '' } });
   }
   if (role === null) {
    await this.db.collection('invitations').updateMany(

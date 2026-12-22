@@ -146,6 +146,9 @@ test('invites expire, can be revoked, and racing admin removals retain one admin
   await teams.invite(id, admin, second, 'admin');
   await store.db.collection<any>('organizations').updateOne({ _id:id, 'members.email':second }, { $set:{ 'members.$.expiresAt':new Date(0) } });
   assert.deepEqual(await teams.list(second), []);
+  await assert.rejects(teams.change(id, admin, second, 'member'), { status: 404 });
+  await teams.change(id, admin, second, null);
+  assert.equal((await teams.team(id)).members.length, 1);
   await assert.rejects(teams.accept(id, second));
   await teams.invite(id, admin, second, 'admin');
   await teams.accept(id, second);
@@ -304,6 +307,11 @@ test('church team only sees its website, including direct URLs, API keys and fil
   const coadmin = await login(coadminEmail);
   await api(coadmin,'organizations/'+office+'/accept','POST',{});
   assert.equal((await api(coadmin,'me')).user.role,'admin');
+  for (const method of ['PATCH', 'DELETE']) {
+   const result = await request(coadmin, '/api/organizations/'+office+'/members', method, {email: admin.toUpperCase(), role: 'member'});
+   assert.equal(result.status, 409);
+   assert.match(await result.text(), /site owner cannot/);
+  }
   await denied(coadmin,'/api/access-requests');
   await denied(coadmin,'/api/access-requests/'+declined,'PATCH',{decision:'approve'});
   await decide(declined,'decline');
@@ -424,11 +432,20 @@ test('church team only sees its website, including direct URLs, API keys and fil
   await denied(bearer,'/api/me');
   await api(pastor,members,'PATCH',{email:volunteer,role:'admin'});
   const churchKey = await api(team,'api-keys','POST',{name:'Church key'});
+  const { _id: userId } = (await store.db.collection('users').findOne({ email: volunteer }))!;
+  const keys = store.db.collection('apiKeys');
+  await keys.insertMany(['pdm_', 'mcp_'].map(prefix => ({ organizationId: church, createdBy: userId, prefix, hash: hash(prefix) })));
+  const liveKeys = () => keys.countDocuments({ organizationId: church, createdBy: userId, revokedAt: { $exists: false } });
   await api(pastor,members,'PATCH',{email:volunteer,role:'member'});
+  assert.equal(await liveKeys(), 2);
   await denied({'X-API-Key':churchKey.token},'/api/v1/issues');
   await api(pastor,members,'PATCH',{email:volunteer,role:'admin'});
   await denied({'X-API-Key':churchKey.token},'/api/v1/issues');
+  const sessions = store.db.collection('sessions');
+  await sessions.insertMany([office, null].map(organizationId => ({ userId, organizationId, hash: hash(String(organizationId)) })));
   await api(pastor,members,'DELETE',{email:volunteer});
+  assert.equal(await liveKeys(), 0);
+  assert.deepEqual((await sessions.find({ userId }).toArray()).map(s => s.organizationId), [office]);
   await denied(bearer,'/api/projects');
   await denied(team,'/api/reports');
   await api(team,'auth/logout','POST',{});
