@@ -336,6 +336,8 @@
         {/if}
        </div>
       </div>
+     {:else if selected.fileRemoved}
+      <p class="muted">The original file was removed from this issue.</p>
      {:else if !issueUrl && !isFile}
       <div class="location-block">
        <PageLink url={reviewPageHref(selected.page, userEmail, widgetEnabled)} label={selected.page} />

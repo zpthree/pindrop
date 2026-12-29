@@ -19,6 +19,17 @@ Save the full page URL on the issue. pindrop ignores the fragment after `#` when
 
 Open the profile menu and select **Storage** to see usage for the whole organization at `/storage`. Files, comment images and every saved screenshot version count toward the shared allowance. Linking an existing upload again adds no file bytes. Issues, proofs, comments, activity, projects, member avatars and branding appear separately. Record sizes are estimates of uncompressed content and exclude database indexes, backups and system data.
 
+### Free up storage
+
+Admins can search **Issues**, **Proofs**, or **Projects** under **Manage storage**. The largest amounts you can reclaim appear first. Review the file counts and sizes before you confirm. If the selection changes, open a new preview.
+
+- **Remove assets** keeps the records, comments, and activity. It removes attached files and saved versions and replaces embedded attachments with a placeholder. Files also used outside the selection stay available there. Removing a proof's assets leaves linked issues intact.
+- **Clean up unused files** removes uploads and comment images that have no saved references and are more than 24 hours old. Check unfinished drafts and any file links shared outside pindrop first.
+- **Delete issue**, **Delete proof**, and **Delete project** also remove the selected records and their discussions and history. Deleting a proof unlinks its issues. Deleting a project removes its issues, proofs, project keys, and invitations.
+- **Remove all assets** includes organization branding. Personal avatars belong to users and stay with them.
+
+**Delete organization** permanently removes all workspace content and revokes access for everyone. Type the organization name to confirm. Personal accounts and billing history remain. If you have an active subscription, end it through **Billing** first. After the plan ends, admins can also delete the organization from the billing page. For the original installation workspace, only the configured site owner can delete it. When that owner signs back in, the app starts a fresh, empty workspace.
+
 ## Install the website widget
 
 1. In **Projects**, open the setting in the **Visitor issues** column. Turn on **Allow anyone to report issues**.

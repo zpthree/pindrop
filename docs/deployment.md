@@ -53,7 +53,7 @@ R2_SECRET_ACCESS_KEY=<secret-access-key>
 
 Restart every portal instance with the same settings. For Compose, run `docker compose up -d --build`. Upload and open a test image, then check the bucket. New uploads, comment images, screenshots, profile pictures, logos and favicons go to R2. MongoDB keeps the records that associate each object with its owner. Existing MongoDB and GridFS files stay readable. Leaving all four settings blank keeps MongoDB storage for new writes. Incomplete settings or failed R2 writes cause an error.
 
-**Back up both stores together.** Once objects are in R2, keep the bucket and credentials available for reads. Avoid lifecycle rules that expire referenced objects. Replacing or deleting a profile or branding image removes the old object on a best-effort basis. Interrupted operations can leave unreferenced objects. The Storage page measures saved content, so it can differ from bucket usage.
+**Back up both stores together.** Once objects are in R2, keep the bucket and credentials available for reads. Avoid lifecycle rules that expire referenced objects. The portal queues file deletions in MongoDB and retries failed removals while it runs. The storage allowance updates when records are detached. The admin cleanup preview uses MongoDB references and does not scan arbitrary bucket objects left behind by interrupted uploads. The Storage page measures saved content, so it can differ from bucket usage.
 
 #### Move existing assets
 

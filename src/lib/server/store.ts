@@ -1,3 +1,4 @@
+import { contentWrite } from './storage-lock.js';
 import type {Kind} from '../notification-settings.js';
 import {emailDueAt,schedules} from './notification-email.js';
 import {mentionIndex,mentionParts,mentionTokens,type Participant} from '../mentions.js';
@@ -11,7 +12,8 @@ import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {commentImageUrlFor,validateCommentImage} from './comment-images.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
 import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAccess} from './extension-access.js';
-import { discardAsset, readAsset, withAsset, type Asset } from './r2.js';
+import { removeReplaced } from './storage-removals.js';
+import { readAsset, withAsset, type Asset } from './r2.js';
 import { withStorage } from './storage.js';
 import { isDuplicateKey, retryUpsert } from './mongo.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
@@ -107,6 +109,28 @@ export class Store {
  readonly organizations:Organizations;
  constructor(public readonly db:Db,readonly organizationId:string=ORIGINAL_ORG) {
   this.organizations=new Organizations(db);
+  // Register writes that can change the set of assets or their owners.
+  this.saveCommentImage = contentWrite(this.saveCommentImage);
+  this.updateProject = contentWrite(this.updateProject);
+  this.updateBranding = contentWrite(this.updateBranding);
+  this.applyApproval = contentWrite(this.applyApproval);
+  this.createProject = contentWrite(this.createProject);
+  this.createInvitation = contentWrite(this.createInvitation);
+  this.createProof = contentWrite(this.createProof);
+  this.createReviewRequest = contentWrite(this.createReviewRequest);
+  this.createApiKey = contentWrite(this.createApiKey);
+  this.createExternalIssue = contentWrite(this.createExternalIssue);
+  this.createReport = contentWrite(this.createReport);
+  this.addComment = contentWrite(this.addComment);
+  this.editThreadComment = contentWrite(this.editThreadComment);
+  this.deleteThreadComment = contentWrite(this.deleteThreadComment);
+  this.applyWorkflowUpdate = contentWrite(this.applyWorkflowUpdate);
+  this.updateScreenshot = contentWrite(this.updateScreenshot);
+  this.setBrandingAsset = contentWrite(this.setBrandingAsset);
+  this.deleteBrandingAsset = contentWrite(this.deleteBrandingAsset);
+  this.resetBranding = contentWrite(this.resetBranding);
+  this.addProofFileRevision = contentWrite(this.addProofFileRevision);
+  this.addProofComment = contentWrite(this.addProofComment);
  }
  // No request mutates the shared Store. Derive a fresh scope from authenticated
  // credentials, or from the project behind a public submission capability.
@@ -173,6 +197,7 @@ export class Store {
    this.db.collection('proofComments').createIndex({organizationId:1,proofId:1,changeRequired:1,changeResolvedAt:1},{partialFilterExpression:{changeRequired:true,deletedAt:null}}),
    this.db.collection('proofActivity').createIndex({organizationId:1,proofId:1,createdAt:-1,_id:-1}),
    this.db.collection('uploads').createIndex({organizationId:1,projectId:1}),
+   this.db.collection('storageRemovals').createIndex({due:1}),
    this.db.collection('uploadFiles.files').createIndex({'metadata.organizationId':1}),
    this.db.collection('commentImages').createIndex({organizationId:1,createdAt:-1,_id:-1}),
    this.db.collection('reports').createIndex({organizationId:1,projectId:1,'fileFeedback.fileId':1,createdAt:-1})
@@ -326,7 +351,7 @@ export class Store {
     version=current?.version;
    }
   }finally{
-   await discardAsset(previous);
+   await removeReplaced(this.db,this.organizationId,'avatars',String(user._id),'bytes',previous);
   }
  }
  async getUserAvatar(id:string):Promise<{bytes:Buffer;type:string;version:string}|null>{
@@ -2531,7 +2556,7 @@ export class Store {
    ));
    return old?.[kind]?.bytes;
   });
-  await discardAsset(previous);
+  await removeReplaced(this.db,this.organizationId,'settings',this.brandingId,kind+'.bytes',previous);
   return this.getBranding();
  }
  async deleteBrandingAsset(user:User,kind:BrandAssetKind):Promise<PublicBranding> {
@@ -2540,7 +2565,7 @@ export class Store {
    {_id:this.brandingId},
    {$unset:{[kind]:''},$set:{updatedAt:new Date(),updatedBy:String(user._id)}}
   );
-  await discardAsset(old?.[kind]?.bytes);
+  await removeReplaced(this.db,this.organizationId,'settings',this.brandingId,kind+'.bytes',old?.[kind]?.bytes);
   return this.getBranding();
  }
  async getBrandingAsset(kind:BrandAssetKind):Promise<{bytes:Buffer;type:string;version:string}|null> {
@@ -2552,7 +2577,8 @@ export class Store {
  async resetBranding(user:User):Promise<PublicBranding> {
   requireAdmin(user);
   const old=await this.db.collection<{_id:string;[key:string]:any}>('settings').findOneAndDelete({_id:this.brandingId});
-  await Promise.all([discardAsset(old?.logo?.bytes),discardAsset(old?.favicon?.bytes)]);
+  await Promise.all(['logo','favicon'].map(kind =>
+   removeReplaced(this.db,this.organizationId,'settings',this.brandingId,kind+'.bytes',old?.[kind]?.bytes)));
   return this.getBranding();
  }
  hasVisualFeedback(input:any){

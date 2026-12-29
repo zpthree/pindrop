@@ -83,6 +83,7 @@ export class Organizations {
   // Publish the original roster once, after the backfill. A retry must never
   // re-enrol a removed account. Domains only identify pre-organization members.
   if (await this.teams.findOne({ _id: ORIGINAL_ORG }, { projection: { _id: 1 } })) return;
+  if (await this.db.collection<{ _id: string }>('settings').findOne({ _id: 'originalOrganizationDeleted' })) return;
   // Only the old self-service portal pairing flow stored a string creator.
   await this.db.collection('invitations').updateMany({
    organizationId: { $exists: false }, kind: { $exists: false }, createdBy: { $type: 'string' }
@@ -107,6 +108,12 @@ export class Organizations {
   // The configured address can claim an empty installation once, including
   // when it already existed as a guest or extension account.
   if (await this.teams.findOne({ _id: { $ne: ORIGINAL_ORG }, members: { $elemMatch: { email, expiresAt: { $exists: false } } } })) return;
+  // Only the configured bootstrap address can start a new, empty site workspace.
+  if (!await this.teams.findOne({ _id: ORIGINAL_ORG }, { projection: { _id: 1 } })) {
+   await this.teams.updateOne({ _id: ORIGINAL_ORG }, { $setOnInsert: {
+    name: 'My organization', members: [], bootstrapped: false
+   } }, { upsert: true });
+  }
   await this.teams.updateOne({ _id: ORIGINAL_ORG, bootstrapped: false }, [
    { $set: { bootstrapped: true, members: { $concatArrays: [
     { $filter: { input: '$members', cond: { $ne: ['$$this.email', { $literal: email }] } } },

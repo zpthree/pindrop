@@ -1,4 +1,5 @@
 <script lang="ts">
+ import StorageCleanup from '#lib/app/StorageCleanup.svelte';
  import StorageIndicator from '#lib/app/StorageIndicator.svelte';
  import { formatBytes } from '#lib/billing.ts';
 
@@ -74,6 +75,10 @@
  {/each}
 </div>
 <p>Only files and screenshots count toward the shared limit. Sizes include saved versions and use uncompressed record sizes for issue and project data. Database indexes, system data and backups are excluded.</p>
+
+{#if data.organization.role === "admin"}
+ {#key data.organization.id}<StorageCleanup organizationId={data.organization.id} />{/key}
+{/if}
 
 <style>
  .overview, .breakdown {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:36px;font-variant-numeric:tabular-nums}

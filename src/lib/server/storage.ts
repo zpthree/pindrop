@@ -162,3 +162,13 @@ export async function withStorage<T>(workspace: Workspace, bytes: number, write:
  await settle(result !== null);
  return result;
 }
+
+// Called under the exclusive content lock, after the logical references have
+// changed. A retry also corrects counters left by interrupted upload requests.
+export async function recountStorage(workspace: Workspace) {
+ const usedBytes = await measure(workspace);
+ await counters(workspace.db).updateOne({ _id: workspace.organizationId }, {
+  $set: { usedBytes, pending: 0, reservations: [], updatedAt: new Date() },
+  $inc: { revision: 1 }
+ }, { upsert: true });
+}
