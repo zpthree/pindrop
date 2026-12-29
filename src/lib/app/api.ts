@@ -80,22 +80,22 @@ export function threadSearch(search:string,offset=0) {
  return params.toString();
 }
 
-export function inboxUrl(id='',search=''){
- return '/inbox'+(id?'/'+encodeURIComponent(id):'')+(search?(search.startsWith('?')?search:'?'+search):'');
+export function issuesUrl(id='',search=''){
+ return '/issues'+(id?'/'+encodeURIComponent(id):'')+(search?(search.startsWith('?')?search:'?'+search):'');
 }
 export function isBrowserCallback(raw:string|null):raw is `/auth/extension-callback?state=${string}` {
  return !!raw&&/^\/auth\/extension-callback\?state=[a-f0-9]{64}$/.test(raw);
 }
 export function loginDestination(raw:string|null){
- if(!raw)return '/inbox';
+ if(!raw)return '/issues';
  if(isBrowserCallback(raw))return raw;
  // Allow only dashboard routes and the local MCP consent screen after sign-in.
- try{const url=new URL(raw,'https://fieldnotes.invalid');if(url.origin!=='https://fieldnotes.invalid'||!/^\/(inbox(?:\/[^/]+)?|proofs(?:\/[a-f0-9]{24})?|files\/[a-f0-9]{24}|oauth\/authorize|organizations|billing|notifications|users\/[a-f0-9]{24}|projects|storage|api-access|settings(?:\/(?:profile|appearance|account|email-notifications|organization(?:\/members)?|white-labeling|api-access|mcp-access|reviews|access-requests))?)$/.test(url.pathname))return '/inbox';return url.pathname+url.search;}catch{return '/inbox';}
+ try{const url=new URL(raw,'https://fieldnotes.invalid');if(url.origin!=='https://fieldnotes.invalid'||!/^\/((?:issues|inbox)(?:\/[^/]+)?|proofs(?:\/[a-f0-9]{24})?|files\/[a-f0-9]{24}|oauth\/authorize|organizations|billing|notifications|users\/[a-f0-9]{24}|projects|storage|api-access|settings(?:\/(?:profile|appearance|account|email-notifications|organization(?:\/members)?|white-labeling|api-access|mcp-access|reviews|access-requests))?)$/.test(url.pathname))return '/issues';return url.pathname+url.search;}catch{return '/issues';}
 }
 
 export function billingDestination(raw: string | null) {
  const next = loginDestination(raw);
- return /^\/(billing|organizations)(?:[/?#]|$)/.test(next) ? '/inbox' : next;
+ return /^\/(billing|organizations)(?:[/?#]|$)/.test(next) ? '/issues' : next;
 }
 
 export function sessionDestination(raw: string | null, needsOrganization: boolean) {

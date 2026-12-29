@@ -24,7 +24,7 @@
 </script>
 <section aria-label={'Manage members for '+project.name}>
  <h3>Manage members · {project.name}</h3>
- <p>Add people by email so teammates can mention them in project feedback.</p>
+ <p>Add people by email so teammates can mention them in project issues.</p>
  <form onsubmit={(event)=>{event.preventDefault();save();}}>
   <label>Member emails<textarea bind:value={emails} oninput={()=>{notice='';}} rows="5" maxlength="26000" disabled={busy} placeholder="alex@example.com&#10;sam@example.com"></textarea></label>
   <small>One per line, up to 100. Remove an email to remove its membership. Manage workspace access in <a href="/settings/organization/members">Members &amp; invitations</a>.</small>

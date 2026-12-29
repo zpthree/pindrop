@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-Use the [Issues API](#issues-api) to send reports from a script or support desk. Use [MCP](#connect-a-chat-app) to let a chat app read issues or post on your behalf.
+Use the [Issues API](#issues-api) to create issues from a script or support desk. Use [MCP](#connect-a-chat-app) to let a chat app read issues or post on your behalf.
 
 ## Issues API
 
@@ -10,7 +10,7 @@ Admins can create a key in **Account settings → API access**. Choose a project
 
 ### Send your first issue
 
-Create a project-scoped key with write access. Set `PINDROP_URL` to the origin of your instance, without a trailing slash, and supply `PINDROP_KEY` through your secret manager. The first request checks the key. The second creates a report with its own issue URL as the page when you omit `page`.
+Create a project-scoped key with write access. Set `PINDROP_URL` to the origin of your instance, without a trailing slash, and supply `PINDROP_KEY` through your secret manager. The first request checks the key. The second creates an issue with its own URL as the page when you omit `page`.
 
 ```sh
 curl --fail-with-body "$PINDROP_URL/api/v1/me" \
@@ -37,9 +37,11 @@ All paths below start with `/api/v1`. Use `Authorization: Bearer <key>` or `X-AP
 | `GET /issues/:id` | Read an issue and its comments | `issues:read` |
 | `GET /issues/:id/screenshot` | Download the latest PNG screenshot | `issues:read` |
 | `POST /issues` | Create an issue | `issues:write` |
-| `PATCH /issues/:id` | Update status, assignees, or approval requirements | `issues:write` |
+| `PATCH /issues/:id` | Update status, due date, assignees, or approval requirements | `issues:write` |
 | `POST /issues/:id/approval` | Approve or revoke approval as the authenticated member | `issues:write` |
 | `POST /issues/:id/comments` | Add a comment | `issues:write` |
+
+To set a deadline on creation or update, send `dueDate` as a calendar date such as `"2028-02-29"`. Omit the field on updates to keep the current date or send `null` to clear it. The date has no time zone.
 
 A write-only key receives the newly created issue. Duplicate submissions and updates return only the issue ID. Comments return the comment ID and issue ID. Add read permission if you need full records.
 
@@ -50,6 +52,8 @@ Issue details include the newest 300 comments in chronological order. While `has
 1. In **Account settings → MCP access**, select your app. Copy the server URL and follow the setup instructions shown for the selected client. Hosted clients need to reach pindrop over HTTPS.
 2. Sign in to pindrop, check the app and return address, and select a project. Read access allows the app to see issues, comments, and screenshots. Enable **Create issues, update screenshots, and post comments as you** if you want it to post.
 3. Select **Allow access**. The connection lasts 30 days. Disconnect earlier under **Manage access**.
+
+On an issue page, select **Copy summary for agent** and paste it into the connected agent along with your request. The copied text provides the issue link and how to retrieve the discussion and any screenshot with MCP, without prescribing a task, credentials, or issue text. Read access is sufficient.
 
 Try asking “Find the open checkout issue and summarize the discussion here.” If you enabled posting, you can also ask “Draft a comment with the fix and test results for me to review.”
 
@@ -70,7 +74,9 @@ The server accepts Streamable HTTP at `/mcp` on the app origin. Send a personal 
 | `issues:read` | `list_projects`, `search_issues`, `get_issue`, `get_issue_screenshot` |
 | `issues:write` | `create_issue`, `update_issue_screenshot`, `add_comment` |
 
-Issue tools accept a 24-character ID or an inbox URL. For older replies, pass `nextCommentOffset` back as `commentOffset`. `get_issue` returns up to ten comments per call and the screenshot version history in `screenshots`, newest first. Fetch screenshots separately with `get_issue_screenshot` (optionally passing `version` for earlier captures). `create_issue` can attach a PNG screenshot (`data:image/png;base64,...` or raw base64, up to 2 MiB decoded), a point pin or rectangular area marking on the screenshot (`screenshotPin`) and/or live page element (`pin`, with an HTTP(S) `page`), and `viewport` dimensions. Use `update_issue_screenshot` to add or update screenshots on an existing issue while preserving version history. Omitting `screenshotPin` or `viewport` clears that field on the new version. For both `create_issue` and `update_issue_screenshot`, use a unique `idempotencyKey` per operation and reuse it only for retries. Only include `conversationUrl` when you intend to share a chat link.
+`create_issue` requires `page` (the URL of the page where the issue was found, such as production, staging, or a development/Coder environment) and accepts an optional `dueDate` in YYYY-MM-DD format. Both `get_issue` and `search_issues` return the date or `null`. Issue details (`summary`) and comments (`body`) are formatted as Markdown, including task-list checkboxes (`- [ ]` / `- [x]`) and Markdown links (`[label](url)`).
+
+Issue tools accept a 24-character ID or an issue URL (`/issues/:id`). Older `/inbox/:id` links still work. For older replies, pass `nextCommentOffset` back as `commentOffset`. `get_issue` returns up to ten comments per call and the screenshot version history in `screenshots`, newest first. Fetch screenshots separately with `get_issue_screenshot` (optionally passing `version` for earlier captures). `create_issue` can attach a PNG screenshot (`data:image/png;base64,...` or raw base64, up to 2 MiB decoded), a point pin or rectangular area marking on the screenshot (`screenshotPin`) and/or live page element (`pin`, which requires an HTTP(S) `page`), and `viewport` dimensions. Use `update_issue_screenshot` to add or update screenshots on an existing issue while preserving version history. Omitting `screenshotPin` or `viewport` clears that field on the new version. For both `create_issue` and `update_issue_screenshot`, use a unique `idempotencyKey` per operation and reuse it only for retries. Only include `conversationUrl` when you intend to share a chat link.
 
 The server accepts one JSON-RPC message per POST and returns JSON. It checks credentials and membership on each request. The limit is 300 POSTs per IP per minute.
 

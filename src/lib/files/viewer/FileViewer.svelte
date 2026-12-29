@@ -46,10 +46,11 @@
  import AssigneePicker from '#lib/AssigneePicker.svelte';
  import CommentComposer from '#lib/app/CommentComposer.svelte';
  import StatusBadge from '#lib/app/StatusBadge.svelte';
- import { api, inboxUrl } from '#lib/app/api.ts';
+ import { api, issuesUrl } from '#lib/app/api.ts';
  import {
   assigneeIds,
   formatDate,
+  formatDueDate,
   reportApprovals,
   requiredApproverIds,
   statusLabels
@@ -153,6 +154,7 @@
  let draft: FilePin | null = null;
  let title = '';
  let description = '';
+ let dueDate = '';
  let busy = false;
  let error = '';
  let notice = '';
@@ -272,6 +274,7 @@
  $: selectedReport = selectedSummary
   ? reportRecordFor(selectedSummary, detailsById)
   : detailsById[selectedId]?.report ?? null;
+ $: canEditReport = !user?.guest;
  $: assignableUsers = users.filter((u) => !u.reviewer);
  $: activeMemberIds = new Set(assignableUsers.filter((u) => !u.guest).map((u) => u._id));
 
@@ -861,7 +864,7 @@
    if (destroyed || file._id !== startedFileId) return;
    screenshotNotice = {
     reportId: report._id,
-    text: undoVersion ? 'Previous screenshot restored.' : openRevision ? 'Screenshot updated.' : 'Screenshot saved. View its history in the inbox.',
+    text: undoVersion ? 'Previous screenshot restored.' : openRevision ? 'Screenshot updated.' : 'Screenshot saved. View its history on the issue.',
     undoVersion: openRevision && !undoVersion && saved.version > 1 ? saved.version : undefined
    };
    await Promise.all([fetchReportDetail(report._id), refreshViewer()]);
@@ -903,6 +906,7 @@
    title: title.trim(),
    description: description.trim(),
    environment: 'files',
+   ...(canEditReport && dueDate ? { dueDate } : {}),
    clientMutationId,
    ...(screenshot ? { screenshot, screenshotPin } : {}),
    fileFeedback
@@ -913,15 +917,16 @@
    draft = null;
    title = '';
    description = '';
+   dueDate = '';
    commentsVisible = true;
    await refreshViewer();
    if (destroyed || file._id !== startedFileId) return;
    await selectReport(created, false, false);
    if (destroyed || file._id !== startedFileId) return;
-   notice = 'Feedback saved.';
+   notice = 'Issue saved.';
   } catch (cause) {
    if (destroyed || file._id !== startedFileId) return;
-   error = (cause as Error).message || 'Could not save feedback.';
+   error = (cause as Error).message || 'Could not save issue.';
   } finally {
    if (!destroyed && file._id === startedFileId) busy = false;
   }
@@ -939,7 +944,7 @@
    await tick();
    followConnector(360);
   } catch (cause) {
-   if (!destroyed && seq === detailReqSeq) error = (cause as Error).message || 'Could not load feedback thread.';
+   if (!destroyed && seq === detailReqSeq) error = (cause as Error).message || 'Could not load issue thread.';
   } finally {
    if (detailRequests.get(reportId) === seq) detailRequests.delete(reportId);
    if (seq === detailReqSeq && loadingDetailId === reportId) loadingDetailId = '';
@@ -1033,7 +1038,7 @@
    await Promise.all([fetchReportDetail(report._id), refreshViewer()]);
   } catch (cause) {
    if (destroyed || file._id !== startedFileId) return;
-   error = (cause as Error).message || 'Could not update feedback.';
+   error = (cause as Error).message || 'Could not update issue.';
   } finally {
    if (!destroyed && file._id === startedFileId) busy = false;
   }
@@ -1210,7 +1215,7 @@
    {#if isReviewMode}
     <div class="extension-brand"><BrandMark {branding} size="sm" /></div>
    {:else}
-    <a class="extension-brand" href="/inbox" aria-label={branding.appName + ' home'}>
+    <a class="extension-brand" href="/issues" aria-label={branding.appName + ' home'}>
      <BrandMark {branding} size="sm" />
     </a>
    {/if}
@@ -1286,7 +1291,7 @@
           aria-pressed={selectedId === report._id}
           style:left={report.fileFeedback.pin.x * 100 + '%'}
           style:top={report.fileFeedback.pin.y * 100 + '%'}
-          aria-label={'Open feedback: ' + report.title}
+          aria-label={'Open issue: ' + report.title}
           onclick={(event) => {
            event.stopPropagation();
            void selectReport(report, false, true);
@@ -1326,7 +1331,7 @@
          aria-pressed={selectedId === report._id}
          style:left={report.fileFeedback.pin.x * 100 + '%'}
          style:top={report.fileFeedback.pin.y * 100 + '%'}
-         aria-label={'Open feedback: ' + report.title}
+         aria-label={'Open issue: ' + report.title}
          onclick={(event) => {
           event.stopPropagation();
           void selectReport(report, false, true);
@@ -1358,7 +1363,7 @@
       <section class="load panel">
        <h2>{file.name}</h2>
        <p class="muted">{file.relativePath} · {formatFileSize(file.size)} · {file.mimeType}</p>
-       <p>Inline preview isn’t available for this file format, but you can still add and track feedback in the sidebar.</p>
+       <p>Inline preview isn’t available for this file format, but you can still add and track issues in the sidebar.</p>
       </section>
      {/if}
     {:else if mediaError || mediaSource.status === 'error'}
@@ -1548,17 +1553,17 @@
    {/if}
   </div>
 
-  <aside id="viewer-feedback-sidebar" bind:this={sidebar} aria-label="File feedback">
+  <aside id="viewer-feedback-sidebar" bind:this={sidebar} aria-label="File issues">
    {#if isReviewMode}
     <div class="ashead">
-     <h2>Leave feedback</h2>
+     <h2>Report an issue</h2>
     </div>
 
     {#if reviewForm?.success}
      <p class="notice" role="status">
       {reviewForm.kind === 'proof_comment'
        ? 'Your comment has been added to the proof.'
-       : 'Your feedback has been sent to the team.'}
+       : 'Your issue has been sent to the team.'}
      </p>
     {/if}
 
@@ -1620,9 +1625,9 @@
         {#if separateIssue}
          This will be created as a separate issue.
         {:else if draft}
-         Pinned feedback will be linked as an issue on this proof.
+         This pin will create a linked issue on the proof.
         {:else}
-         Feedback will be added as a comment on this proof.
+         This will add a comment to the proof.
         {/if}
        </p>
        {#if isProofCommentMode}
@@ -1670,7 +1675,7 @@
       <input name="name" maxlength="80" disabled={reviewSending} />
      </label>
      {#if reviewForm?.error}<p class="error" role="alert">{reviewForm.error}</p>{/if}
-     <button type="submit" disabled={reviewSending}>{reviewSending ? 'Sending…' : 'Send feedback'}</button>
+     <button type="submit" disabled={reviewSending}>{reviewSending ? 'Sending…' : isProofCommentMode ? 'Add comment' : 'Submit issue'}</button>
     </form>
 
     {#if sessionReports.length}
@@ -1711,7 +1716,7 @@
     {/if}
    {:else}
     <div class="ashead">
-     <h2>Feedback</h2>
+     <h2>Issues</h2>
      {#if resolvedCount}
       <label class="showdone">
        <input
@@ -1732,7 +1737,7 @@
     </div>
 
     {#if history.length > 1}
-     <div class="revision-filter" role="group" aria-label="Filter feedback by revision">
+     <div class="revision-filter" role="group" aria-label="Filter issues by revision">
       <button type="button" aria-pressed={!currentRevisionOnly} onclick={() => filterRevisions(false)}>All comments</button>
       <button type="button" aria-pressed={currentRevisionOnly} onclick={() => filterRevisions(true)}>Current revision</button>
      </div>
@@ -1753,8 +1758,11 @@
        Details
        <textarea bind:value={description} rows="4" maxlength="10000" disabled={busy}></textarea>
       </label>
+      {#if canEditReport}
+       <label>Due date (optional)<input type="date" min="0001-01-01" max="9999-12-31" bind:value={dueDate} disabled={busy} /></label>
+      {/if}
       <div class="form-actions">
-       <button type="submit" disabled={busy || !title.trim()}>{busy ? 'Saving…' : 'Save feedback'}</button>
+       <button type="submit" disabled={busy || !title.trim()}>{busy ? 'Saving…' : 'Save issue'}</button>
        <button type="button" class="secondary" disabled={busy} onclick={() => (draft = null)}>Cancel</button>
       </div>
      </form>
@@ -1840,7 +1848,6 @@
       {@const repResolveBlocked = Boolean(repBlockReason)}
       {@const repCommentCount = commentCountFor(report, detailsById)}
       {@const firstAssignee = repAssigneeIds.length ? userById(repAssigneeIds[0]) : null}
-      {@const canEditReport = !user?.guest}
 
       <article class="entry" class:picked={isExpanded} data-report-id={report._id}>
        <div class="entry-head" class:stuck={isExpanded && headerStuck}>
@@ -1882,8 +1889,8 @@
             <span>{repCommentCount}</span>
            </span>
            {#if isExpanded}
-            <a class="meta-inbox" href={inboxUrl(report._id)}>
-             <span>Inbox</span>
+            <a class="meta-inbox" href={issuesUrl(report._id)}>
+             <span>Open issue</span>
              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11" /></svg>
             </a>
            {/if}
@@ -1901,6 +1908,9 @@
        >
         <div class="crop" class:ready={readyOverflowId === report._id || showAssigneesForId === report._id}>
          <div class="pane">
+          {#if rec.dueDate}
+           <small class="pane-due">Due <time datetime={rec.dueDate}>{formatDueDate(rec.dueDate)}</time></small>
+          {/if}
           {#if isExpanded && revision && !onCurrentFile}
            <a
             class="see-revision"
@@ -2029,7 +2039,7 @@
                type="button"
                class={onCurrentFile ? 'quietbtn photoaction' : 'use-revision'}
                disabled={busy || (pdf && !jump && !canvases[pageNumber])}
-               title={!onCurrentFile ? `Update screenshot without moving the pin from revision ${revision?.number}.` : 'Earlier screenshots stay in the inbox.'}
+               title={!onCurrentFile ? `Update screenshot without moving the pin from revision ${revision?.number}.` : 'Earlier screenshots stay on the issue.'}
                onclick={() => jump ? void navigate(targetPage) : void updateSelectedScreenshot(rec)}
               >
                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -2125,11 +2135,11 @@
       {#if !draft && !placing}
        <p class="empty-msg">
         {#if resolvedCount}
-         {currentRevisionOnly ? 'All feedback on this revision is resolved.' : 'All feedback on this file is resolved.'}
+         {currentRevisionOnly ? 'All issues on this revision are resolved.' : 'All issues on this file are resolved.'}
         {:else if currentRevisionOnly}
-         No feedback on this revision yet.
+         No issues on this revision yet.
         {:else}
-         No feedback yet. Choose {supportsPinMode ? 'Drop pin' : 'Add note'} to start.
+         No issues yet. Choose {supportsPinMode ? 'Drop pin' : 'Add note'} to start.
         {/if}
        </p>
       {/if}
@@ -2138,7 +2148,7 @@
    {/if}
   </aside>
 
-  <div class="tools" role="toolbar" aria-orientation="vertical" aria-label="Feedback tools">
+  <div class="tools" role="toolbar" aria-orientation="vertical" aria-label="Issue tools">
    {#if !isReviewMode || descriptor.supportsSpatialPins}
     <button
      type="button"
@@ -3214,6 +3224,13 @@
  }
  .entry.picked .pane {
   transform: none;
+ }
+ .pane-due {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fn-muted);
  }
  .toolbar {
   position: relative;

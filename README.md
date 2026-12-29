@@ -1,10 +1,10 @@
 # <img src="src/lib/pindrop.svg" width="32" alt=""> pindrop
 
-pindrop is a self-hosted feedback inbox for websites, images, and PDFs. A visitor can pin a note to a button on your site and attach a screenshot. Your team can see the exact page, discuss a fix, and assign someone to follow up.
+pindrop is a self-hosted issue tracker for websites, images, and PDFs. A visitor can pin a note to a button on your site and attach a screenshot. Your team can see the exact page, discuss a fix, and assign someone to follow up.
 
-You can also send clients a link to review a set of pages or files. They can leave feedback without an account. Only your team can see the inbox.
+You can also send clients a link to review a set of pages or files. They can report issues without an account. Only your team can see the full issue list.
 
-[Run locally](#run-locally) · [Collect feedback](#collect-feedback) · [Self-host](docs/deployment.md) · [API and MCP](docs/integrations.md) · [Changelog](CHANGELOG.md) · [Contribute](CONTRIBUTING.md)
+[Run locally](#run-locally) · [Collect issues](#collect-issues) · [Self-host](docs/deployment.md) · [API and MCP](docs/integrations.md) · [Changelog](CHANGELOG.md) · [Contribute](CONTRIBUTING.md)
 
 ## Run locally
 
@@ -43,11 +43,11 @@ Keep the terminal open. Use this preview on a private development network only. 
 
 The code expires after 15 minutes. If you request another one, use the newest file.
 
-### 3. Create your first report
+### 3. Create your first issue
 
 1. Go to **Projects → New project**. Name it `Storefront`. Select **Create project**.
-2. Go to **All feedback → New feedback**. Choose **Storefront**, enter `Checkout button overlaps the total` as the title, and use `https://example.com/checkout` as the page URL.
-3. Select **Create feedback**. The report opens in your inbox. Try adding a comment or assigning it to yourself.
+2. Go to **Issues → New issue**. Choose **Storefront**, enter `Checkout button overlaps the total` as the title, and use `https://example.com/checkout` as the page URL.
+3. Select **Create issue**. On the issue page, try adding a comment, assigning it to yourself, or setting a due date.
 
 Press Ctrl+C to stop. Run `npm run preview:setup` again to pick up where you left off. Your local database lives in `.data/mongo/`.
 
@@ -57,12 +57,12 @@ New organizations require your approval. Sign in with the bootstrap address, ope
 
 To add someone to your own team, use **Organization settings → Members & invitations**. An invitation only grants access to that organization.
 
-## Collect feedback
+## Collect issues
 
-| Who’s giving feedback? | Where to start |
+| Who’s reporting issues? | Where to start |
 | --- | --- |
 | Your team | Invite teammates in **Organization settings → Members & invitations**. Everyone in the organization can see all its projects. |
-| Website visitors | In **Projects**, open the project's **Visitor feedback** setting, enable **Allow feedback from anyone**, and copy the embed code into your site. |
+| Website visitors | In **Projects**, open the project's **Visitor issues** setting, enable **Allow anyone to report issues**, and copy the embed code into your site. |
 | Clients or reviewers | Select **Request review**. Add pages or upload files, enter the reviewers’ emails, and choose when the link expires. Anyone with the link can view the included files until it expires or you revoke it. |
 | A script or chat app | Use **Account settings → API access** for scripts or **MCP access** for chat apps. |
 

@@ -389,7 +389,7 @@ const handler:RequestHandler=async(event)=>{
   const match=/^reports\/([a-f0-9]{24})(?:\/(comments|screenshot|mentions|approval))?$/.exec(path);
   if(match){const [,id,sub]=match;
    if(method==='POST'&&sub==='approval'){
-    if(user.guest)throw new Problem(403,'Guest access cannot approve feedback');
+    if(user.guest)throw new Problem(403,'Guest access cannot approve issues');
     return reply(await store.setApproval(user,id,body.approved));
    }
    if(method==='POST'&&sub==='mentions'){
@@ -421,7 +421,7 @@ const handler:RequestHandler=async(event)=>{
     ]);
     return reply({report,...thread,screenshots,parentProof,profileBase:portal+'/users/',guest:!!user.guest,currentUserId:String(user._id),mentionable});
    }
-   if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot change feedback status or assignment');return reply(await store.updateReport(user,id,body));}
+   if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot update issues');return reply(await store.updateReport(user,id,body));}
    if(method==='POST'&&sub==='comments'){
     if(deviceOrigin&&body.action!==undefined)throw new Problem(403,'Comment actions require workspace access');
     return reply(await store.addComment(user,id,body.body,{replyToId:body.replyToId,action:body.action,clientMutationId:body.clientMutationId}),201);

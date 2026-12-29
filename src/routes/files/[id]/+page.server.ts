@@ -111,7 +111,7 @@ export const actions: Actions = {
    await store.rate(`file-feedback:${event.getClientAddress()}`, 20, 15 * 60e3);
    const form = await readBoundedForm(event.request, 3_100_000);
    if (user && form.get('account') !== user._id + ':' + store.organizationId) {
-    error(409, 'Your account changed. Reopen this file to leave feedback.');
+    error(409, 'Your account changed. Reopen this file to report issues.');
    }
    const separateIssue = form.get('separateIssue') === 'on';
    const requireChanges = form.get('requireChanges') === 'on';

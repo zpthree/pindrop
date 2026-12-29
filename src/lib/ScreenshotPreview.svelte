@@ -157,7 +157,7 @@
   <button class="view-history" type="button" aria-haspopup="dialog" onclick={()=>void showVersion(screenshots[0].version)}>View screenshot history</button>
  {/if}
 {:else if selected || issueUrl}
-<section class="screenshot-preview" aria-label="Feedback screenshot">
+<section class="screenshot-preview" aria-label="Issue screenshot">
  {#if selected && failedSrc === src}
   <p role="status">Screenshot unavailable</p>
  {:else if selected}
@@ -167,7 +167,7 @@
    </button>
    {@render comparison()}
    {#if position}<PinRectangle {position} {color}/>
-    <button use:peekPin bind:this={marker} type="button" class="screenshot-pin" aria-label="Feedback pin" title="Drag aside to peek underneath" style:left={position.x*100+'%'} style:top={position.y*100+'%'} style:--pin-color={color} onclick={locate}>{number}</button>
+    <button use:peekPin bind:this={marker} type="button" class="screenshot-pin" aria-label="Issue pin" title="Drag aside to peek underneath" style:left={position.x*100+'%'} style:top={position.y*100+'%'} style:--pin-color={color} onclick={locate}>{number}</button>
    {/if}
   </div>
  {/if}
@@ -229,9 +229,9 @@
     <p role="status">Screenshot unavailable</p>
    {:else}
    <div class="screenshot-frame modal-frame" style:--split={split+'%'} style:width={expandedWidth>0?expandedWidth+'px':undefined}>
-    {#key src}<img class="screenshot" {src} alt="Expanded feedback screenshot" onload={measure} onerror={() => failedSrc = src}/>{/key}
+    {#key src}<img class="screenshot" {src} alt="Expanded issue screenshot" onload={measure} onerror={() => failedSrc = src}/>{/key}
     {@render comparison()}
-    {#if position}<PinRectangle {position} {color}/><button use:peekPin bind:this={modalMarker} type="button" class="screenshot-pin" aria-label="Feedback pin" title="Drag aside to peek underneath" style:left={position.x*100+'%'} style:top={position.y*100+'%'} style:--pin-color={color} onclick={locate}>{number}</button>{/if}
+    {#if position}<PinRectangle {position} {color}/><button use:peekPin bind:this={modalMarker} type="button" class="screenshot-pin" aria-label="Issue pin" title="Drag aside to peek underneath" style:left={position.x*100+'%'} style:top={position.y*100+'%'} style:--pin-color={color} onclick={locate}>{number}</button>{/if}
    </div>
    {/if}
   </div>

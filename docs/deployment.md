@@ -108,7 +108,7 @@ Behind the HTTPS reverse proxy described above, set `ADDRESS_HEADER=x-forwarded-
 
 Provide the settings above as environment variables. Also set `NODE_ENV=production`, `ORIGIN` equal to `APP_ORIGIN`, `BODY_SIZE_LIMIT=105000000`, and `MONGODB_URI` for your MongoDB service. The default `MONGODB_DATABASE` is `internal_feedback`. Start with `node build` from the directory containing `build/`. For Compose, see the database settings above.
 
-### Before accepting real feedback
+### Before accepting real issues
 
 - Back up MongoDB and test restoring it. Monitor database growth and mail failures. Configure database authentication, encryption, and network access for your environment.
 - Set a retention policy for reports, screenshots, uploads, and visitor addresses. Self-hosting has no storage limit by default. There is no automatic removal of old uploads or built-in malware scanner.
@@ -142,9 +142,9 @@ Email domains no longer authorize sign-in or organization creation. Existing mem
 
 Before upgrading a production installation, replace the `SMTP_*` settings with `POSTMARK_SERVER_TOKEN` and verify that `MAIL_FROM` is authorized in Postmark. Both settings are required for sign-in emails. Restart the app and confirm you can receive a sign-in code.
 
-Existing visitor-mode review guides continue to follow the project’s visitor feedback switch. New website review guides are independent of that switch. Revoke their links under Settings → Review guides to end access.
+Existing visitor-mode review guides continue to follow the project’s **Visitor issues** setting. New website review guides are independent of that switch. Revoke their links under Settings → Review guides to end access.
 
-Back up the database first. This upgrade removes project location restrictions. Projects can receive feedback from any supported website or file location. Successful initialization deletes the legacy `origins` settings, and project API responses no longer include that field. Review your projects and update integrations that depend on the old restrictions before upgrading. A rollback requires restoring the backup.
+Back up the database first. This upgrade removes project location restrictions. Projects can receive issues from any supported website or file location. Successful initialization deletes the legacy `origins` settings, and project API responses no longer include that field. Review your projects and update integrations that depend on the old restrictions before upgrading. A rollback requires restoring the backup.
 
 If you connect an external Chrome extension, upgrade the extension and server together. Version 0.2.1 depends on the removed `origins` field and will fail on websites and local files. Upgrade to version 0.3.0 or later, set `CHROME_EXTENSION_IDS` if needed, reload the extension, refresh open website tabs, and reopen file viewers.
 
@@ -161,7 +161,7 @@ db.organizations.aggregate([
 
 1. Resolve duplicate memberships in the previous version. Give each organization its own admin before removing extra memberships. Conflicts stop initialization and leave the rosters intact.
 2. Stop old app instances. Keep the database, bootstrap address, and authentication secret unchanged. Only when migrating a database that predates organizations, keep the old `ALLOWED_EMAIL_DOMAINS` value for the first start to restore the original roster. Set `ACCESS_REQUEST_EMAIL` if notifications from `/request-access` should go to a different inbox.
-3. Rebuild and start the new app. On first database access it assigns previously unscoped records to the original organization. Existing IDs, feedback numbers, screenshots, links, and branding are preserved. The migration can resume after interruption.
+3. Rebuild and start the new app. On first database access it assigns previously unscoped records to the original organization. Existing IDs, issue numbers, screenshots, links, and branding are preserved. The migration can resume after interruption.
 4. Review **Organization settings → Members & invitations**. The initial roster includes legacy admins and verified accounts from the previously allowed domains. Guest contacts and external reviewers stay outside the workspace. Invite anyone missing and check the name under **General**.
 
 Keep older instances offline after migration. They cannot enforce the new organization boundaries. If you need to roll back, restore the matching backup first.

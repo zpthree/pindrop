@@ -18,7 +18,7 @@
   {#if !embedded || branding}
    <div class="identity">
     {#if branding}
-     <a class="footer-brand" href="/inbox"><BrandMark {branding} size="sm" /></a>
+     <a class="footer-brand" href="/issues"><BrandMark {branding} size="sm" /></a>
     {/if}
     {#if !embedded}<span>Created by <a href="https://zachpatrick.com/" target="_blank" rel="noopener noreferrer">Zach Patrick</a></span>{/if}
    </div>

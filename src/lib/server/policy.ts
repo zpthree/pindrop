@@ -59,10 +59,19 @@ export function requireAdmin(user:{role:string}) {if(user.role!=='admin')throw n
 export const statuses=['open','in_progress','changes_required','resolved'] as const;
 export type IssueStatus=(typeof statuses)[number];
 export function isStatus(value:unknown):value is IssueStatus{return typeof value==='string'&&(statuses as readonly string[]).includes(value);}
+// Keep deadlines as calendar dates so they never shift with the viewer's timezone.
+export function dueDateInput(value:unknown):string|null{
+ if(value===null)return null;
+ if(typeof value==='string'&&/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)){
+  const date=new Date(value);
+  if(Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===value)return value;
+ }
+ throw new Problem(400,'Enter a valid due date in YYYY-MM-DD format or null to clear it.');
+}
 export type FeedbackView={projectId:string;status:string;assigneeId:string;q:string};
 export function feedbackViewInput(value:unknown):FeedbackView|null{
  if(value===undefined||value===null)return null;
- if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Invalid feedback view');
+ if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Invalid issue view');
  const input=value as Record<string,unknown>;
  const optionalField=(raw:unknown,name:string,max:number)=>{
   if(raw===undefined||raw===null||raw==='')return '';

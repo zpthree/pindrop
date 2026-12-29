@@ -49,28 +49,53 @@ try{
   throw Error('Local sign-in mail missing');
  }
  phase='Portal magic link and fresh code sign-in';
- const inbox=page.getByRole('heading',{name:'All feedback',exact:true});
+ const issuesHeading=page.getByRole('heading',{name:'Issues',exact:true});
  await page.goto((await requestMail()).link);
- await inbox.waitFor();
+ await issuesHeading.waitFor();
  await browser.clearCookies();
  const mail=await requestMail();
  await page.getByLabel('Email code').fill(mail.code);
  await button('Sign in').click();
- await inbox.waitFor();
+ await issuesHeading.waitFor();
  await checkpoint(phase,'passed');
- phase='Project, routed issue, comment and responsive layout';
+ phase='Issue creation, due dates, agent summary, comments and responsive layout';
  await page.goto(origin+'/projects',{waitUntil:'networkidle'});
  await button('New project').click();
  await page.getByLabel('Project name').fill('Browser QA synthetic');
  await button('Create project').click();
  await page.getByText('Browser QA synthetic',{exact:true}).first().waitFor();
- await page.goto(origin+'/inbox',{waitUntil:'networkidle'});
- await page.getByRole('banner').getByRole('button',{name:'New feedback'}).click();
- const dialog=page.getByRole('dialog',{name:'New feedback'});
+ await page.goto(origin+'/issues',{waitUntil:'networkidle'});
+ await page.getByRole('banner').getByRole('button',{name:'New issue'}).click();
+ const dialog=page.getByRole('dialog',{name:'New issue'});
  await dialog.getByLabel('Title',{exact:true}).fill('Browser QA report');
  await dialog.getByLabel('Page or file URL').fill(fixtureOrigin+'/settings');
- await button('Create feedback').click();
- await page.waitForURL(/\/inbox\/[a-f0-9]{24}/);
+ await dialog.getByLabel('Due date (optional)').fill('2028-02-29');
+ await button('Create issue').click();
+ await page.waitForURL(/\/issues\/[a-f0-9]{24}/);
+ const dueDate=page.getByLabel('Due date',{exact:true});
+ assert.equal(await dueDate.inputValue(),'2028-02-29');
+ await dueDate.fill('2028-03-01');
+ await page.locator('.change time[datetime="2028-03-01"]').waitFor();
+ await page.reload({waitUntil:'networkidle'});
+ assert.equal(await dueDate.inputValue(),'2028-03-01');
+ await dueDate.fill('');
+ await page.getByText(/Cleared the due date of/).waitFor();
+ await browser.grantPermissions(['clipboard-read','clipboard-write'],{origin});
+ await button('Copy summary for agent').click();
+ await page.getByText('Summary copied.').waitFor();
+ const prompt=await page.evaluate(()=>navigator.clipboard.readText());
+ assert.ok(prompt.includes(page.url())&&prompt.includes('get_issue_screenshot')&&prompt.includes('get_issue'));
+ assert.ok(!prompt.includes('Browser QA report'));
+ await button('Preview summary').click();
+ const preview=page.getByLabel('Summary for agent',{exact:true});
+ assert.equal(await preview.inputValue(),prompt);
+ await button('Hide summary').click();
+ await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:undefined,configurable:true}));
+ await button('Copy summary for agent').click();
+ await preview.waitFor();
+ assert.ok(await preview.evaluate(el=>el.selectionStart===0&&el.selectionEnd===el.value.length));
+ await page.evaluate(()=>delete navigator.clipboard);
+ await button('Hide summary').click();
  await page.getByLabel('Add a comment').fill('**Browser QA comment**');
  await button('Comment').click();
  await page.locator('#conversation strong').filter({hasText:'Browser QA comment'}).waitFor();
@@ -78,7 +103,12 @@ try{
  await page.locator('#conversation strong').filter({hasText:'Browser QA comment'}).waitFor();
  for(const width of [1440,1000,700,390]){
   await page.setViewportSize({width,height:900});
-  await page.evaluate(()=>document.fonts.ready);
+  await page.evaluate(async()=>{await document.fonts.ready;window.scrollTo(0,0);});
+  if(width<=900){
+   const controls=await page.getByRole('complementary',{name:'Issue properties'}).boundingBox();
+   const activity=await page.locator('#conversation').boundingBox();
+   assert.ok(controls.y+controls.height<=activity.y,'Issue controls precede activity on mobile');
+  }
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Overflow at '+width);
   await shot(page,'detail-'+width);
  }
@@ -111,7 +141,7 @@ try{
   await checkpoint('Stale extension confirmation after switching workspaces rejected','passed');
   await browser.clearCookies();
   await browser.addCookies(original);
-  await page.goto(origin+'/inbox',{waitUntil:'networkidle'});
+  await page.goto(origin+'/issues',{waitUntil:'networkidle'});
   await approval.reload();
   await approval.getByText(email,{exact:true}).waitFor();
   await approval.getByRole('button',{name:'Connect extension'}).click();

@@ -8,7 +8,7 @@ export const load: PageServerLoad = async ({ cookies, url, setHeaders }) => {
  const session = cookies.get('feedback_session');
  if (session) {
   const identity = await (await getStore()).identity(session);
-  if (identity) redirect(303, identity.active ? '/inbox' : '/organizations');
+  if (identity) redirect(303, identity.active ? '/issues' : '/organizations');
  }
  redirect(303, '/login');
 };

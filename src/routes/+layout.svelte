@@ -60,7 +60,7 @@
  :global(footer.dashed-divider::after) {top:0}
 
  :global(body){margin:0;background:var(--fn-surface);color:var(--fn-ink)}
- :global(html){background:var(--fn-surface);color:var(--fn-ink)}
+ :global(html){background:var(--fn-surface);color:var(--fn-ink);scrollbar-gutter:stable}
  :global(html:has(dialog:modal, [aria-modal="true"])){overflow:hidden}
  :global(input),:global(select),:global(textarea){background:var(--fn-surface);color:var(--fn-ink)}
  :global(*){scrollbar-width:thin;scrollbar-color:var(--fn-scroll) transparent}
