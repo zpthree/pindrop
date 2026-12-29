@@ -4,11 +4,32 @@ New features, improvements, and self-hosting updates for pindrop.
 
 ## [Unreleased]
 
-## 2026-12-22 — MCP screenshots and self-hosting updates
+## 2026-12-29 — Organization storage, Cloudflare R2, and brand colors
 
-Chat apps connected through **Account settings → MCP access** can now attach and update screenshots on issues, making it easier to file visual reports or record progress from an editor or assistant.
+Inspect workspace storage across projects, move media to private object storage, and keep brand accents consistent throughout the app.
 
-- Attach a PNG screenshot and pin coordinates when creating an issue over MCP, save updated screenshots on existing issues, and fetch earlier versions from the screenshot history.
+- Check organization-wide usage at `/storage` from **Storage** in the profile menu or **Organization settings → General**, separating **Files and screenshots** that count toward shared limits from **Other content** such as issues, proofs, comments, avatars, and branding.
+- Self-hosters can store uploads, comment images, screenshots, avatars, logos, and favicons in a private Cloudflare R2 bucket. The migration tool verifies each file in R2 before removing its MongoDB or GridFS copy.
+- The **Issues** navigation badge now counts unresolved issues matching your active URL filters or saved view instead of the unfiltered workspace total.
+- Creating an issue with MCP `create_issue` now requires the affected `page` URL and guides agents on Markdown checklists and links, alongside improved task-list checkbox (`- [ ]`) and link rendering in issue descriptions.
+- Member avatars without a photo and text links across the workspace now use your organization’s **App color** under **Organization settings → White-labeling**, automatically adjusted for contrast in light and dark themes.
+
+## 2026-12-28 — Issues workspace, due dates, and agent handoffs
+
+Standardized the workspace around **Issues**, with calendar deadlines and one-click MCP context for coding agents.
+
+- Moved the workspace inbox to **Issues** at `/issues` and aligned terminology across **New issue**, **Projects → Visitor issues**, review emails, and the website widget’s **Issues** button, while redirecting legacy `/inbox` links and preserving filtered views and MCP issue URLs.
+- Set a **Due date** when creating or editing an issue. Deadlines appear in **Issues** and on linked **Proofs**, and **Issue activity** logs changes. Both the **Issues API** and **MCP** let you set `dueDate` at creation and read it later. The API also lets you change or clear it.
+- Share read-only issue context with coding agents via **Copy summary for agent** and **Preview summary**, copying the canonical issue URL and `get_issue` / `get_issue_screenshot` MCP instructions while marking issue content as untrusted data.
+- Placed the issue description and page or file link above the screenshot preview, surfaced status, **Due date**, assignee, approval, and agent controls ahead of the discussion thread on mobile screens, and reserved stable scrollbar space to prevent layout shifts between pages.
+
+## 2026-12-22 — 100 MB uploads, widget privacy, and MCP screenshots
+
+Review larger uploaded images and PDFs, keep internal website discussions private by default in the visitor widget, and attach screenshots from connected MCP clients.
+
+- Upload PNG, JPEG, GIF, WebP, and PDF files up to 100 MB each in **Proofs**, **Request review**, and **Upload revision**, backed by streamed MongoDB GridFS storage. Browser local file and folder connections (**Files**) have been removed in favor of uploaded files and revisions.
+- The website widget now scopes public threads to the current site’s origin and lists only public widget submissions by default, keeping anonymous visitor reports separate from active proofs and rendering images in unverified comments as links. Admins can opt in to **Also publish all other open website issues and threads in the widget** under **Projects → Visitor issues**, while private proofs, review guides, and API submissions always stay hidden.
+- Connect chat apps and editors through **Account settings → MCP access** to attach a PNG screenshot and pin coordinates when creating an issue over MCP, save updated screenshots on existing issues, and fetch earlier versions from the screenshot history.
 - Separated the public marketing site from the open-source app. Opening `/` now goes straight to your inbox or `/login`. Self-hosters running a separate site can set `SITE_ORIGIN` to link the sign-in wordmark and footer legal links back to it.
 - The Chrome extension is now maintained outside this repository. Set `CHROME_EXTENSION_IDS` in `.env` to allow trusted extensions to sign in and call your instance.
 
