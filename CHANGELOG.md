@@ -9,6 +9,7 @@ New features, improvements, and self-hosting updates for pindrop.
 Inspect workspace storage across projects, move media to private object storage, and keep brand accents consistent throughout the app.
 
 - Check organization-wide usage at `/storage` from **Storage** in the profile menu or **Organization settings → General**, separating **Files and screenshots** that count toward shared limits from **Other content** such as issues, proofs, comments, avatars, and branding.
+- Organization admins can review storage by issue, proof, or project, remove attachments, clean up unused files, and permanently delete records or an organization. Cleanup preserves files still used elsewhere and retries failed storage deletions.
 - Self-hosters can store uploads, comment images, screenshots, avatars, logos, and favicons in a private Cloudflare R2 bucket. The migration tool verifies each file in R2 before removing its MongoDB or GridFS copy.
 - The **Issues** navigation badge now counts unresolved issues matching your active URL filters or saved view instead of the unfiltered workspace total.
 - Creating an issue with MCP `create_issue` now requires the affected `page` URL and guides agents on Markdown checklists and links, alongside improved task-list checkbox (`- [ ]`) and link rendering in issue descriptions.
