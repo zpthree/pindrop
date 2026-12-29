@@ -69,7 +69,7 @@ The **Issues** page shows unresolved issues by default. Filter by project, statu
 
 Choose **Due date** when creating an issue or change it on the issue page. Clear the date to remove the deadline. Dates appear in the issue list and on linked proofs. **Issue activity** records changes.
 
-To work on an issue with an agent, select **Copy agent instructions** on the issue page. Paste them into an agent session with [MCP read access](integrations.md#connect-a-chat-app) to the project. **Preview instructions** shows exactly what will be copied.
+To work on an issue with an agent, select **Copy summary for agent** on the issue page. Paste it into an agent session with [MCP read access](integrations.md#connect-a-chat-app) to the project. **Preview summary** shows exactly what will be copied.
 
 Set your username in **Profile settings → Profile**. Type `@` in a comment and select a teammate to notify them. Existing mentions stay linked if someone changes their username.
 

@@ -180,11 +180,13 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.equal(portal.status, 200);
  const html = await portal.text();
  assert.ok(html.includes(summary.summary));
- assert.match(html, /Copy agent instructions/);
- assert.match(html, /Preview instructions/);
+ assert.match(html, /Copy summary for agent/);
+ assert.match(html, /Preview summary/);
  const prompt = html.match(/<textarea[^>]*id="agent-instructions"[^>]*>([\s\S]*?)<\/textarea>/)?.[1];
- assert.ok(prompt, 'issue page renders the agent instructions preview');
- assert.ok(prompt.includes('get_issue with ' + JSON.stringify({ issue })), 'agent instructions use APP_ORIGIN on an alias');
+ assert.ok(prompt, 'issue page renders the agent summary preview');
+ assert.ok(prompt.includes('get_issue with ' + JSON.stringify({ issue })), 'agent summary uses APP_ORIGIN on an alias');
+ assert.ok(prompt.includes('get_issue_screenshot'));
+ assert.doesNotMatch(prompt, /investigate and fix|verify the fix/i, 'agent summary stays informative without prescribing a task');
  assert.ok(!prompt.includes(alias.href));
  assert.ok(html.includes('href="/settings/mcp-access"'));
  const legacy = await call(read, 'get_issue', { issue: origin + '/inbox/' + created.id });

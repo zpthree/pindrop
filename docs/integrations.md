@@ -53,7 +53,7 @@ Issue details include the newest 300 comments in chronological order. While `has
 2. Sign in to pindrop, check the app and return address, and select a project. Read access allows the app to see issues, comments, and screenshots. Enable **Create issues, update screenshots, and post comments as you** if you want it to post.
 3. Select **Allow access**. The connection lasts 30 days. Disconnect earlier under **Manage access**.
 
-On an issue page, select **Copy agent instructions** and paste them into the connected agent. The instructions include the issue link and tell the agent to fetch the current discussion and any screenshot with MCP. They contain no credentials or issue text. Read access is sufficient.
+On an issue page, select **Copy summary for agent** and paste it into the connected agent along with your request. The copied text provides the issue link and how to retrieve the discussion and any screenshot with MCP, without prescribing a task, credentials, or issue text. Read access is sufficient.
 
 Try asking “Find the open checkout issue and summarize the discussion here.” If you enabled posting, you can also ask “Draft a comment with the fix and test results for me to review.”
 
