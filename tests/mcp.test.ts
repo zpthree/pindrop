@@ -175,7 +175,9 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.equal(portal.status, 200);
  const html = await portal.text();
  assert.ok(html.includes(summary.summary));
- assert.doesNotMatch(html, /Copy AI review prompt|connected via MCP/);
+ assert.match(html, /Copy agent instructions/);
+ assert.match(html, /Preview instructions/);
+ assert.ok(html.includes('href="/settings/mcp-access"'));
  const legacy = await call(read, 'get_issue', { issue: origin + '/inbox/' + created.id });
  assert.equal(legacy.issue.url, issue);
  const accessPage = async (kind: 'api' | 'mcp', headers = session) => {

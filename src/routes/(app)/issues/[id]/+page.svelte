@@ -2,6 +2,7 @@
  import { useConfirmation } from '#lib/app/ConfirmationDialog.svelte';
  import { type CommentAction, assigneeIds, formatDate, formatDueDate, guestRenameLabel, pendingApproverIds, projectName, reportApprovals, requiredApproverIds, resolveBlockReason as resolveBlocker, statusLabels } from '#lib/app/feedback.ts';
  import { createFormAction } from '#lib/app/action.ts';
+ import AgentInstructions from '#lib/app/AgentInstructions.svelte';
  import CommentComposer from '#lib/app/CommentComposer.svelte';
  import GuestNameForm from '#lib/app/GuestNameForm.svelte';
  import FormMessages from '#lib/app/FormMessages.svelte';
@@ -504,6 +505,10 @@
 
      <FormMessages error={$action.error} />
     </div>
+
+    {#if !data.detail.guest}
+     <AgentInstructions issueUrl={$pageUrl.origin + issuesUrl(selected._id)} />
+    {/if}
 
     {#if selected.externalUrl || selected.pdfPin || selected.pin || (selected.metadata && Object.keys(selected.metadata).length)}
      <div class="sidebar-extra">
