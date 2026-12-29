@@ -138,7 +138,19 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const write = await connect(writer.token);
  const all = await connect(full.token);
  assert.deepEqual((await read.listTools()).tools.map(x => x.name).sort(), ['get_issue', 'get_issue_screenshot', 'list_projects', 'search_issues']);
- assert.deepEqual((await write.listTools()).tools.map(x => x.name).sort(), ['add_comment', 'create_issue', 'update_issue_screenshot']);
+ const writeTools = (await write.listTools()).tools;
+ assert.deepEqual(writeTools.map(x => x.name).sort(), ['add_comment', 'create_issue', 'update_issue_screenshot']);
+ const createIssueTool = writeTools.find(x => x.name === 'create_issue')!;
+ assert.ok(createIssueTool.inputSchema.required?.includes('page'), 'create_issue requires page URL');
+ const summarySchema = (createIssueTool.inputSchema.properties as Record<string, { description?: string }>)?.summary;
+ assert.match(summarySchema?.description ?? '', /Markdown/i);
+ assert.match(summarySchema?.description ?? '', /- \[ \]/);
+ assert.match(summarySchema?.description ?? '', /\[label\]\(url\)/);
+ const addCommentTool = writeTools.find(x => x.name === 'add_comment')!;
+ const commentBodySchema = (addCommentTool.inputSchema.properties as Record<string, { description?: string }>)?.body;
+ assert.match(commentBodySchema?.description ?? '', /Markdown/i);
+ assert.match(write.getInstructions() ?? '', /page where the issue was found/i);
+ assert.match(write.getInstructions() ?? '', /Markdown/i);
  const call = async (client: Client, name: string, args: Record<string, unknown> = {}) => {
   const response = await client.callTool({ name, arguments: args });
   assert.ok(!response.isError, JSON.stringify(response.content));
@@ -160,7 +172,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const available=(await call(all,'list_projects')).projects;
  assert.ok(available.length>200&&available.some((p:any)=>p.id===projectId));
  await store.db.collection('projects').deleteMany({_id:{$in:Object.values(extraProjects.insertedIds)}});
- const summary = { title: 'Checkout fails', summary: 'Only mobile Safari. Can someone reproduce?', idempotencyKey: 'chat-1', dueDate: '2028-02-29' };
+ const summary = { title: 'Checkout fails', summary: 'Only mobile Safari. Can someone reproduce?', page: 'https://alpha.test/checkout', environment: 'production', idempotencyKey: 'chat-1', dueDate: '2028-02-29' };
  await denied(read, 'create_issue', summary);
  await denied(write, 'create_issue', { ...summary, projectId: other });
  await denied(write, 'create_issue', { ...summary, summary: ' ' });
@@ -171,6 +183,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const created = await call(write, 'create_issue', summary);
  const issue = created.url;
  assert.equal(issue, origin + '/issues/' + created.id);
+ assert.equal(created.page, summary.page);
  assert.deepEqual(await call(write, 'create_issue', summary), { ...created, created: false });
  assert.equal(await store.reportCount(), 1);
  await denied(write, 'get_issue', { issue });
@@ -180,6 +193,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.equal(portal.status, 200);
  const html = await portal.text();
  assert.ok(html.includes(summary.summary));
+ assert.ok(html.includes(`href="${summary.page}"`), 'issue page links to the production page where the issue was found');
  assert.match(html, /Copy summary for agent/);
  assert.match(html, /Preview summary/);
  const prompt = html.match(/<textarea[^>]*id="agent-instructions"[^>]*>([\s\S]*?)<\/textarea>/)?.[1];
@@ -287,13 +301,36 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.equal(await usedBytes(), initialBytes);
  const retry = { ...summary, idempotencyKey: pinnedInput.idempotencyKey };
  await denied(write, 'create_issue', { ...retry, screenshotPin: pointShotPin }, /A screenshot is required/);
- for (const page of [undefined, '   ']) {
-  await denied(write, 'create_issue', { ...retry, page, pin: pointPin }, /page URL is required/);
+ for (const page of [undefined, '', '   ']) {
+  await denied(write, 'create_issue', { title: 'Missing page', summary: 'No link', ...(page !== undefined ? { page } : {}) }, /page/);
+  await denied(write, 'create_issue', { ...retry, page, pin: pointPin }, /page/);
  }
- for (const page of ['', '   ']) {
-  const fallback = await call(write, 'create_issue', { title: 'Default page', summary: 'No link', page });
-  assert.equal((await store.report(fallback.id)).page, fallback.url);
+ for (const page of ['not-a-url', 'javascript:alert(1)']) {
+  await denied(write, 'create_issue', { title: 'Invalid page', summary: 'Bad link', page }, /Invalid page URL|Only HTTP\(S\) or file URLs allowed/);
  }
+ const coderPage = 'https://5173--main--dev.coder.example.test/settings?tab=mcp';
+ const markdownSummary = [
+  '## Findings',
+  '',
+  'Observed in [Coder workspace](https://5173--main--dev.coder.example.test/settings?tab=mcp).',
+  '',
+  '- [x] Reproduced on [production](https://alpha.test/settings)',
+  '- [ ] Verify fix on mobile'
+ ].join('\n');
+ const coderIssue = await call(write, 'create_issue', {
+  title: 'Settings link overflow',
+  summary: markdownSummary,
+  page: coderPage + '#section',
+  environment: 'coder'
+ });
+ assert.equal(coderIssue.page, coderPage);
+ assert.equal((await store.report(coderIssue.id)).page, coderPage);
+ const coderHtml = await (await fetch(coderIssue.url, { headers: session })).text();
+ assert.ok(coderHtml.includes(`href="${coderPage}"`), 'issue page links to the Coder environment page where the issue was found');
+ assert.ok(coderHtml.includes('<h2>Findings</h2>'), 'issue details render Markdown headings');
+ assert.ok(coderHtml.includes('<li class="task-item"><input type="checkbox" disabled checked> Reproduced on <a href="https://alpha.test/settings" target="_blank" rel="noopener noreferrer nofollow ugc">production</a>'), 'issue details render checked Markdown checkboxes and links');
+ assert.ok(coderHtml.includes('<li class="task-item"><input type="checkbox" disabled> Verify fix on mobile'), 'issue details render unchecked Markdown checkboxes');
+ assert.ok(coderHtml.includes('<a href="https://5173--main--dev.coder.example.test/settings?tab=mcp" target="_blank" rel="noopener noreferrer nofollow ugc">Coder workspace</a>'), 'issue details render Markdown links');
  await store.updateProject(user, projectId, { visitorFeedback: true, shareWebsiteIssues: true });
  const [cart] = await store.widgetIssues(projectId, 'https://alpha.test/cart');
  assert.ok(!cart.issues.some(item => item.id === pinned.id));
@@ -344,6 +381,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const shotOnly = await call(write, 'create_issue', {
   title: 'Mobile spacing',
   summary: 'Padding looks cramped in this capture.',
+  page: 'https://alpha.test/mobile',
   screenshot: png2,
   screenshotPin: { x: 0.2, y: 0.3, width: 0.5, height: 0.2 }
  });
@@ -467,7 +505,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
    header(8, 12), header(12, 0x49444154), // IDAT instead of IHDR
    header(16, 0), header(20, 0), header(16, 20001), header(20, 20001), header(16, 10000, 10000)
   ]) {
-   await denied(write, 'create_issue', { title: 'Invalid image', summary: 'Bad PNG', screenshot }, 'Invalid PNG');
+   await denied(write, 'create_issue', { title: 'Invalid image', summary: 'Bad PNG', page: 'https://alpha.test/image', screenshot }, 'Invalid PNG');
   }
  });
 
@@ -499,17 +537,17 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  // Reject invalid pin, marking, viewport, and screenshot combinations.
  const oversizedPng = Buffer.concat([Buffer.from(png, 'base64')], 2 * 1024 * 1024 + 1).toString('base64');
  for (const [invalid, expected] of [
-  [{ title: 'Pin without page', summary: 'Missing URL.', pin: { selector: '#x', x: 0.5, y: 0.5 } }, /page URL is required/],
+  [{ title: 'Pin without page', summary: 'Missing URL.', pin: { selector: '#x', x: 0.5, y: 0.5 } }, /page/],
   [{ title: 'Pin on file URL', summary: 'Local file.', page: 'file:///tmp/a.pdf', pin: { selector: '#x', x: 0.5, y: 0.5 } }, /page URL is required/],
   [{ title: 'Half area pin', summary: 'Missing height.', page: 'https://alpha.test', pin: { selector: '#x', x: 0.5, y: 0.5, width: 0.2 } }, /both width and height/],
   [{ title: 'Overflow area pin', summary: 'Out of bounds.', page: 'https://alpha.test', pin: { selector: '#x', x: 0.8, y: 0.2, width: 0.3, height: 0.2 } }, /within element bounds/],
   [{ title: 'ScrollContent point', summary: 'Not an area.', page: 'https://alpha.test', pin: { selector: '#x', x: 0.5, y: 0.5, scrollContent: true } }, /scrollContent is only valid/],
-  [{ title: 'Pin without shot', summary: 'No screenshot.', screenshotPin: { x: 0.5, y: 0.5 } }, /screenshot is required/],
-  [{ title: 'Overflow shot mark', summary: 'Out of bounds.', screenshot: png, screenshotPin: { x: 0.7, y: 0.7, width: 0.4, height: 0.2 } }, /within screenshot bounds/],
-  [{ title: 'Half scroll', summary: 'Missing scrollY.', viewport: { width: 800, height: 600, scrollX: 10 } }, /both scrollX and scrollY/],
-  [{ title: 'JPEG shot', summary: 'Wrong MIME.', screenshot: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==' }, /PNG screenshot too large or invalid/],
-  [{ title: 'Truncated PNG', summary: 'Too short.', screenshot: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64') }, /Invalid PNG/],
-  [{ title: 'Too big PNG', summary: 'Over 2 MiB.', screenshot: oversizedPng }, /Invalid PNG/],
+  [{ title: 'Pin without shot', summary: 'No screenshot.', page: 'https://alpha.test', screenshotPin: { x: 0.5, y: 0.5 } }, /screenshot is required/],
+  [{ title: 'Overflow shot mark', summary: 'Out of bounds.', page: 'https://alpha.test', screenshot: png, screenshotPin: { x: 0.7, y: 0.7, width: 0.4, height: 0.2 } }, /within screenshot bounds/],
+  [{ title: 'Half scroll', summary: 'Missing scrollY.', page: 'https://alpha.test', viewport: { width: 800, height: 600, scrollX: 10 } }, /both scrollX and scrollY/],
+  [{ title: 'JPEG shot', summary: 'Wrong MIME.', page: 'https://alpha.test', screenshot: 'data:image/jpeg;base64,/9j/4AAQSkZJRg==' }, /PNG screenshot too large or invalid/],
+  [{ title: 'Truncated PNG', summary: 'Too short.', page: 'https://alpha.test', screenshot: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]).toString('base64') }, /Invalid PNG/],
+  [{ title: 'Too big PNG', summary: 'Over 2 MiB.', page: 'https://alpha.test', screenshot: oversizedPng }, /Invalid PNG/],
  ] as const) {
   await denied(write, 'create_issue', invalid, expected);
  }
@@ -705,7 +743,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
    ...exchange, authorizationCode: (await decide('allow', true)).get('code')!
   });
   const chat = await connect(both.access_token);
-  const shared = await call(chat, 'create_issue', { title: 'Chat summary', summary: 'Please confirm the fix.' });
+  const shared = await call(chat, 'create_issue', { title: 'Chat summary', summary: 'Please confirm the fix.', page: 'https://alpha.test/chat' });
   await call(chat, 'add_comment', { issue: shared.url, body: 'Ready to test.' });
   const discussion = await call(chat, 'get_issue', { issue: shared.url });
   assert.equal(discussion.issue.projectId, projectId);
@@ -775,7 +813,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   const bearer = { Authorization: 'Bearer ' + token };
   assert.equal((await fetch(origin + '/api/v1/me', { headers: bearer })).status, 401);
   const rpc = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
-   name: 'create_issue', arguments: { title: 'From a personal key', summary: 'Can we discuss this?' }
+   name: 'create_issue', arguments: { title: 'From a personal key', summary: 'Can we discuss this?', page: 'https://alpha.test/personal' }
   } });
   const issued = await post(bearer, rpc);
   assert.equal(issued.status, 200);

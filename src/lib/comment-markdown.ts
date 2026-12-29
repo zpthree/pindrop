@@ -43,11 +43,15 @@ markdown.core.ruler.push('task_lists', state => {
   if (blocks[i-2].type !== 'list_item_open' || blocks[i-1].type !== 'paragraph_open') continue;
   const children = blocks[i].children;
   const first = children?.[0];
-  if (!children || first?.type !== 'text' || !/^\[[ xX]\]\s/.test(first.content)) continue;
+  if (!children || first?.type !== 'text') continue;
+  const withSpace = /^\[[ xX]\][ \t]/.test(first.content);
+  const alone = !withSpace && /^\[[ xX]\]$/.test(first.content) &&
+   (children.length === 1 || children[1].type === 'softbreak' || children[1].type === 'hardbreak');
+  if (!withSpace && !alone) continue;
   blocks[i-2].attrSet('class', 'task-item');
   const checkbox = new state.Token('checkbox', 'input', 0);
   checkbox.content = first.content[1];
-  first.content = first.content.slice(4);
+  first.content = withSpace ? first.content.slice(4) : '';
   children.unshift(checkbox);
  }
 });
