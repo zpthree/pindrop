@@ -18,7 +18,7 @@ const screenshot = 'data:image/png;base64,' + png.toString('base64');
 
 test('R2 preserves private assets, version history and quota across migration and new writes', async t => {
  const objects = new Map<string, Buffer>();
- let failPut = false, corruptRead = false, reads = 0;
+ let failPut = false, corruptRead = false, reads = 0, probes = 0;
  let pauseDelete: (() => Promise<void>) | undefined;
  const s3 = createServer(async (req, res) => {
   const key = req.url!.split('?')[0];
@@ -37,9 +37,11 @@ test('R2 preserves private assets, version history and quota across migration an
    objects.delete(key);
    return res.writeHead(204).end();
   }
-  reads++;
   const data = objects.get(key);
+  if (req.method === 'HEAD') probes++;
+  else reads++;
   if (!data) return res.writeHead(404).end();
+  if (req.method === 'HEAD') return res.writeHead(200, { 'Content-Length': data.length }).end();
   const range = /^bytes=(\d+)-(\d+)$/.exec(req.headers.range ?? '');
   if (range) {
    res.statusCode = 206;
@@ -172,6 +174,15 @@ test('R2 preserves private assets, version history and quota across migration an
  assert.equal((await fetch(content)).status, 401);
  assert.equal((await fetch(content + '?review=invalid')).status, 410);
  assert.equal((await fetch(origin + '/api/storage/breakdown')).status, 401);
+ assert.equal((await fetch(content, { method: 'HEAD' })).status, 401);
+ assert.equal((await fetch(content + '?review=invalid', { method: 'HEAD' })).status, 410);
+ assert.equal(probes, 0);
+ const head = await fetch(content, { method: 'HEAD', headers });
+ assert.equal(head.status, 200);
+ assert.equal(head.headers.get('content-length'), String(pdf.length));
+ assert.equal(head.headers.get('accept-ranges'), 'bytes');
+ assert.equal(head.headers.get('content-type'), 'application/pdf');
+ assert.equal(probes, 1);
  assert.equal(reads, start);
  const range = await fetch(content, { headers: { ...headers, Range: 'bytes=0-4' } });
  assert.equal(range.status, 206);

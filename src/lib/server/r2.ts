@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { Binary, MongoError } from 'mongodb';
 
 // Keep the reference in the existing binary field. Projections, authorization
@@ -36,6 +36,12 @@ function required() {
  const storage = r2();
  if (!storage) throw new Error('R2 is required to access this asset');
  return storage;
+}
+
+export async function checkAsset(asset: R2Asset) {
+ const { client, bucket } = required();
+ const { ContentLength } = await client.send(new HeadObjectCommand({ Bucket: bucket, Key: asset.r2Key }));
+ if (ContentLength !== asset.size) throw new Error('Unexpected R2 object length');
 }
 
 export async function openAsset(asset: R2Asset, range?: { start: number; end: number } | null) {

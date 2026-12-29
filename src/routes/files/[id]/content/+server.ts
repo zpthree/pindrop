@@ -1,7 +1,7 @@
 import { GridFSBucket } from 'mongodb';
 import { Readable } from 'node:stream';
 import { error } from '@sveltejs/kit';
-import { openAsset } from '#lib/server/r2.ts';
+import { checkAsset, openAsset } from '#lib/server/r2.ts';
 import { readUpload, UPLOAD_BUCKET } from '#lib/server/uploads.ts';
 import type { RequestHandler } from './$types';
 
@@ -29,7 +29,8 @@ function parseRange(header: string | null, size: number): ByteRange | 'invalid' 
  return { start, end };
 }
 
-export const GET: RequestHandler = async (event) => {
+const serve: RequestHandler = async (event) => {
+ const head = event.request.method === 'HEAD';
  const { store, file, reviewLabel } = await readUpload(event, true);
  const filename = encodeURIComponent(reviewLabel || file.name).replace(/['()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
  const size = Number(file.size);
@@ -63,6 +64,7 @@ export const GET: RequestHandler = async (event) => {
    { projection: { _id: 1 } }
   );
   if (!stored) error(404, 'File not found');
+  if (head) return new Response(null, { status, headers });
   const bucket = new GridFSBucket(store.db, { bucketName: UPLOAD_BUCKET });
   const stream = range
    ? bucket.openDownloadStream(file.gridfsId, { start: range.start, end: range.end + 1 })
@@ -73,13 +75,20 @@ export const GET: RequestHandler = async (event) => {
  if (!file.bytes) error(404, 'File not found');
  if (file.bytes.r2Key) {
   try {
+   if (head) {
+    await checkAsset(file.bytes);
+    return new Response(null, { status, headers });
+   }
    const stream = await openAsset(file.bytes, range);
    return new Response(stream.transformToWebStream(), { status, headers });
   } catch {
    error(503, 'File storage is unavailable');
   }
  }
+ if (head) return new Response(null, { status, headers });
  const raw = new Uint8Array(file.bytes.buffer, file.bytes.buffer.byteOffset, file.bytes.length());
  const body = range ? raw.subarray(range.start, range.end + 1) : raw;
  return new Response(body, { status, headers });
 };
+
+export { serve as GET, serve as HEAD };
