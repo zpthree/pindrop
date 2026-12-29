@@ -187,7 +187,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    const html=await response.text();
    assert.ok(html.includes(title),path);
    assert.doesNotMatch(assertFooter(html),/href="\/login"/);
-   assert.equal(headerTotal(html),'2',path+' shows the organization total including resolved feedback');
+   assert.equal(headerTotal(html),path===detail?'0':'1',path+(path===detail?' respects URL filters on issue detail':' counts only open issues'));
    assert.ok(html.includes('href="/settings/profile"'),path);
    assert.ok(html.includes('href="/settings/organization"'),path);
    assert.ok(html.includes('href="/settings/api-access"'),path);
@@ -275,8 +275,27 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   const rememberedInbox=await (await fetch(origin+'/issues',{headers})).text();
   assert.ok(rememberedInbox.includes('A resolved observation'),'/issues applies saved feedback view from profile');
   assert.ok(!rememberedInbox.includes('A linked observation'),'/issues excludes unresolved items when saved view is resolved');
+  assert.equal(headerTotal(rememberedInbox),'0','saved resolved view shows 0 open issues in nav badge');
   const explicitOverride=await (await fetch(origin+'/issues?status=in_progress',{headers})).text();
   assert.ok(explicitOverride.includes('A linked observation'),'explicit URL filter overrides saved view without mutating it');
+  assert.equal(headerTotal(explicitOverride),'1','explicit URL filter overrides saved view in nav badge');
+  const emptyProject=await store.createProject(auth.user,{name:'Empty project'});
+  viewRes=await fetch(origin+'/api/me/feedback-view',{
+   method:'PATCH',
+   headers:{...memberHeaders,Origin:origin,'Content-Type':'application/json'},
+   body:JSON.stringify({projectId:String(emptyProject._id)})
+  });
+  assert.equal(viewRes.status,200);
+  const projectsWithSavedView=await (await fetch(origin+'/projects',{headers:memberHeaders})).text();
+  assert.equal(headerTotal(projectsWithSavedView),'0','non-issues routes reflect saved feedback view in nav badge');
+  const proofsWithOtherProjectFilter=await (await fetch(origin+'/proofs?projectId='+project._id+'&status=in_progress',{headers:memberHeaders})).text();
+  assert.equal(headerTotal(proofsWithOtherProjectFilter),'0','proofs URL filters do not override Issues nav badge');
+  viewRes=await fetch(origin+'/api/me/feedback-view',{
+   method:'DELETE',
+   headers:{...memberHeaders,Origin:origin,'Content-Type':'application/json'},
+   body:'{}'
+  });
+  assert.equal(viewRes.status,200);
   viewRes=await fetch(origin+'/api/me/feedback-view',{
    method:'DELETE',
    headers:{...headers,Origin:origin,'Content-Type':'application/json'},
@@ -287,6 +306,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   const resetInbox=await (await fetch(origin+'/issues',{headers})).text();
   assert.ok(resetInbox.includes('A linked observation'),'/issues returns to default unresolved view after reset');
   assert.ok(!resetInbox.includes('A resolved observation'));
+  assert.equal(headerTotal(resetInbox),'1','resetting filters restores open issue count in nav badge');
   const changeComment=(method:string,id:string,body='',token=auth.token,issueId=reportId)=>
    fetch(origin+'/api/reports/'+issueId+'/comments/'+id,{
     method,headers:{Cookie:'feedback_session='+token,Origin:origin,'Content-Type':'application/json'},
@@ -329,9 +349,10 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   assert.equal((await changeComment('DELETE',sibling._id)).status,200);
   assert.ok(!(await store.reportActivity(reportId)).activity.some(item=>item.deletedAt));
   response=await fetch(origin+'/issues?status=resolved',{headers});assert.equal(response.status,200);
-  {const html=await response.text();assert.ok(html.includes('A resolved observation'),'status=resolved shows resolved feedback');assert.ok(!html.includes('A linked observation'),'status=resolved hides open feedback');}
+  {const html=await response.text();assert.ok(html.includes('A resolved observation'),'status=resolved shows resolved feedback');assert.ok(!html.includes('A linked observation'),'status=resolved hides open feedback');assert.equal(headerTotal(html),'0','status=resolved badge counts 0 open issues');}
   response=await fetch(origin+'/issues?status=all',{headers});assert.equal(response.status,200);
-  {const html=await response.text();assert.ok(html.includes('A resolved observation'),'status=all shows resolved feedback');assert.ok(html.includes('A linked observation'),'status=all shows open feedback');}
+  {const html=await response.text();assert.ok(html.includes('A resolved observation'),'status=all shows resolved feedback');assert.ok(html.includes('A linked observation'),'status=all shows open feedback');assert.equal(headerTotal(html),'1','status=all badge counts only open issues');}
+  assert.equal((await fetch(origin+'/issues?status=invalid',{headers:memberHeaders})).status,400,'invalid status returns 400 without crashing layout');
   response=await fetch(origin+'/issues/'+resolvedReport._id,{headers});assert.equal(response.status,200);
   assert.ok((await response.text()).includes('A resolved observation'),'resolved feedback detail still renders directly');
   const batch=Array.from({length:51},(_,i)=>({
@@ -339,13 +360,20 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    page:'https://website.test/fixture',createdAt:new Date(i),feedbackNumber:i+1,reporterId:String(auth.user._id)
   }));
   await store.db.collection('reports').insertMany(batch);
+  const unfilteredAfterBatch=await (await fetch(origin+'/issues',{headers:memberHeaders})).text();
+  assert.equal(headerTotal(unfilteredAfterBatch),'52','unfiltered badge counts all open issues excluding resolved');
+  const assigneeFiltered=await (await fetch(origin+'/issues?assigneeId='+member._id,{headers:memberHeaders})).text();
+  assert.equal(headerTotal(assigneeFiltered),'1','assignee filter narrows nav badge count');
+  const projectFiltered=await (await fetch(origin+'/issues?projectId='+emptyProject._id,{headers:memberHeaders})).text();
+  assert.equal(headerTotal(projectFiltered),'0','project filter narrows nav badge count');
   const firstPage=await (await fetch(origin+'/issues?q=fixture',{headers})).text();
   const rowCount=(html:string)=>(html.match(/<tr class="report-row/g)??[]).length;
+  assert.equal(headerTotal(firstPage),'51','search filter narrows nav badge to matching open issues');
   assert.equal(rowCount(firstPage),20);
   assert.ok(firstPage.includes('Page fixture 50'));
   assert.ok(firstPage.includes('href="/issues?q=fixture&amp;page=2"'));
   const secondPage=await (await fetch(origin+'/issues?q=fixture&page=2',{headers})).text();
-  assert.equal(headerTotal(secondPage),'53','search and pagination leave the header total unchanged');
+  assert.equal(headerTotal(secondPage),'51','pagination leaves the filtered open count unchanged');
   assert.equal(rowCount(secondPage),20);
   assert.ok(secondPage.includes('Page fixture 30'));
   assert.ok(!secondPage.includes('Page fixture 31'));

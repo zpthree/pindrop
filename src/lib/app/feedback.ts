@@ -65,6 +65,31 @@ export function proofResolveBlockReason(openIssues: number, openChanges: number,
  return reasons.join(', ');
 }
 
+export const issueFilterKeys = ['projectId', 'status', 'assigneeId', 'q'] as const;
+export type IssueFilters = Record<(typeof issueFilterKeys)[number], string>;
+
+export function resolveIssueFilters(
+ searchParams: URLSearchParams | null,
+ saved?: Partial<IssueFilters> | null
+): IssueFilters {
+ const hasUrlFilters = Boolean(searchParams && issueFilterKeys.some(key => searchParams.has(key)));
+ const source = hasUrlFilters ? null : (saved ?? null);
+ const read = (key: (typeof issueFilterKeys)[number]) => (hasUrlFilters ? searchParams!.get(key) : source?.[key]) || '';
+ const rawStatus = read('status');
+ return {
+  projectId: read('projectId'),
+  status: rawStatus === 'unresolved' ? '' : rawStatus,
+  assigneeId: read('assigneeId'),
+  q: read('q').trim().slice(0, 200)
+ };
+}
+
+export function issueFilterQuery(filters: IssueFilters): URLSearchParams {
+ const params = new URLSearchParams(Object.entries(filters).filter(([, value]) => value));
+ if (!filters.status) params.set('status', 'unresolved');
+ return params;
+}
+
 export function guestRenameLabel(user?: { name?: string } | null): string {
  return user?.name && user.name !== 'Guest' ? 'Edit name' : 'Set name';
 }

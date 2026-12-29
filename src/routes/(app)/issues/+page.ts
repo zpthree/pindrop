@@ -1,20 +1,11 @@
 import {loadApi,withPeople,requestedPage,checkLastPage} from '#lib/app/api.ts';
+import {issueFilterQuery,resolveIssueFilters} from '#lib/app/feedback.ts';
 import type {PageLoad} from './$types';
-const filterKeys=['projectId','status','assigneeId','q'] as const;
 export const load:PageLoad=async({fetch,url,parent,depends})=>{
- const {user,users}=await parent();depends('app:reports');
- const hasUrlFilters=filterKeys.some(key=>url.searchParams.has(key));
- const saved=hasUrlFilters?null:(user?.feedbackView??null);
- const read=(key:(typeof filterKeys)[number])=>(hasUrlFilters?url.searchParams.get(key):saved?.[key])||'';
- const rawStatus=read('status');
- const filters={
-  projectId:read('projectId'),
-  status:rawStatus==='unresolved'?'':rawStatus,
-  assigneeId:read('assigneeId'),
-  q:read('q').trim().slice(0,200)
- };
- const params=new URLSearchParams(Object.entries(filters).filter(([,value])=>value));
- if(!filters.status)params.set('status','unresolved');
+ const {user,users,feedbackView}=await parent();depends('app:reports');
+ const savedView=feedbackView!==undefined?feedbackView:user?.feedbackView;
+ const filters=resolveIssueFilters(url.searchParams,savedView);
+ const params=issueFilterQuery(filters);
  const pageNumber=requestedPage(url);
  const pageSize=20;
  params.set('paginated','1');

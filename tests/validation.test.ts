@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {normalizeEmail,metadataInput,pdfPinInput, canonicalPage, strictOrigin, pinInput, screenshotPinInput, requireAdmin, reportFilter, reviewEmailHint, visitorEnvironment, feedbackViewInput} from '../src/lib/server/policy.js';
+import {issueFilterQuery, resolveIssueFilters} from '../src/lib/app/feedback.js';
 import {uploadType} from '../src/lib/server/uploads.js';
 
 test('raster uploads enforce both the side and total pixel limits',()=>{
@@ -99,4 +100,16 @@ test('rejects unsafe search, email and metadata input before persistence',()=>{
  for(const key of ['__proto__','prototype','constructor'])assert.throws(()=>metadataInput({[key]:1}),{status:400});
  assert.throws(()=>metadataInput({count:null,' count ':2}),{status:400});
  assert.deepEqual(metadataInput({'version.id':'abc'}),{'version.id':'abc'});
+});
+
+test('resolveIssueFilters and issueFilterQuery share URL and saved filter precedence',()=>{
+ const saved={projectId:'proj1',status:'in_progress',assigneeId:'user1',q:'checkout'};
+ assert.deepEqual(resolveIssueFilters(new URLSearchParams(),null),{projectId:'',status:'',assigneeId:'',q:''});
+ assert.equal(issueFilterQuery(resolveIssueFilters(new URLSearchParams(),null)).toString(),'status=unresolved');
+ assert.deepEqual(resolveIssueFilters(new URLSearchParams('page=2&comment=abc'),saved),saved);
+ assert.deepEqual(resolveIssueFilters(null,saved),saved);
+ assert.deepEqual(resolveIssueFilters(new URLSearchParams('projectId=proj2'),saved),{projectId:'proj2',status:'',assigneeId:'',q:''});
+ assert.deepEqual(resolveIssueFilters(new URLSearchParams('status=unresolved&q=++hello++'),saved),{projectId:'',status:'',assigneeId:'',q:'hello'});
+ assert.equal(resolveIssueFilters(new URLSearchParams({q:'x'.repeat(250)}),null).q.length,200);
+ assert.equal(issueFilterQuery({projectId:'proj1',status:'all',assigneeId:'',q:'bug'}).toString(),'projectId=proj1&status=all&q=bug');
 });

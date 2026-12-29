@@ -43,7 +43,8 @@
  $: isIssueList = view === 'issues' && !isIssueDetail;
  $: isProofDetail = view === 'proofs' && Boolean($reportId);
  $: isProofsList = view === 'proofs' && !isProofDetail;
- $: projectId = $pageUrl.searchParams.get('projectId') || (isIssueList ? user?.feedbackView?.projectId || '' : '');
+ $: savedFeedbackView = data.feedbackView !== undefined ? data.feedbackView : user?.feedbackView;
+ $: projectId = $pageUrl.searchParams.get('projectId') || (isIssueList ? savedFeedbackView?.projectId || '' : '');
  $: header = pageHeader(view, pathname);
 
  afterNavigate(() => {

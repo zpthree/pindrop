@@ -109,7 +109,7 @@
 
  async function update(values: Item) {
   await api('reports/' + selected._id, 'PATCH', values);
-  await invalidate('app:detail');
+  await Promise.all([invalidate('app:detail'), invalidate('app:reports')]);
  }
 
  function removeParentProof() {
