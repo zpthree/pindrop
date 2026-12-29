@@ -78,7 +78,12 @@ try{
  await page.locator('#conversation strong').filter({hasText:'Browser QA comment'}).waitFor();
  for(const width of [1440,1000,700,390]){
   await page.setViewportSize({width,height:900});
-  await page.evaluate(()=>document.fonts.ready);
+  await page.evaluate(async()=>{await document.fonts.ready;window.scrollTo(0,0);});
+  if(width<=900){
+   const controls=await page.getByRole('complementary',{name:'Issue properties'}).boundingBox();
+   const activity=await page.locator('#conversation').boundingBox();
+   assert.ok(controls.y+controls.height<=activity.y,'Issue controls precede activity on mobile');
+  }
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Overflow at '+width);
   await shot(page,'detail-'+width);
  }
