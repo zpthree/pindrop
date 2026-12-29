@@ -88,6 +88,7 @@
  .marketing-button{width:100%}
  button:disabled{opacity:.6;cursor:wait}
  small{display:block;margin-top:16px;color:var(--subtle);font-size:13px;text-wrap:balance}
+ small a{color:var(--fn-link)}
  .controls p{font-size:14px;color:var(--fn-success-ink)}
  .controls [role="alert"]{color:var(--fn-error-ink)}
  .appearance{--fn-canvas:var(--page);--fn-border:var(--rule);--fn-muted:var(--subtle);--fn-accent:var(--text);--fn-accent-contrast:var(--page);display:flex}

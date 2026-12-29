@@ -357,12 +357,12 @@
  .profile-item:focus-visible {
   filter: none;
   background: var(--fn-soft);
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
  }
 
  .profile-item.current {
   background: var(--fn-soft);
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
   font-weight: 600;
  }
 

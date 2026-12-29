@@ -815,7 +815,7 @@
  .issue-number{font-weight:700;color:var(--fn-accent-ink);margin-right:4px}
  li small{margin-top:3px;color:var(--fn-accent-ink)}
  .issue-detail{margin-top:14px}
- .back-link{display:inline-flex;align-items:center;gap:6px;padding:6px 0;background:transparent;color:var(--fn-accent-ink);font-size:13px}
+ .back-link{display:inline-flex;align-items:center;gap:6px;padding:6px 0;background:transparent;color:var(--fn-link);font-size:13px}
  .back-link svg{width:15px;height:15px}
  .issue-detail-head h1{font-size:19px;margin:8px 0 4px;overflow-wrap:anywhere}
  .issue-meta{margin-bottom:12px}

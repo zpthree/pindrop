@@ -139,7 +139,7 @@
  li { padding-left: 4px; }
  li + li { margin-top: 8px; }
  .setup .switch {
-  border: none; background: transparent; padding: 10px 0 2px; color: var(--fn-accent-ink);
+  border: none; background: transparent; padding: 10px 0 2px; color: var(--fn-link);
   font-size: 13px; font-weight: 500; text-align: left;
  }
  .switch:hover { text-decoration: underline; }

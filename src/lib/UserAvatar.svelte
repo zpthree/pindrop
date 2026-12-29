@@ -54,8 +54,8 @@
   border-radius: 50%;
   overflow: hidden;
   flex-shrink: 0;
-  background: var(--fn-soft);
-  color: var(--fn-accent-ink);
+  background: var(--fn-accent);
+  color: var(--fn-accent-contrast, #ffffff);
   font-size: max(10px, calc(var(--avatar-size, 32px) * 0.42));
   font-weight: 700;
   line-height: 1;
