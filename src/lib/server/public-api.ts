@@ -124,6 +124,7 @@ export function serializeIssue(report:Record<string,any>,portal:string){
   title:report.title as string,
   description:(report.description??'') as string,
   status:report.status as string,
+  dueDate:report.dueDate??null,
   environment:report.environment as string,
   page:report.page as string,
   url:`${portal}/issues/${id}`,
@@ -194,6 +195,7 @@ export function defaultErrorCode(status:number):string{
 }
 
 export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
+ const dueDate={type:['string','null'],format:'date',description:'Calendar date (YYYY-MM-DD). Set to null to clear.'};
  return {
   openapi:'3.1.0',
   info:{
@@ -236,6 +238,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       page:{type:'string',maxLength:2048,description:'Page or file URL (alias: url). Defaults to the issue URL.'},
       url:{type:'string',maxLength:2048,description:'Alias for page.'},
       environment:{type:'string',maxLength:80,default:'api',description:'Environment label (e.g. production, staging, ios, api).'},
+      dueDate,
       status:{type:'string',enum:[...statuses],default:'open'},
       assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true,description:'Workspace member user IDs (up to 20).'},
       assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true,description:'Workspace member email addresses (up to 20).'},
@@ -276,6 +279,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       feedbackNumber:{type:'integer',nullable:true},
       title:{type:'string'},
       description:{type:'string'},
+      dueDate,
       status:{type:'string',enum:[...statuses]},
       environment:{type:'string'},
       page:{type:'string'},
@@ -384,9 +388,9 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
      responses:{'200':{description:'Issue detail and comments'},'404':{description:'Issue not found'}}
     },
     patch:{
-     summary:'Update issue status, assignees, or approval requirements (requires issues:write)',
+     summary:'Update issue status, due date, assignees, or approval requirements (requires issues:write)',
      parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
-     requestBody:{required:true,content:{'application/json':{schema:{type:'object',properties:{status:{type:'string',enum:[...statuses]},assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true},assigneeId:{type:'string',nullable:true},assigneeEmail:{type:'string',format:'email',nullable:true},requiredApproverIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},requiredApproverEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true}}}}}},
+     requestBody:{required:true,content:{'application/json':{schema:{type:'object',properties:{dueDate,status:{type:'string',enum:[...statuses]},assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true},assigneeId:{type:'string',nullable:true},assigneeEmail:{type:'string',format:'email',nullable:true},requiredApproverIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},requiredApproverEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true}}}}}},
      responses:{'200':{description:'Updated issue. Only the issue ID is returned without issues:read.'},'404':{description:'Issue not found'},'409':{description:'Missing required approvals prevent resolution'}}
     }
    },

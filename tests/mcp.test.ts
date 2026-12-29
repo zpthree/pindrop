@@ -160,7 +160,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const available=(await call(all,'list_projects')).projects;
  assert.ok(available.length>200&&available.some((p:any)=>p.id===projectId));
  await store.db.collection('projects').deleteMany({_id:{$in:Object.values(extraProjects.insertedIds)}});
- const summary = { title: 'Checkout fails', summary: 'Only mobile Safari. Can someone reproduce?', idempotencyKey: 'chat-1' };
+ const summary = { title: 'Checkout fails', summary: 'Only mobile Safari. Can someone reproduce?', idempotencyKey: 'chat-1', dueDate: '2028-02-29' };
  await denied(read, 'create_issue', summary);
  await denied(write, 'create_issue', { ...summary, projectId: other });
  await denied(write, 'create_issue', { ...summary, summary: ' ' });
@@ -211,6 +211,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const results = await call(read, 'search_issues', { query: 'check', status: 'open' });
  assert.equal(results.total, 1);
  assert.equal(results.issues[0].url, issue);
+ assert.equal(results.issues[0].dueDate, summary.dueDate);
  await store.updateReport(member.user, created.id, { status: 'changes_required' });
  for (const status of ['changes_required', 'unresolved']) {
   const matches = await call(read, 'search_issues', { query: 'check', status });
@@ -224,6 +225,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.equal(comment.issueId, created.id);
  const detail = await call(read, 'get_issue', { issue, commentLimit: 1 });
  assert.equal(detail.issue.description, summary.summary);
+ assert.equal(detail.issue.dueDate, summary.dueDate);
  assert.equal(detail.issue.source, 'MCP');
  assert.equal(detail.comments[0].body, 'I found a workaround.');
  assert.equal(detail.nextCommentOffset, 1);

@@ -37,9 +37,11 @@ All paths below start with `/api/v1`. Use `Authorization: Bearer <key>` or `X-AP
 | `GET /issues/:id` | Read an issue and its comments | `issues:read` |
 | `GET /issues/:id/screenshot` | Download the latest PNG screenshot | `issues:read` |
 | `POST /issues` | Create an issue | `issues:write` |
-| `PATCH /issues/:id` | Update status, assignees, or approval requirements | `issues:write` |
+| `PATCH /issues/:id` | Update status, due date, assignees, or approval requirements | `issues:write` |
 | `POST /issues/:id/approval` | Approve or revoke approval as the authenticated member | `issues:write` |
 | `POST /issues/:id/comments` | Add a comment | `issues:write` |
+
+To set a deadline on creation or update, send `dueDate` as a calendar date such as `"2028-02-29"`. Omit the field on updates to keep the current date or send `null` to clear it. The date has no time zone.
 
 A write-only key receives the newly created issue. Duplicate submissions and updates return only the issue ID. Comments return the comment ID and issue ID. Add read permission if you need full records.
 
@@ -69,6 +71,8 @@ The server accepts Streamable HTTP at `/mcp` on the app origin. Send a personal 
 | --- | --- |
 | `issues:read` | `list_projects`, `search_issues`, `get_issue`, `get_issue_screenshot` |
 | `issues:write` | `create_issue`, `update_issue_screenshot`, `add_comment` |
+
+`create_issue` accepts an optional `dueDate` in YYYY-MM-DD format. Both `get_issue` and `search_issues` return the date or `null`.
 
 Issue tools accept a 24-character ID or an issue URL (`/issues/:id`). Older `/inbox/:id` links still work. For older replies, pass `nextCommentOffset` back as `commentOffset`. `get_issue` returns up to ten comments per call and the screenshot version history in `screenshots`, newest first. Fetch screenshots separately with `get_issue_screenshot` (optionally passing `version` for earlier captures). `create_issue` can attach a PNG screenshot (`data:image/png;base64,...` or raw base64, up to 2 MiB decoded), a point pin or rectangular area marking on the screenshot (`screenshotPin`) and/or live page element (`pin`, with an HTTP(S) `page`), and `viewport` dimensions. Use `update_issue_screenshot` to add or update screenshots on an existing issue while preserving version history. Omitting `screenshotPin` or `viewport` clears that field on the new version. For both `create_issue` and `update_issue_screenshot`, use a unique `idempotencyKey` per operation and reuse it only for retries. Only include `conversationUrl` when you intend to share a chat link.
 

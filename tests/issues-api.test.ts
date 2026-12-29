@@ -184,6 +184,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
    headers:{'X-API-Key':writeOnly.token,'Content-Type':'Application/JSON; charset=UTF-8','Idempotency-Key':'ZD-1001'},
    body:JSON.stringify({
     title:'Billing page throws 500',
+    dueDate:'2028-02-29',
     description:'Customer got an internal error clicking Export CSV.',
     source:'zendesk',
     externalUrl:'https://desk.example.test/tickets/1001',
@@ -200,6 +201,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.equal(createdBody.issue.projectId,projectAId);
   assert.equal(createdBody.issue.page,createdBody.issue.url);
   assert.equal(createdBody.issue.environment,'api');
+  assert.equal(createdBody.issue.dueDate,'2028-02-29');
   assert.equal(createdBody.issue.source,'zendesk');
   assert.equal(createdBody.issue.externalId,'ZD-1001');
   assert.equal(createdBody.issue.externalUrl,'https://desk.example.test/tickets/1001');
@@ -275,6 +277,13 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
    headers:{'X-API-Key':readOnly.token}
   })).json()).issue;
   assert.equal(patchedIssue.status,'in_progress');
+  assert.equal(patchedIssue.dueDate,'2028-02-29');
+  const patchDueDate=(dueDate:string|null)=>fetch(origin+'/api/v1/issues/'+createdBody.issue.id,{
+   method:'PATCH',headers:{'X-API-Key':fullKey.token,'Content-Type':'application/json'},body:JSON.stringify({dueDate})
+  });
+  assert.equal((await patchDueDate('2027-02-29')).status,400);
+  assert.equal((await (await patchDueDate('2028-03-01')).json()).issue.dueDate,'2028-03-01');
+  assert.equal((await (await patchDueDate(null)).json()).issue.dueDate,null);
   assert.deepEqual(patchedIssue.assigneeIds,[String(member.user._id),String(admin.user._id)]);
   assert.equal(patchedIssue.assigneeId,String(member.user._id));
 

@@ -14,7 +14,7 @@ import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAcce
 import { withStorage } from './storage.js';
 import { isDuplicateKey, retryUpsert } from './mongo.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
-import { normalizeEmail, Problem, textInput, canonicalPage, strictOrigin, pinInput, pdfPinInput, filePinInput, requireAdmin, reportFilter, searchPattern, isStatus, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, feedbackViewInput, type ApiKeyScope, type FeedbackView } from './policy.js';
+import { normalizeEmail, Problem, textInput, canonicalPage, strictOrigin, pinInput, pdfPinInput, filePinInput, requireAdmin, reportFilter, searchPattern, isStatus, dueDateInput, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, feedbackViewInput, type ApiKeyScope, type FeedbackView } from './policy.js';
 import { proofFileHistory, indexProofRevisions, type ProofFileRevision, type FileScreenshotSource } from '../file-feedback.js';
 import { classifyFile } from '../files/registry.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
@@ -1280,6 +1280,7 @@ export class Store {
    reporterResolver=()=>this.visitorUser(email,input.reporterName);
   }
   const report:any={...this.scope,_id:reportId,projectId,page,environment,title:textInput(input.title,'title',200),description:textInput(input.description??'','description',10000,0),pin:pinInput(input.pin),status,assigneeId,assigneeIds,requiredApproverIds,approvals:[],createdAt:new Date(),updatedAt:new Date(),apiSubmitted:true,apiKeyId:String(apiKey._id)};
+  if(input.dueDate!==undefined)report.dueDate=dueDateInput(input.dueDate);
   if(source)report.source=source;
   if(externalId)report.externalId=externalId;
   if(externalUrl)report.externalUrl=externalUrl;
@@ -1352,11 +1353,12 @@ export class Store {
   const requiredApproverIds=await this.resolveRequiredApproverIds(input,true);
   const payload:Record<string,unknown>={};
   if(input.status!==undefined)payload.status=input.status;
+  if(input.dueDate!==undefined)payload.dueDate=input.dueDate;
   if(assigneeIds!==undefined)payload.assigneeIds=assigneeIds;
   if(requiredApproverIds!==undefined)payload.requiredApproverIds=requiredApproverIds;
   if(input.pdfPin!==undefined)payload.pdfPin=input.pdfPin;
   if(input.screenshotPin!==undefined)payload.screenshotPin=input.screenshotPin;
-  if(!Object.keys(payload).length)throw new Problem(400,'Provide status or assignees to update');
+  if(!Object.keys(payload).length)throw new Problem(400,'Provide a status, due date, assignees, or approval requirements to update');
   return this.updateReport(creator,id,payload,true);
  }
  async setExternalApproval(apiKey:ApiKey,creator:User,id:string,approved:unknown){
@@ -1433,6 +1435,7 @@ export class Store {
    const existing=await this.db.collection('reports').findOne({...this.scope,projectId,clientMutationId},{projection:{screenshot:0}});
    if(existing)return presentReport(existing);
   }
+  if(typeof user!=='function'&&!user.guest&&input.dueDate!==undefined)report.dueDate=dueDateInput(input.dueDate);
   if(fileFeedback)report.fileFeedback=fileFeedback;
   if(input.pdfPin!==undefined){if(!page.startsWith('file:'))throw new Problem(400,'PDF pins require a local file URL');report.pdfPin=pdfPinInput(input.pdfPin);}
   const filePin=fileFeedback?.pin as {x:number;y:number;width?:number;height?:number}|undefined;
@@ -1605,7 +1608,7 @@ export class Store {
    {$facet:{
     feedback:[
      {$sort:{updatedAt:-1,_id:-1}},{$skip:offset},{$limit:50},
-     {$project:{title:1,page:1,projectId:1,status:1,updatedAt:1,createdAt:1,environment:1,source:1,reporterId:1,assigneeId:1,assigneeIds:1,requiredApproverIds:1,approvals:1,visitorSubmitted:1,involvement:{
+     {$project:{title:1,page:1,projectId:1,status:1,dueDate:1,updatedAt:1,createdAt:1,environment:1,source:1,reporterId:1,assigneeId:1,assigneeIds:1,requiredApproverIds:1,approvals:1,visitorSubmitted:1,involvement:{
       reported:{$eq:['$reporterId',id]},
       assigned:{$or:[{$eq:['$assigneeId',id]},{$in:[id,{$ifNull:['$assigneeIds',[]]}]}]},
       commented:{$in:[{$toString:'$_id'},commented]},
@@ -1955,6 +1958,7 @@ export class Store {
   if(!isProof&&input.pdfPin!==undefined)throw new Problem(400,'PDF pins are set when the issue is created');
   if(!isProof&&input.screenshotPin!==undefined)throw new Problem(400,'Screenshot pin positions are set when the issue is created');
   if(input.status!==undefined&&!isStatus(input.status))throw new Problem(400,'Invalid status');
+  const nextDueDate=!isProof&&input.dueDate!==undefined?dueDateInput(input.dueDate):undefined;
   const nextTitle=isProof&&input.title!==undefined?textInput(input.title,'proof title',200):undefined;
   const nextNotes=isProof&&input.notes!==undefined?textInput(input.notes,'description',2000,0):undefined;
   const editPages=isProof&&(input.pages!==undefined||input.fileLabels!==undefined);
@@ -1966,8 +1970,8 @@ export class Store {
   }
   const nextAssignees=await this.resolveAssigneeIds(input,false);
   const nextRequired=await this.resolveRequiredApproverIds(input,false);
-  if(!restore&&input.status===undefined&&!hasProofId&&!editPages&&nextTitle===undefined&&nextNotes===undefined&&nextAssignees===undefined&&nextRequired===undefined){
-   throw new Problem(400,isProof?'Provide title, description, pages, status, or assignees to update':'Provide status, proof, or assignees to update');
+  if(!restore&&input.status===undefined&&nextDueDate===undefined&&!hasProofId&&!editPages&&nextTitle===undefined&&nextNotes===undefined&&nextAssignees===undefined&&nextRequired===undefined){
+   throw new Problem(400,isProof?'Provide title, description, pages, status, or assignees to update':'Provide a status, due date, proof, assignees, or approval requirements to update');
   }
   const itemId=oid(id);
   const items=this.db.collection(collection);
@@ -2055,6 +2059,7 @@ export class Store {
    const nextVersion=this.nextStateVersion(previous);
    const update:Record<string,unknown>={updatedAt:now,stateVersion:nextVersion};
    const unset:Record<string,string>={};
+   if(nextDueDate!==undefined)update.dueDate=nextDueDate;
    if(nextTitle!==undefined)update.title=nextTitle;
    if(nextNotes!==undefined){
     update.notes=nextNotes;
@@ -2131,6 +2136,9 @@ export class Store {
    const event={...this.scope,[key]:id,authorId:actorId,createdAt:now,...(isProof?{}:{apiSubmitted})};
    const changes=[];
    if(revoked)changes.push({...event,kind:'approval',approved:false});
+   if(nextDueDate!==undefined&&nextDueDate!==(previous.dueDate??null)){
+    changes.push({...event,kind:'due_date',from:previous.dueDate??null,to:nextDueDate});
+   }
    if(previous.status!==nextStatus){
     changes.push({...event,kind:'status',from:previous.status,to:nextStatus});
    }

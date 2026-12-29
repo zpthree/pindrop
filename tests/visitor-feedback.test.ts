@@ -123,10 +123,10 @@ test('website visitors can submit only to enabled projects without access to pri
   await store.db.collection('contacts').insertMany(Array.from({length:500},(_,i)=>({
    ...store.scope,email:'a'+i+'@example.test',name:'Earlier visitor',role:'member',guest:true
   })));
-  const response=await post('visitor-feedback/'+id,{...submission,pin,screenshot,screenshotPin,viewport,projectId:String(other._id),status:'resolved',assigneeId:String(admin.user._id)});
+  const response=await post('visitor-feedback/'+id,{...submission,pin,screenshot,screenshotPin,viewport,projectId:String(other._id),status:'resolved',dueDate:'2027-01-01',assigneeId:String(admin.user._id)});
   assert.equal(response.status,201);assert.deepEqual(await response.json(),{ok:true});assert.equal(response.headers.get('set-cookie'),null);
   const report=await store.db.collection('reports').findOne({title:submission.title});assert.ok(report);
-  assert.equal(report.projectId,id);assert.equal(report.status,'open');assert.equal(report.assigneeId,null);assert.equal(report.environment,'production');
+  assert.equal(report.projectId,id);assert.equal(report.status,'open');assert.equal(report.dueDate,undefined);assert.equal(report.assigneeId,null);assert.equal(report.environment,'production');
   assert.deepEqual(report.pin,pin);
   assert.deepEqual(report.screenshotPin,screenshotPin);
   assert.deepEqual(report.viewport,viewport);
