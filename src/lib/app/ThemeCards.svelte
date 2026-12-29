@@ -10,13 +10,26 @@
   { value: 'light', label: 'Light' }
  ];
 
+ const buttons: HTMLButtonElement[] = [];
+ function move(event: KeyboardEvent, index: number) {
+  const step = ['ArrowLeft', 'ArrowUp'].includes(event.key) ? -1 :
+   ['ArrowRight', 'ArrowDown'].includes(event.key) ? 1 : 0;
+  if (!step || disabled) return;
+  event.preventDefault();
+  const next = (index + step + themeOptions.length) % themeOptions.length;
+  buttons[next].focus();
+  onChange(themeOptions[next].value);
+ }
 </script>
 
  <div class="theme-grid" role="radiogroup" aria-label="Theme">
-  {#each themeOptions as option}
+  {#each themeOptions as option, index}
    <button
     type="button"
     role="radio"
+    bind:this={buttons[index]}
+    tabindex={value === option.value ? 0 : -1}
+    onkeydown={event => move(event, index)}
     class="theme-card"
     class:selected={value === option.value}
     aria-checked={value === option.value}

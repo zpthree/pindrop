@@ -9,19 +9,25 @@
  export let siteOrigin: string | null | undefined = undefined;
 
  $: resolvedSiteOrigin = siteOrigin !== undefined ? siteOrigin : (page.data.siteOrigin as string | null | undefined) ?? null;
+ $: onChangelog = page.url.pathname === '/changelog';
 </script>
 
+{#if !embedded || branding || resolvedSiteOrigin || $$slots.default}
 <footer class="marketing-bar dashed-divider compact" class:embedded>
  <div class="bar-inner">
   {#if !embedded || branding}
    <div class="identity">
     {#if branding}
-     <a class="footer-brand" href="/inbox"><BrandMark {branding} size="sm" /></a>
+     <a class="footer-brand" href="/issues"><BrandMark {branding} size="sm" /></a>
     {/if}
     {#if !embedded}<span>Created by <a href="https://zachpatrick.com/" target="_blank" rel="noopener noreferrer">Zach Patrick</a></span>{/if}
    </div>
   {/if}
+  {#if !embedded || resolvedSiteOrigin || $$slots.default}
   <nav aria-label="Footer">
+   {#if !embedded}
+    <a href="/changelog" aria-current={onChangelog ? 'page' : undefined}>Changelog</a>
+   {/if}
    {#if resolvedSiteOrigin}
     <div class="legal">
      <a href={resolvedSiteOrigin + '/privacy'} target={embedded ? '_blank' : undefined} rel={embedded ? 'noopener noreferrer' : 'noreferrer'}>Privacy Policy</a>
@@ -30,8 +36,10 @@
    {/if}
    <slot />
   </nav>
+  {/if}
  </div>
 </footer>
+{/if}
 
 <style>
  footer {font:14px/1.5 ui-sans-serif, system-ui, sans-serif}

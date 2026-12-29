@@ -60,14 +60,14 @@
 
 <section id="api-access" class="settings-section" aria-labelledby="api-access-heading">
  <h1 id="api-access-heading">API access</h1>
- <p class="section-lead">Use scoped keys to send feedback through the Issues API. To connect an AI chat, open <a id="mcp" href="/settings/mcp-access">MCP access</a>.</p>
+ <p class="section-lead">Use scoped keys to create issues through the Issues API. To connect an AI chat, open <a id="mcp" href="/settings/mcp-access">MCP access</a>.</p>
 
  <FormMessages error={$action.error} notice={$action.notice} />
 
  {#if user.role === 'admin'}
   <div class="subsection first" aria-labelledby="create-key-heading">
    <h2 id="create-key-heading">Create an API key</h2>
-   <p class="sub-lead">Use API keys to send feedback from forms, support desks, scripts, webhooks, or other tools directly into your portal as issues.</p>
+   <p class="sub-lead">Use API keys to create issues from forms, support desks, scripts, webhooks, or other tools in your portal.</p>
 
    <form class="settings-form" onsubmit={createKey}>
     <label>
@@ -120,7 +120,7 @@
    {#if apiKeys.length}
     <AccessList keys={apiKeys} {projects} />
    {:else}
-    <p class="sub-lead">No API keys yet. Create one above to connect an external feedback source.</p>
+    <p class="sub-lead">No API keys yet. Create one above to connect another app.</p>
    {/if}
   </div>
  {:else}
@@ -154,10 +154,11 @@
    <table class="data-table">
     <thead><tr><th scope="col">Endpoint</th><th scope="col">Permission</th><th scope="col">Purpose</th></tr></thead>
     <tbody>
-     <tr><th scope="row"><code>POST /api/v1/issues</code></th><td><code>issues:write</code></td><td>Create an issue from external feedback. Supports optional <code>page</code>/<code>url</code>, <code>reporter</code>, <code>source</code>, <code>externalId</code> (or <code>Idempotency-Key</code> header) for deduplication, <code>externalUrl</code>, <code>metadata</code>, and PNG <code>screenshot</code>.</td></tr>
+     <tr><th scope="row"><code>POST /api/v1/issues</code></th><td><code>issues:write</code></td><td>Create an issue. Supports optional <code>dueDate</code> (YYYY-MM-DD), <code>page</code>/<code>url</code>, <code>reporter</code>, <code>source</code>, <code>externalId</code> (or <code>Idempotency-Key</code> header) for deduplication, <code>externalUrl</code>, <code>metadata</code>, <code>requiredApproverIds</code> (a subset of assignees), and PNG <code>screenshot</code>.</td></tr>
      <tr><th scope="row"><code>GET /api/v1/issues</code></th><td><code>issues:read</code></td><td>List issues with <code>projectId</code>, <code>status</code>, <code>environment</code>, <code>source</code>, <code>externalId</code>, <code>q</code>, <code>limit</code>, and <code>offset</code> filters.</td></tr>
      <tr><th scope="row"><code>GET /api/v1/issues/:id</code></th><td><code>issues:read</code></td><td>Fetch one issue and its comments.</td></tr>
-     <tr><th scope="row"><code>PATCH /api/v1/issues/:id</code></th><td><code>issues:write</code></td><td>Update issue <code>status</code> (<code>open</code>, <code>in_progress</code>, <code>changes_required</code>, <code>resolved</code>) or assignees (<code>assigneeIds</code>, <code>assigneeEmails</code>, <code>assigneeId</code>, or <code>assigneeEmail</code>).</td></tr>
+     <tr><th scope="row"><code>PATCH /api/v1/issues/:id</code></th><td><code>issues:write</code></td><td>Update <code>dueDate</code> (YYYY-MM-DD or <code>null</code> to clear), <code>status</code> (<code>open</code>, <code>in_progress</code>, <code>changes_required</code>, <code>resolved</code>), assignees (<code>assigneeIds</code>, <code>assigneeEmails</code>, <code>assigneeId</code>, or <code>assigneeEmail</code>), or <code>requiredApproverIds</code> (a subset of assignees).</td></tr>
+     <tr><th scope="row"><code>POST /api/v1/issues/:id/approval</code></th><td><code>issues:write</code></td><td>Set <code>approved</code> to <code>true</code> to approve as the API key owner or <code>false</code> to withdraw approval.</td></tr>
      <tr><th scope="row"><code>POST /api/v1/issues/:id/comments</code></th><td><code>issues:write</code></td><td>Append a comment (supports optional <code>author: &#123; email, name &#125;</code>).</td></tr>
      <tr><th scope="row"><code>GET /api/v1/issues/:id/screenshot</code></th><td><code>issues:read</code></td><td>Download the PNG screenshot attached to an issue.</td></tr>
      <tr><th scope="row"><code>GET /api/v1/projects</code></th><td><code>issues:read</code></td><td>List projects accessible to the API key.</td></tr>

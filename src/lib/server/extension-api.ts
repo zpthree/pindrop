@@ -4,23 +4,16 @@ import {sessionExpiry} from '../session-duration.js';
 
 const extensionIdPattern=/^[a-p]{32}$/;
 
-function privateDevExtension(){
- return process.env.NODE_ENV==='development'&&process.env.PRIVATE_DEV_SETUP==='true'&&
-  (process.env.APP_ENV?.trim()||'development')==='development';
-}
-
 export function configuredExtensionIds(raw=process.env.CHROME_EXTENSION_IDS||''){
  return [...new Set(raw.split(',').map(id=>id.trim().toLowerCase()).filter(id=>extensionIdPattern.test(id)))];
 }
 
 export function extensionEnabled(){
- return privateDevExtension()||configuredExtensionIds().length>0;
+ return configuredExtensionIds().length>0;
 }
 
-export function allowedExtensionOrigins(bundledOrigin:string){
- const origins=configuredExtensionIds().map(id=>'chrome-extension://'+id);
- if(privateDevExtension()&&!origins.includes(bundledOrigin))origins.push(bundledOrigin);
- return origins;
+export function allowedExtensionOrigins(){
+ return configuredExtensionIds().map(id=>'chrome-extension://'+id);
 }
 
 // Device credentials must never reach session, organization or key management routes.
@@ -47,16 +40,20 @@ export async function issueDevice(root:Store,user:User,organizationId:string){
 
 function deviceFilter(request:Request){
  const bearer=request.headers.get('authorization')||'';
- if(!/^Bearer [A-Za-z0-9_-]{43}$/.test(bearer))throw new Problem(401,'Device authentication required');
+ if(!/^Bearer [A-Za-z0-9_-]{43}$/.test(bearer))return null;
  return {kind:'browser',hash:hash(bearer.slice(7))};
 }
 
 export async function revokeDevice(root:Store,request:Request){
- await root.db.collection('devices').deleteOne(deviceFilter(request));
+ const filter=deviceFilter(request);
+ if(!filter)throw new Problem(401,'Device authentication required');
+ await root.db.collection('devices').deleteOne(filter);
 }
 
 export async function deviceIdentity(root:Store,request:Request) {
- const device=await root.db.collection('devices').findOne({...deviceFilter(request),$or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]});
+ const filter=deviceFilter(request);
+ if(!filter)return null;
+ const device=await root.db.collection('devices').findOne({...filter,$or:[{expiresAt:null},{expiresAt:{$gt:new Date()}}]});
  if(!device)return null;
  const active=(await root.organizations.list(device.email)).find(team=>!team.pending&&team.id===device.organizationId);
  if(!active)return null;

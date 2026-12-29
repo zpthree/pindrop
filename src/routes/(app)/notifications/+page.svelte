@@ -6,7 +6,7 @@
  import { beforeNavigate, goto, invalidate } from '$app/navigation';
  import CommentMarkdown from '#lib/CommentMarkdown.svelte';
  import UserAvatar from '#lib/UserAvatar.svelte';
- import { api, inboxUrl } from '#lib/app/api.ts';
+ import { api, issuesUrl } from '#lib/app/api.ts';
 
  export let data;
 
@@ -46,7 +46,7 @@
  ] as const;
 
  function notificationUrl(item:Item) {
-  return inboxUrl(item.reportId)+(item.commentId?'?comment='+item.commentId+'#comment-'+item.commentId:'');
+  return issuesUrl(item.reportId)+(item.commentId?'?comment='+item.commentId+'#comment-'+item.commentId:'');
  }
 
  function filterHref(id: string) {
@@ -69,10 +69,10 @@
    return { title: 'All caught up', body: 'You have no unread notifications right now.' };
   }
   if (currentFilter === 'mention') {
-   return { title: 'No mentions yet', body: 'When someone mentions you in a feedback comment, it will show up here.' };
+   return { title: 'No mentions yet', body: 'When someone mentions you in an issue comment, it will show up here.' };
   }
   if (currentFilter === 'assignment') {
-   return { title: 'No assignments yet', body: 'When a piece of feedback is assigned to you, it will show up here.' };
+   return { title: 'No assignments yet', body: 'When an issue is assigned to you, it will show up here.' };
   }
   if (currentFilter === 'newIssue') {
    return { title: 'No new issues yet', body: 'Turn on New issues under Account settings → Email notifications to follow all projects.' };
@@ -230,7 +230,7 @@
   {#if filter !== 'all'}
    <a class="secondary" href="/notifications">View all notifications</a>
   {:else}
-   <a class="secondary" href="/inbox">Browse feedback</a>
+   <a class="secondary" href="/issues">Browse issues</a>
   {/if}
  </EmptyState>
 {/if}

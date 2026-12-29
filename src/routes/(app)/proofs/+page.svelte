@@ -103,13 +103,6 @@
         {#if (proof.pages?.length || 0) > 0}
          · {proof.pages.length} {proof.pages.length === 1 ? 'page' : 'pages'}
         {/if}
-        {#if (proof.connectedFileCount || 0) > 0}
-         · {proof.connectedFileCount} connected {proof.connectedFileCount === 1 ? 'file' : 'files'}
-        {:else if (proof.connectionCount || 0) > 0}
-         · {proof.connectionCount} {proof.connectionCount === 1 ? 'connection' : 'connections'}
-        {:else if !(proof.pages?.length)}
-         · 0 files connected
-        {/if}
        </span>
       </th>
       <td class="report-project-cell">
@@ -165,7 +158,6 @@
 {#if showNewProof}
  <NewProof
   canUpload={data.user?.role === 'admin'}
-  organizationId={data.organization.id}
   {projects}
   initialProject={projectFilter}
   onClose={() => showNewProof = false}

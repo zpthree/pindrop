@@ -57,6 +57,8 @@ test('organization session duration applies to web sessions, extension tokens, a
 
   // Default session expires in 7 days.
   const firstSession = await db.collection('sessions').findOne({ hash: hash(firstAuth.token) });
+  assert.ok(firstSession?.createdAt instanceof Date);
+  assert.equal(firstSession.expiresAt.getTime(), firstSession.createdAt.getTime() + 7 * dayMs);
   assert.ok(firstSession?.expiresAt instanceof Date);
   const defaultDelta = firstSession.expiresAt.getTime() - Date.now();
   assert.ok(defaultDelta > 6.9 * dayMs && defaultDelta <= 7 * dayMs + 5000);
@@ -132,7 +134,49 @@ test('organization session duration applies to web sessions, extension tokens, a
   assert.equal(boundSession?.expiresAt, null);
   assert.equal((await root.identity(newcomerLogin.token))?.active?.id, ORIGINAL_ORG);
 
-  // Explicit logout still revokes an unlimited session.
+  // Tightening the policy caps both types from issuance, even after unlimited access.
+  const now = Date.now(), recent = new Date(now - dayMs), old = new Date(now - 4 * dayMs);
+  const short = new Date(now + 60000);
+  for (const name of ['sessions', 'devices']) {
+   await db.collection(name).insertMany([
+    { organizationId: ORIGINAL_ORG, hash: 'old', createdAt: old, expiresAt: null },
+    { organizationId: ORIGINAL_ORG, hash: 'long', createdAt: recent, expiresAt: new Date(now + 365 * dayMs) },
+    { organizationId: ORIGINAL_ORG, hash: 'short', createdAt: recent, expiresAt: short },
+    { organizationId: ORIGINAL_ORG, hash: 'legacy', expiresAt: null },
+    { organizationId: 'other', hash: 'other', createdAt: old, expiresAt: null }
+   ]);
+  }
+  await root.organizations.updateSessionDuration(ORIGINAL_ORG, adminEmail, 2);
+  for (const [name, token] of [['sessions', unlimitedLogin.token], ['devices', unlimitedDevice.token]]) {
+   const find = (value: string) => db.collection(name).findOne({ hash: value });
+   assert.equal(await find('old'), null);
+   assert.deepEqual((await find('long'))?.expiresAt, new Date(now + dayMs));
+   assert.deepEqual((await find('short'))?.expiresAt, short);
+   const legacy = (await find('legacy'))!.expiresAt.getTime();
+   assert.ok(legacy >= now + 2 * dayMs && legacy <= Date.now() + 2 * dayMs);
+   assert.equal((await find('other'))?.expiresAt, null);
+   const capped = (await find(hash(token)))!;
+   assert.equal(capped.expiresAt.getTime(), capped.createdAt.getTime() + 2 * dayMs);
+  }
+
+  const sessions = db.collection('sessions');
+  const unbound = { userId: firstAuth.user._id, organizationId: null, expiresAt: new Date(now + dayMs * 7) };
+  await sessions.insertMany([
+   { ...unbound, hash: hash('expired'), createdAt: old },
+   { ...unbound, hash: hash('race'), createdAt: recent },
+   { ...unbound, hash: hash('bulk'), createdAt: recent }
+  ]);
+  assert.equal(await root.identity('expired'), null);
+  assert.equal(await sessions.findOne({ hash: hash('expired') }), null);
+  assert.equal((await root.identity('race'))?.active?.id, ORIGINAL_ORG);
+  for (const token of ['race', 'bulk']) {
+   if (token === 'bulk') await root.bindSessions(firstAuth.user, ORIGINAL_ORG);
+   const session = await sessions.findOne({ hash: hash(token) });
+   assert.equal(session?.organizationId, ORIGINAL_ORG);
+   assert.deepEqual(session?.expiresAt, new Date(now + dayMs));
+  }
+
+  // Explicit logout still revokes the session.
   await root.logout(unlimitedLogin.token);
   assert.equal(await root.identity(unlimitedLogin.token), null);
  } finally {

@@ -1,6 +1,23 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {pdfPinInput, canonicalPage, strictOrigin, pinInput, screenshotPinInput, requireAdmin, reportFilter, reviewEmailHint, visitorEnvironment, feedbackViewInput} from '../src/lib/server/policy.js';
+import {normalizeEmail,metadataInput,pdfPinInput, canonicalPage, strictOrigin, pinInput, screenshotPinInput, requireAdmin, reportFilter, reviewEmailHint, visitorEnvironment, feedbackViewInput} from '../src/lib/server/policy.js';
+import {issueFilterQuery, resolveIssueFilters} from '../src/lib/app/feedback.js';
+import {uploadType} from '../src/lib/server/uploads.js';
+
+test('raster uploads enforce both the side and total pixel limits',()=>{
+ const png=Buffer.from('89504e470d0a1a0a0000000d494844520000000000000000','hex');
+ const image=(width:number,height:number)=>{
+  png.writeUInt32BE(width,16);
+  png.writeUInt32BE(height,20);
+  return png;
+ };
+ assert.equal(uploadType(image(20000,3200)),'image/png');
+ for(const [width,height] of [[0,1],[1,20001],[8001,8000],[65535,65535]]){
+  assert.throws(()=>uploadType(image(width,height)),{status:400});
+ }
+ assert.equal(uploadType(Buffer.from('%PDF-1.4\n%%EOF')),'application/pdf');
+});
+
 test('strict origins and canonical page identity preserve query and drop hash; pins bounded; roles and filters',()=>{
  assert.equal(canonicalPage('https://EXAMPLE.test:443/path?x=1#pin'),'https://example.test/path?x=1');
  assert.equal(strictOrigin('https://example.test'),'https://example.test');
@@ -75,4 +92,24 @@ test('selection bounds reject positive sizes at the edge even when addition roun
  const area = { x: 1, y: 1, width: 1e-17, height: 1e-17 };
  assert.throws(() => pinInput({ selector: '#target', ...area }), /Invalid selection bounds/);
  assert.throws(() => screenshotPinInput(area), /Invalid selection bounds/);
+});
+
+test('rejects unsafe search, email and metadata input before persistence',()=>{
+ assert.throws(()=>reportFilter(new URLSearchParams('q=a%00b')),{status:400});
+ for(const c of ['\0','\n','\t','\x1f','\x7f'])assert.throws(()=>normalizeEmail(c+'a@example.test'),{status:400});
+ for(const key of ['__proto__','prototype','constructor'])assert.throws(()=>metadataInput({[key]:1}),{status:400});
+ assert.throws(()=>metadataInput({count:null,' count ':2}),{status:400});
+ assert.deepEqual(metadataInput({'version.id':'abc'}),{'version.id':'abc'});
+});
+
+test('resolveIssueFilters and issueFilterQuery share URL and saved filter precedence',()=>{
+ const saved={projectId:'proj1',status:'in_progress',assigneeId:'user1',q:'checkout'};
+ assert.deepEqual(resolveIssueFilters(new URLSearchParams(),null),{projectId:'',status:'',assigneeId:'',q:''});
+ assert.equal(issueFilterQuery(resolveIssueFilters(new URLSearchParams(),null)).toString(),'status=unresolved');
+ assert.deepEqual(resolveIssueFilters(new URLSearchParams('page=2&comment=abc'),saved),saved);
+ assert.deepEqual(resolveIssueFilters(null,saved),saved);
+ assert.deepEqual(resolveIssueFilters(new URLSearchParams('projectId=proj2'),saved),{projectId:'proj2',status:'',assigneeId:'',q:''});
+ assert.deepEqual(resolveIssueFilters(new URLSearchParams('status=unresolved&q=++hello++'),saved),{projectId:'',status:'',assigneeId:'',q:'hello'});
+ assert.equal(resolveIssueFilters(new URLSearchParams({q:'x'.repeat(250)}),null).q.length,200);
+ assert.equal(issueFilterQuery({projectId:'proj1',status:'all',assigneeId:'',q:'bug'}).toString(),'projectId=proj1&status=all&q=bug');
 });

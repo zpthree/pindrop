@@ -5,8 +5,8 @@ export function requestGate(request:Request,portal:string,extensions:string[]) {
  // It is NOT authentication: callers still need a scoped bearer.
  // Returning an extension identity also prevents any cookie-session fallback.
  const hint=request.headers.get('x-fieldnote-extension');
- if(origin&&hint&&origin!==hint)throw new Problem(403,'Origin not allowed');
- if(!origin&&hint){
+ if(origin!==null&&hint&&origin!==hint)throw new Problem(403,'Origin not allowed');
+ if(origin===null&&hint){
   if(!extensions.includes(hint))throw new Problem(403,'Origin not allowed');
   if(!bearer)throw new Problem(403,'Extension bearer required');
   return hint;
@@ -14,5 +14,5 @@ export function requestGate(request:Request,portal:string,extensions:string[]) {
  if(origin?.startsWith('chrome-extension://')) {if(!extensions.includes(origin))throw new Problem(403,'Origin not allowed');return origin;}
  if(bearer)throw new Problem(403,'Portal session required');
  if(!['GET','HEAD'].includes(request.method)&&origin!==portal)throw new Problem(403,'Same-origin request required');
- if(origin&&origin!==portal)throw new Problem(403,'Origin not allowed');return null;
+ if(origin!==null&&origin!==portal)throw new Problem(403,'Origin not allowed');return null;
 }

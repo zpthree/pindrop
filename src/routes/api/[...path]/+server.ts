@@ -1,26 +1,31 @@
+import { readJsonObject } from '#lib/server/public-api.ts';
 import { mediaType } from '#lib/server/media-type.ts';
 import type {RequestHandler} from './$types';
 import {json} from '@sveltejs/kit';
 import {getStore} from '#lib/server/db.ts';
 import {DEFAULT_BRANDING} from '#lib/branding.ts';
-import {loginDestination} from '#lib/app/api.ts';
+import {isBrowserCallback,loginDestination} from '#lib/app/api.ts';
 import {normalizeEmail,Problem,requireAdmin} from '#lib/server/policy.ts';
-import {bundledExtensionOrigin} from '#lib/server/bundled-extension.ts';
 import {allowDeviceRoute,allowedExtensionOrigins,deviceIdentity,revokeDevice} from '#lib/server/extension-api.ts';
 import {requestGate} from '#lib/server/security.ts';
 import {sendAccessRequest,sendAccessApproval,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
 import {isSiteOwner,requiresSubscription} from '#lib/server/organizations.ts';
 import {asProblem,loadBillingAdapter} from '#lib/server/billing-adapter.ts';
-import {storageUsage} from '#lib/server/storage.ts';
+import {storageBreakdown,storageUsage} from '#lib/server/storage.ts';
 import {oid,presentUser,reviewUploadId} from '#lib/server/store.ts';
 import {reviewPageHref} from '#lib/review-email.ts';
 import {sessionCookieMaxAge} from '#lib/session-duration.ts';
+function jsonLimit(method:string,path:string){
+ if(method==='POST'&&/^(?:reports|reports\/[a-f0-9]{24}\/screenshot|visitor-feedback\/[a-f0-9]{24})$/.test(path))return 2900000;
+ return path.startsWith('auth/')||path==='access-requests'?64*1024:256*1024;
+}
+
 const handler:RequestHandler=async(event)=>{
  const {request,cookies,params,url}=event;
  const headers:Record<string,string>={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'};
  try {
   const portal=new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin;
-  const deviceOrigin=requestGate(request,portal,allowedExtensionOrigins(bundledExtensionOrigin));
+  const deviceOrigin=requestGate(request,portal,allowedExtensionOrigins());
   if(deviceOrigin){
    headers['Access-Control-Allow-Origin']=deviceOrigin;
    headers['Access-Control-Allow-Headers']='Authorization, Content-Type, X-Fieldnote-Extension';
@@ -29,17 +34,18 @@ const handler:RequestHandler=async(event)=>{
   }
   if(request.method==='OPTIONS')return new Response(null,{status:204,headers});
   const root=await getStore();let store=root;const path=params.path||'';const method=request.method;
-  let body:any={};
-  if(['POST','PATCH','DELETE'].includes(method)){
+  const hasJson=['POST','PATCH','DELETE'].includes(method);
+  const limit=jsonLimit(method,path);
+  if(hasJson){
    if(mediaType(request) !== 'application/json')throw new Problem(415,'JSON required');
-   const reader=request.body?.getReader();let total=0;const chunks:Uint8Array[]=[];
-   if(reader){while(true){const {done,value}=await reader.read();if(done)break;total+=value.length;if(total>2900000){await reader.cancel().catch(()=>{});throw new Problem(413,'Payload too large');}chunks.push(value);}}
-   try{body=JSON.parse(Buffer.concat(chunks).toString()||'{}');}catch{throw new Problem(400,'Invalid JSON');}
-   if(!body||typeof body!=='object'||Array.isArray(body))throw new Problem(400,'JSON object required');
+   if(Number(request.headers.get('content-length'))>limit)throw new Problem(413,'Payload too large');
   }
+  const readBody=()=>readJsonObject(request,limit);
   const reply=(value:unknown,status=200)=>json(value,{status,headers});
   if(deviceOrigin){
    if(method==='POST'&&path==='auth/logout'){
+    await root.rate('device-auth-ip:'+event.getClientAddress(),30,15*60e3);
+    await readBody();
     await revokeDevice(root,request);
     return reply({ok:true});
    }
@@ -52,11 +58,13 @@ const handler:RequestHandler=async(event)=>{
     ?await root.forOrganization(identity.active.id).getBranding():DEFAULT_BRANDING);
   }
   if(path==='auth/logout'&&method==='POST'){
+   await readBody();
    await root.logout(session);cookies.delete('feedback_session',{path:'/'});return reply({ok:true});
   }
   if(path==='access-requests'&&method==='POST'){
    if((await loadBillingAdapter()).isConfigured())throw new Problem(409,'Sign up to create your organization directly.');
    await root.rate(`access-request-ip:${event.getClientAddress()}`,5,15*60e3);
+   const body=await readBody();
    const email=normalizeEmail(body.email);
    await root.rate(`access-request-email:${email}`,2,60*60e3);
    if(await root.organizations.requestAccess(email)){
@@ -67,15 +75,17 @@ const handler:RequestHandler=async(event)=>{
   }
   if(path==='auth/request'&&method==='POST'){
    await store.rate(`login-ip:${event.getClientAddress()}`,10,15*60e3);
+   const body=await readBody();
    const email=normalizeEmail(body.email);
    await store.rate(`login-email:${email}`,3,15*60e3);
    if(!await store.organizations.canSignIn(email))return reply({ok:true});
    const challenge=await store.issueChallenge(email);
    const signupIntent=body.intent==='signup'&&(await loadBillingAdapter()).isConfigured();
-   await sendLogin(email,challenge.token,portal,challenge.code,DEFAULT_BRANDING.appName,body.next?loginDestination(body.next):undefined,signupIntent);return reply({ok:true});
+   await sendLogin(email,challenge.token,portal,challenge.code,DEFAULT_BRANDING.appName,body.next&&!isBrowserCallback(body.next)?loginDestination(body.next):undefined,signupIntent);return reply({ok:true});
   }
   if(['auth/consume','auth/code'].includes(path)&&method==='POST'){
    await store.rate(`consume:${event.getClientAddress()}`,30,15*60e3);
+   const body=await readBody();
    const invalid=()=>reply({error:'Invalid or expired sign-in credentials',code:'INVALID_LOGIN'},401);
    let auth;
    if(path==='auth/code'){
@@ -87,7 +97,7 @@ const handler:RequestHandler=async(event)=>{
     auth=await store.consumeCode(email,body.code,process.env.BOOTSTRAP_ADMIN_EMAIL||'');
    }else{
     if(typeof body.token!=='string'||!body.token||body.token.length>100)return invalid();
-    auth=await store.consumeLogin(body.token,process.env.BOOTSTRAP_ADMIN_EMAIL||'');
+    auth=await store.consumeLogin(body.token,process.env.BOOTSTRAP_ADMIN_EMAIL||'',{requireEligible:true});
    }
    if(!auth)return invalid();
    if(!await store.organizations.canSignIn(auth.user.email)){await store.logout(auth.token);throw new Problem(403,'Use an approved or invited email address');}
@@ -97,6 +107,7 @@ const handler:RequestHandler=async(event)=>{
   if(feedback&&method==='POST'){
    await store.rate(`visitor-feedback:${event.getClientAddress()}`,20,15*60e3);
    await store.rate(`visitor-project:${feedback[2]}`,100,15*60e3);
+   const body=await readBody();
    const outcome:any=feedback[1]==='review'
     ?await store.submitReviewFeedback(feedback[2],body)
     :await store.submitVisitorFeedback(feedback[2],body);
@@ -107,30 +118,44 @@ const handler:RequestHandler=async(event)=>{
    const [,projectId,reportId,commentsPath]=widgetIssue;
    if(!commentsPath&&method==='GET'){
     await store.rate(`visitor-issue-read:${event.getClientAddress()}`,120,15*60e3);
-    return reply(await store.widgetIssueDetail(projectId,reportId));
+    return reply(await store.widgetIssueDetail(projectId,reportId,url.searchParams.get('origin')));
    }
    if(commentsPath&&method==='POST'){
     await store.rate(`visitor-feedback:${event.getClientAddress()}`,20,15*60e3);
     await store.rate(`visitor-project:${projectId}`,100,15*60e3);
-    return reply(await store.submitWidgetComment(projectId,reportId,body),201);
+    return reply(await store.submitWidgetComment(projectId,reportId,await readBody(),url.searchParams.get('origin')),201);
    }
   }
-  const identity=deviceOrigin?await deviceIdentity(root,request):await root.identity(session);
+  let identity;
+  if(deviceOrigin){
+   const key='device-auth-ip:'+event.getClientAddress();
+   await root.assertNotRateLimited(key,30,15*60e3);
+   identity=await deviceIdentity(root,request);
+   if(!identity)await root.rate(key,30,15*60e3);
+  }else identity=await root.identity(session);
   if(!identity)throw new Problem(401,'Authentication required');
   const user=identity.user;
   const organization=identity.active;
   const teams=root.organizations;
+  const body=hasJson?await readBody():{};
   if(method==='POST'&&(path==='billing/checkout'||path==='billing/portal')){
    if(!organization||organization.role!=='admin')throw new Problem(403,'Organization admin required');
    if(body.organizationId!==organization.id||body.userId!==String(user._id))throw new Problem(409,'Account changed. Refresh and try again.');
    const adapter=await loadBillingAdapter();
    if(!adapter.requiresSubscription(organization.id)||!adapter.isConfigured())throw new Problem(403,'Billing is unavailable for this organization.');
    await root.rate('billing:'+user._id,10,60e3);
-   if(path==='billing/portal')return reply(await adapter.createPortal(root.db,{organizationId:organization.id,origin:portal}));
-   return reply(await adapter.createCheckout(root.db,{
+   if(path==='billing/checkout'&&(typeof body.interval!=='string'||!body.interval.trim()))throw new Problem(400,'Choose a billing interval.');
+   const result=path==='billing/portal'
+    ?await adapter.createPortal(root.db,{organizationId:organization.id,origin:portal})
+    :await adapter.createCheckout(root.db,{
     organizationId:organization.id,email:user.email,interval:body.interval,
     planId:body.planId!==undefined?body.planId:body.tier,origin:portal
-   }));
+   });
+   const target=typeof result?.url==='string'?URL.parse(result.url):null;
+   const allowHttp=target?.protocol==='http:'&&(target.origin===portal||
+    (process.env.NODE_ENV!=='production'&&['localhost','127.0.0.1','[::1]'].includes(target.hostname)));
+   if(!target||target.username||target.password||(target.protocol!=='https:'&&!allowHttp))throw new Error('Invalid billing redirect');
+   return reply({url:target.href});
   }
   if(organization&&!await teams.hasAccess(organization.id)){
    return reply({error:'An active subscription is required.',code:'SUBSCRIPTION_REQUIRED'},402);
@@ -169,7 +194,7 @@ const handler:RequestHandler=async(event)=>{
    if(op==='members'&&method==='POST'){
     await root.rate('organization-invite:'+user._id,30,3600000);
     const invite=await teams.invite(id,user.email,body.email,body.role);
-    try{await sendOrganizationInvite(invite.email,invite.name,portal);}
+    try{if(!invite.suppressed)await sendOrganizationInvite(invite.email,invite.name,portal);}
     catch{return reply({delivered:false},201);}
     return reply({delivered:true},201);
    }
@@ -181,9 +206,13 @@ const handler:RequestHandler=async(event)=>{
   }
   if(!organization)return reply({error:'Join or create an organization',code:'ORGANIZATION_REQUIRED'},403);
   const queuedAccount=request.headers.get('X-Feedback-Account');
-  if(queuedAccount&&queuedAccount!==user._id+':'+organization.id)throw new Problem(409,'Account changed. Refresh before syncing offline feedback.');
+  if(queuedAccount&&queuedAccount!==user._id+':'+organization.id)throw new Problem(409,'Account changed. Refresh and try again.');
   store=root.forOrganization(organization.id);
   await store.rate(`user:${user._id}`,180);
+  if(path==='storage/breakdown'&&method==='GET'){
+   await store.rate('storage:'+user._id,12);
+   return reply(await storageBreakdown(store));
+  }
   if(path==='storage'&&method==='GET')return reply(await storageUsage(store));
   if(path==='me'&&method==='PATCH')return reply({user:{...await store.updateProfile(user,body),feedbackView:store.feedbackViewOf(user)}});
   if(path==='me/feedback-view'&&method==='PATCH')return reply({feedbackView:await store.updateFeedbackView(user,body)});
@@ -244,35 +273,6 @@ const handler:RequestHandler=async(event)=>{
   }
   const projectSettings=/^projects\/([a-f0-9]{24})$/.exec(path);
   if(projectSettings&&method==='PATCH'){return reply(await store.updateProject(user,projectSettings[1],body));}
-  const projectFilesRoute=/^projects\/([a-f0-9]{24})\/files(?:\/(sync|[a-f0-9]{24}))?$/.exec(path);
-  if(projectFilesRoute){
-   const [,projectId,sub]=projectFilesRoute;
-   if(!sub&&method==='GET')return reply(await store.projectFiles(projectId,url.searchParams));
-   if(sub==='sync'&&method==='POST'){
-    await store.rate(`file-sync:${user._id}`,120,60*60e3);
-    return reply(await store.syncProjectFiles(user,projectId,body));
-   }
-   if(sub&&sub!=='sync'&&method==='GET')return reply(await store.projectFileDetail(projectId,sub));
-   if(sub&&sub!=='sync'&&method==='PATCH')return reply(await store.updateProjectFileMeta(user,projectId,sub,body));
-  }
-  const singleProjectFile=/^project-files\/([a-f0-9]{24})$/.exec(path);
-  if(singleProjectFile&&method==='GET')return reply(await store.projectFileById(singleProjectFile[1]));
-  if(path==='folder-connections'){
-   if(method==='GET')return reply(await store.listFolderConnections(url.searchParams));
-   if(method==='POST'){
-    await store.rate(`folder-connection:${user._id}`,60,60*60e3);
-    return reply(await store.createFolderConnection(user,body),201);
-   }
-  }
-  const folderConnRoute=/^folder-connections\/([a-f0-9]{24})(?:\/(sync))?$/.exec(path);
-  if(folderConnRoute){
-   const [,connId,sub]=folderConnRoute;
-   if(sub==='sync'&&method==='POST'){
-    await store.rate(`file-sync:${user._id}`,120,60*60e3);
-    return reply(await store.syncFolderConnection(user,connId,body));
-   }
-   if(!sub&&method==='DELETE')return reply(await store.deleteFolderConnection(user,connId));
-  }
   if(path==='review-requests'&&method==='POST'){
    requireAdmin(user);await store.rate(`review-request:${user._id}`,10,60*60e3);
    const [review,branding]=await Promise.all([store.createReviewRequest(user,body),store.getBranding()]);
@@ -349,8 +349,12 @@ const handler:RequestHandler=async(event)=>{
    return reply(await store.listReviewGuides(user));
   }
   if(/^invitations\/[a-f0-9]{24}$/.test(path)&&method==='DELETE'){await store.revokeInvitation(user,path.split('/')[1]);return reply({ok:true});}
+  if(path==='devices'&&method==='GET')return reply(await store.listDevices(user));
+  if(/^devices\/[a-f0-9]{24}$/.test(path)&&method==='DELETE'){
+   await store.revoke(user,path.split('/')[1]);return reply({ok:true});
+  }
   if(path==='mcp-keys'){
-   if(method==='GET')return reply(await store.listMcpKeys(user));
+   if(method==='GET')return reply(await store.listMcpKeys(user,url.searchParams.get('scope')==='organization'));
    if(method==='POST'){
     await store.rate('create-mcp-key:'+user._id,60,3600_000);
     return reply(await store.createApiKey(user,body,'personal'),201);
@@ -360,7 +364,7 @@ const handler:RequestHandler=async(event)=>{
    await store.revokeMcpKey(user,path.split('/')[1]);return reply({ok:true});
   }
   if(path==='api-keys'){
-   if(method==='GET')return reply(await store.listApiKeys(user,url.searchParams.get('kind')));
+   if(method==='GET')return reply(await store.listApiKeys(user,url.searchParams.get('kind'),url.searchParams.get('scope')==='organization'));
    requireAdmin(user);
    if(method==='POST'){await store.rate(`create-api-key:${user._id}`,20,60*60e3);return reply(await store.createApiKey(user,body),201);}
   }
@@ -385,7 +389,7 @@ const handler:RequestHandler=async(event)=>{
   const match=/^reports\/([a-f0-9]{24})(?:\/(comments|screenshot|mentions|approval))?$/.exec(path);
   if(match){const [,id,sub]=match;
    if(method==='POST'&&sub==='approval'){
-    if(user.guest)throw new Problem(403,'Guest access cannot approve feedback');
+    if(user.guest)throw new Problem(403,'Guest access cannot approve issues');
     return reply(await store.setApproval(user,id,body.approved));
    }
    if(method==='POST'&&sub==='mentions'){
@@ -400,7 +404,8 @@ const handler:RequestHandler=async(event)=>{
     const version=url.searchParams.get('version');
     const shot=await store.screenshot(id,version===null?undefined:Number(version));
     if(!shot)throw new Problem(404,'No screenshot');
-    return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline'}});
+    return new Response(new Uint8Array(shot.bytes),{headers:{...headers,'Content-Type':'image/png','Content-Disposition':'inline',
+     'Content-Security-Policy':"default-src 'none'; sandbox",'X-Robots-Tag':'noindex, nofollow'}});
    }
    if(method==='GET'&&!sub){
     const offset=Number(url.searchParams.get('commentOffset')||0);
@@ -409,23 +414,23 @@ const handler:RequestHandler=async(event)=>{
     // even when a teammate uploads while this request is in flight.
     const thread=activity?await store.reportActivity(id,offset,300,url.searchParams.get('comment')):await store.reportComments(id,offset);
     const report=await store.report(id);
-    const [mentionable,screenshots,fileContext,parentProof]=await Promise.all([
+    const [mentionable,screenshots,parentProof]=await Promise.all([
      user.guest?[]:store.mentionableUsers(report.projectId),
      activity?store.screenshotHistory(report):undefined,
-     report.fileFeedback?.fileId&&report.fileFeedback?.source!=='upload'?store.projectFileContext(report.projectId,String(report.fileFeedback.fileId)):Promise.resolve(null),
      report.proofId?store.proofSummary(String(report.proofId),report.fileFeedback?.fileId ?? reviewUploadId(report.page) ?? undefined):Promise.resolve(null)
     ]);
-    return reply({report,...thread,screenshots,fileContext,parentProof,profileBase:portal+'/users/',guest:!!user.guest,currentUserId:String(user._id),mentionable});
+    return reply({report,...thread,screenshots,parentProof,profileBase:portal+'/users/',guest:!!user.guest,currentUserId:String(user._id),mentionable});
    }
-   if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot change feedback status or assignment');return reply(await store.updateReport(user,id,body));}
+   if(method==='PATCH'&&!sub){if(user.guest)throw new Problem(403,'Guest access cannot update issues');return reply(await store.updateReport(user,id,body));}
    if(method==='POST'&&sub==='comments'){
     if(deviceOrigin&&body.action!==undefined)throw new Problem(403,'Comment actions require workspace access');
-    return reply(await store.addComment(user,id,body.body,{replyToId:body.replyToId,action:body.action}),201);
+    return reply(await store.addComment(user,id,body.body,{replyToId:body.replyToId,action:body.action,clientMutationId:body.clientMutationId}),201);
    }
   }
   throw new Problem(404,'Endpoint not found');
  }catch(error){
   const known=asProblem(error);
+  if(known?.status===413)headers.Connection='close';
   if(!known)console.error('Portal API failure',request.method,params.path?.split('/')[0],error instanceof Error?error.name:'unknown');
   return json({error:known?known.message:'Service unavailable; check private server configuration',...(known?.code?{code:known.code}:{})},{status:known?known.status:503,headers});}
 };

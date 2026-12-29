@@ -44,10 +44,10 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
   .capture-panel button{padding-inline:10px}
  }
  :host([hidden]),[hidden]{display:none!important}`;
- const button=document.createElement('button');button.type='button';button.className='launcher';button.setAttribute('aria-expanded','false');button.setAttribute('aria-label','Leave feedback');
- button.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 0 1 .865-.501 48.172 48.172 0 0 0 3.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0 0 12 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018Z"/></svg><span>Feedback</span>';
+ const button=document.createElement('button');button.type='button';button.className='launcher';button.setAttribute('aria-expanded','false');button.setAttribute('aria-label','Report an issue');
+ button.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 0 1 .865-.501 48.172 48.172 0 0 0 3.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0 0 12 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018Z"/></svg><span>Issues</span>';
  const drawer=document.createElement('div');drawer.className='drawer';
- const frame=document.createElement('iframe');frame.title='Leave website feedback';frame.inert=true;frame.referrerPolicy='no-referrer';
+ const frame=document.createElement('iframe');frame.title='Report website issues';frame.inert=true;frame.referrerPolicy='no-referrer';
  drawer.append(frame,button);
  const cursorPin=document.createElement('div');cursorPin.className='pin';cursorPin.textContent='+';cursorPin.hidden=true;cursorPin.setAttribute('aria-hidden','true');
  const draftPin=document.createElement('div');draftPin.className='pin draft-pin';draftPin.textContent='+';draftPin.hidden=true;draftPin.setAttribute('aria-hidden','true');
@@ -135,7 +135,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
   pagePinsFrame=requestAnimationFrame(()=>{pagePinsFrame=0;positionPagePins();});
  }
  const pagePinsObserver=new MutationObserver(schedulePagePins);
- let activeCapture:{id:number;cancelled:boolean;cancel:()=>void}|undefined;
+ let activeCapture:{id:number|null;cancelled:boolean;cancel:()=>void}|undefined;
  let reviewerEmail='';
  function readEmailHint(){
   const prefix='#fieldnotes-email=';
@@ -168,6 +168,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
  panel.append(status,actions);
  let inbox:Window|null=null;
  function endUpdate(){
+  if(activeCapture?.id===null)activeCapture.cancel();
   inbox=null;panel.hidden=true;button.hidden=false;
  }
  dismiss.onclick=endUpdate;
@@ -182,21 +183,24 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
   const reply=(type:string,details={})=>source.postMessage({type,reportId:pin.reportId,projectId:config.projectId,page:data.page,...details},config.portal);
   reply('fieldnotes-update-ready');
   panel.hidden=false;button.hidden=true;
-  status.textContent='Share this tab to update issue #'+pin.feedbackNumber+'. Review the screenshot in the inbox before saving.';
+  status.textContent='Share this tab to update '+(pin.feedbackNumber?'issue #'+pin.feedbackNumber:'this issue')+'. Review the screenshot on the issue page before saving.';
   take.onclick=async()=>{
    if(activeCapture)return;
-   const current=()=>source===inbox&&!source.closed&&!host.hidden&&!activeCapture&&issue===pin&&currentPage()===data.page;
+   const controller=typeof AbortController==='function'?new AbortController():undefined;
+   const request={id:null,cancelled:false,cancel(){this.cancelled=true;controller?.abort();}};
+   activeCapture=request;
+   const current=()=>source===inbox&&!source.closed&&!host.hidden&&!request.cancelled&&issue===pin&&currentPage()===data.page;
    take.disabled=true;
    try{
     const target=current()?findAnchor(document,pin,host):null;
-    if(!target)throw new Error('The pinned element is no longer available. Reopen the issue from the inbox.');
-    const image=await capture(target,pin,host,current,encode,project,scroll,measure);
+    if(!target)throw new Error('The pinned element is no longer available. Reopen the issue from Issues.');
+    const image=await capture(target,pin,host,current,encode,project,scroll,measure,'pin',controller?.signal);
     if(!current())return;
     reply('fieldnotes-update-result',image);
     endUpdate();
     source.focus();
-   }catch(error){status.textContent=(error as Error).message;}
-   finally{take.disabled=false;}
+   }catch(error){if(current())status.textContent=(error as Error).message;}
+   finally{activeCapture=undefined;take.disabled=false;}
   };
  });
  function positionIssue(){
@@ -344,7 +348,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
    return;
   }
   if(event.data?.type==='fieldnotes-cancel-capture'){
-   if(activeCapture&&event.data.id===activeCapture.id)activeCapture.cancel();
+   if(activeCapture&&activeCapture.id!==null&&event.data.id===activeCapture.id)activeCapture.cancel();
    return;
   }
   if(event.data?.type==='fieldnotes-capture'){
@@ -369,7 +373,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
     }
     if(navigator.userActivation?.isActive===false){
      throw new Error(mode==='pin'
-      ?'Chrome could not open tab sharing. Click Capture & submit again, or send feedback without a screenshot.'
+      ?'Chrome could not open tab sharing. Click Capture & submit again, or submit the issue without a screenshot.'
       :'Chrome could not open tab sharing. Try taking the screenshot again.');
     }
     reply({type:'fieldnotes-capture-started'});
@@ -377,7 +381,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
     if(isCurrentPage())reply({type:'fieldnotes-capture-result',image});
    }catch(error){
     const message=(error as Error).name==='NotAllowedError'
-     ?(mode==='pin'?'Tab sharing was declined or blocked. Try again or send feedback without a screenshot.':'Tab sharing was declined or blocked. Try again.')
+     ?(mode==='pin'?'Tab sharing was declined or blocked. Try again or submit the issue without a screenshot.':'Tab sharing was declined or blocked. Try again.')
      :(error as Error).message;
     if(!request.cancelled)reply({type:'fieldnotes-capture-result',error:message});
    }finally{activeCapture=undefined;}

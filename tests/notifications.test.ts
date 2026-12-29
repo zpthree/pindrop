@@ -2,8 +2,10 @@ import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {issueDevice} from '../src/lib/server/extension-api.js';
-import {bundledExtensionOrigin} from '../src/lib/server/bundled-extension.js';
 import {renderComment} from '../src/lib/comment-markdown.js';
+
+const testExtensionId='b'.repeat(32);
+const testExtensionOrigin='chrome-extension://'+testExtensionId;
 import {addTeammate} from './team-fixture.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -293,7 +295,7 @@ test('notifications page, header bell, and portal notification API work end to e
   {
    env: {
     ...process.env,
-    APP_ENV: 'development', PRIVATE_DEV_SETUP: 'true',
+    APP_ENV: 'development', PRIVATE_DEV_SETUP: 'true', CHROME_EXTENSION_IDS: testExtensionId,
     NODE_ENV: 'development',
     AUTH_CODE_SECRET: pepper,
     APP_ORIGIN: origin,
@@ -332,7 +334,7 @@ test('notifications page, header bell, and portal notification API work end to e
   assert.equal((await fetch(origin + '/api/notifications')).status, 401);
 
   // Extension bearer cannot access portal-only notifications endpoints.
-  const deviceHeaders = { Origin: bundledExtensionOrigin, Authorization: 'Bearer ' + device.token };
+  const deviceHeaders = { Origin: testExtensionOrigin, Authorization: 'Bearer ' + device.token };
   assert.equal((await fetch(origin + '/api/me', { headers: deviceHeaders })).status, 200);
   const guestSearch=await fetch(origin+'/api/reports/'+report._id+'/mentions',{
    method:'POST',headers:{...deviceHeaders,'Content-Type':'application/json'},body:JSON.stringify({query:'',after:''})
@@ -370,8 +372,8 @@ test('notifications page, header bell, and portal notification API work end to e
   assert.ok(members.length>=2 && members.every((seat:any)=>!('notifications' in seat)));
   assert.equal((await fetch(origin+'/settings/organization',{headers:memberHeaders})).status,403);
 
-  // Header bell renders on /inbox with unread count badge.
-  const inboxHtml = await (await fetch(origin + '/inbox', { headers: memberHeaders })).text();
+  // Header bell renders on /issues with unread count badge.
+  const inboxHtml = await (await fetch(origin + '/issues', { headers: memberHeaders })).text();
   assert.ok(inboxHtml.includes('href="/notifications"'));
   assert.ok(inboxHtml.includes('Notifications (2 unread)'));
 
@@ -429,7 +431,7 @@ test('notifications page, header bell, and portal notification API work end to e
   assert.equal(readAllRes.status, 200);
   assert.equal((await readAllRes.json()).unreadCount, 0);
 
-  const afterHtml = await (await fetch(origin + '/inbox', { headers: memberHeaders })).text();
+  const afterHtml = await (await fetch(origin + '/issues', { headers: memberHeaders })).text();
   assert.ok(afterHtml.includes('aria-label="Notifications"'));
   assert.ok(!afterHtml.includes('unread)'));
 

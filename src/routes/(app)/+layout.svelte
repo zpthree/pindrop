@@ -38,13 +38,13 @@
   unreadNotifications = loadedCount.unreadCount;
  }
  $: pathname = $pageUrl.pathname;
- $: view = pathname.startsWith('/inbox') ? 'feedback' : pathname.split('/')[1];
- $: isFeedbackDetail = view === 'feedback' && Boolean($reportId);
- $: isFeedbackList = view === 'feedback' && !isFeedbackDetail;
+ $: view = pathname.split('/')[1];
+ $: isIssueDetail = view === 'issues' && Boolean($reportId);
+ $: isIssueList = view === 'issues' && !isIssueDetail;
  $: isProofDetail = view === 'proofs' && Boolean($reportId);
  $: isProofsList = view === 'proofs' && !isProofDetail;
- $: isFullscreenFileViewer = pathname.startsWith('/folders/view/');
- $: projectId = $pageUrl.searchParams.get('projectId') || (isFeedbackList ? user?.feedbackView?.projectId || '' : '');
+ $: savedFeedbackView = data.feedbackView !== undefined ? data.feedbackView : user?.feedbackView;
+ $: projectId = $pageUrl.searchParams.get('projectId') || (isIssueList ? savedFeedbackView?.projectId || '' : '');
  $: header = pageHeader(view, pathname);
 
  afterNavigate(() => {
@@ -94,13 +94,10 @@
  <meta name="referrer" content="no-referrer" />
 </svelte:head>
 
-<div class="dashboard" class:fullscreen-viewer={isFullscreenFileViewer}>
+<div class="dashboard">
  <ConfirmationDialog bind:this={confirmation} />
- {#if isFullscreenFileViewer}
-  <slot />
- {:else}
  <div class="app">
-  <AppHeader {branding} {view} {isFeedbackList} {isProofsList} feedbackTotal={data.feedbackTotal} proofsTotal={data.proofsTotal ?? 0}>
+  <AppHeader {branding} {view} {isIssueList} {isProofsList} issueTotal={data.issueTotal} proofsTotal={data.proofsTotal ?? 0}>
    <svelte:fragment slot="actions">
     {#if view === 'projects' && user.role === 'admin'}
      <button onclick={() => showNewProject = true}>New project</button>
@@ -112,7 +109,7 @@
        showNewProof = true;
       }}
      >New proof</button>
-    {:else if view === 'feedback'}
+    {:else if view === 'issues'}
      {#if user.role === 'admin'}
       <button
        class="secondary"
@@ -123,15 +120,15 @@
        }}
       >Request review</button>
      {/if}
-     <button onclick={() => { showNew = true; }}>New feedback</button>
+     <button onclick={() => { showNew = true; }}>New issue</button>
     {/if}
    </svelte:fragment>
    <NotificationBell unreadCount={unreadNotifications} active={view === 'notifications'} />
-   <ProfileMenu {user} showBilling={data.showBilling} siteOwner={data.siteOwner} active={view === 'settings'} />
+   <ProfileMenu {user} showBilling={data.showBilling} siteOwner={data.siteOwner} active={view === 'settings' || view === 'storage'} />
   </AppHeader>
 
-  <main class="content" class:list-content={isFeedbackList || isProofsList || view === 'projects' || view === 'folders'} class:settings-content={view === 'settings'}>
-   {#if view !== 'settings' && view !== 'folders' && !isFeedbackDetail && !isProofDetail}
+  <main class="content" class:list-content={isIssueList || isProofsList || view === 'projects'} class:settings-content={view === 'settings'}>
+   {#if view !== 'settings' && !isIssueDetail && !isProofDetail}
     <header class="page-header">
      <div>
       <h1>{header.heading ?? header.title}</h1>
@@ -144,7 +141,6 @@
   </main>
   <SiteFooter {branding} />
  </div>
- {/if}
 
  {#if showReview && user.role === 'admin'}
   <ReviewRequestDialog
@@ -160,7 +156,6 @@
  {#if showNewProof}
   <NewProof
    canUpload={user.role === 'admin'}
-   organizationId={data.organization.id}
    {projects}
    initialProject={reviewProject}
    onClose={() => showNewProof = false}

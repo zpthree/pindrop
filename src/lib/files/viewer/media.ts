@@ -1,7 +1,8 @@
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
 
 export async function createPdfLoadTask(
- source: { data: Uint8Array } | { url: string }
+ source: { data: Uint8Array } | { url: string },
+ limit = 64 * 1024 * 1024
 ): Promise<PDFDocumentLoadingTask> {
  const [{ getDocument, GlobalWorkerOptions }, workerMod] = await Promise.all([
   import('pdfjs-dist/legacy/build/pdf.mjs'),
@@ -11,6 +12,8 @@ export async function createPdfLoadTask(
  const assets = new URL('/pdf-assets/', window.location.origin).href;
  return getDocument({
   ...source,
+  maxImageSize: limit,
+  canvasMaxAreaInBytes: limit,
   wasmUrl: assets + 'wasm/',
   cMapUrl: assets + 'cmaps/',
   cMapPacked: true,

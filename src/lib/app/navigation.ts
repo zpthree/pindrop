@@ -45,24 +45,19 @@ export function adminSetting(path: string) {
 const settingsPages = groups.flatMap(group => group.pages);
 type PageHeader = { title: string; heading?: string; subtitle?: string };
 const sections: Record<string, PageHeader> = {
- feedback: {
-  title: 'Feedback',
-  heading: 'All feedback',
-  subtitle: 'Track, filter, and respond to feedback across your projects.'
+ issues: {
+  title: 'Issues',
+  subtitle: 'Track, filter, and respond to issues across your projects.'
  },
  proofs: {
   title: 'Proofs',
   heading: 'Proofs',
   subtitle: 'Create a proof for pages or files, then request reviews and track linked issues.'
  },
- folders: {
-  title: 'Files',
-  heading: 'Connected files',
-  subtitle: 'Overview of all local and shared folders and files connected across your projects and proofs.'
- },
  notifications: { title: 'Notifications', subtitle: 'Mentions, assignments, and new issues.' },
- projects: { title: 'Projects', subtitle: 'Manage project members and visitor feedback.' },
- users: { title: 'User profile', subtitle: 'Projects and feedback this person participates in.' }
+ storage: { title: 'Storage', subtitle: 'See how much space your organization uses across all projects.' },
+ projects: { title: 'Projects', subtitle: 'Manage project members and visitor issues.' },
+ users: { title: 'User profile', subtitle: 'Projects and issues this person participates in.' }
 };
 
 export function pageHeader(view: string, pathname: string): PageHeader {

@@ -3,7 +3,7 @@ import { events, personalEvents, effectiveFrequency, frequencies, inherited, ini
 import { effectiveSessionDays, MAX_SESSION_DAYS, type SessionDays } from '../session-duration.js';
 import { ObjectId, type Db } from 'mongodb';
 import { getBillingAdapter, loadBillingAdapter } from './billing-adapter.js';
-import { isDuplicateKey } from './mongo.js';
+import { isDuplicateKey, retryUpsert } from './mongo.js';
 import { allowedEmail, normalizeEmail, Problem, textInput } from './policy.js';
 
 export const ORIGINAL_ORG = '000000000000000000000001';
@@ -13,7 +13,12 @@ export function requiresSubscription(id: string) {
 type Role = 'admin' | 'member';
 type Seat = { email: string; role: Role; expiresAt?: Date; notifications?: Overrides };
 type Organization = { _id: string; name: string; members: Seat[]; bootstrapped: boolean; notifications?: Preferences; sessionDays?: SessionDays };
-type AccessRequest = { email: string; requestedAt: Date; approvedAt?: Date };
+type AccessRequest = { email: string; requestedAt: Date; approvedAt?: Date; claimingAt?: Date };
+
+// A crashed creator must not lock an approval indefinitely.
+const availableApproval = () => ({ $or: [
+ { claimingAt: { $exists: false } }, { claimingAt: { $lt: new Date(Date.now() - 5 * 60e3) } }
+] });
 
 export function isSiteOwner(email: string, team?: {id: string; role: string}) {
  return team?.id === ORIGINAL_ORG && team.role === 'admin' &&
@@ -63,6 +68,7 @@ export class Organizations {
  async upgrade() {
   await (await loadBillingAdapter()).upgrade(this.db);
   await this.requests.createIndex({ email: 1 }, { unique: true });
+  await this.requests.createIndex({ requestedAt: -1, _id: -1 });
   // Both fields are on the same array element. All accepted seats have a
   // missing (null) expiry, so concurrent joins and creates cannot both win.
   // Invitations have an expiry and do not reserve an account.
@@ -84,7 +90,7 @@ export class Organizations {
   await Promise.all(['projects','reports','comments','notifications','uploads','invitations','devices','apiKeys','sessions']
    .map(name => this.db.collection(name).updateMany({ organizationId: { $exists: false } }, { $set: { organizationId: ORIGINAL_ORG } })));
   for await (const guest of this.db.collection('users').find({ guest: true, mergedInto: { $exists: false } })) {
-   await this.db.collection('contacts').updateOne({ _id: guest._id }, { $setOnInsert: { ...guest, organizationId: ORIGINAL_ORG } }, { upsert: true });
+   await retryUpsert(() => this.db.collection('contacts').updateOne({ _id: guest._id }, { $setOnInsert: { ...guest, organizationId: ORIGINAL_ORG } }, { upsert: true }));
   }
   const members: Seat[] = [];
   for await (const user of this.db.collection('users').find({ guest: { $ne: true }, mergedInto: { $exists: false } })) {
@@ -92,9 +98,9 @@ export class Organizations {
     members.push({ email: normalizeEmail(user.email), role: user.role === 'admin' ? 'admin' : 'member' });
    }
   }
-  await this.teams.updateOne({ _id: ORIGINAL_ORG }, { $setOnInsert: {
+  await retryUpsert(() => this.teams.updateOne({ _id: ORIGINAL_ORG }, { $setOnInsert: {
    name: 'My organization', members, bootstrapped: members.some(member => member.role === 'admin')
-  } }, { upsert: true });
+  } }, { upsert: true }));
  }
 
  async bootstrap(email: string) {
@@ -125,7 +131,7 @@ export class Organizations {
 
  async accessOverview(page: number) {
   const limit = 50, offset = (page - 1) * limit;
-  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(offset)) throw new Problem(400, 'Invalid page');
+  if (!Number.isSafeInteger(page) || page < 1 || page > 2000) throw new Problem(400, 'Invalid page');
   // Invitations, including expired ones, have an expiry until the recipient joins.
   const members = { $filter: {
    input: '$members', as: 'seat', cond: { $eq: [{ $type: '$$seat.expiresAt' }, 'missing'] }
@@ -146,7 +152,7 @@ export class Organizations {
    const request = await this.requests.findOneAndUpdate(pending, { $set: { approvedAt: new Date() } });
    if (request) return request.email;
   } else if (decision === 'decline' || decision === 'revoke') {
-   const result = await this.requests.deleteOne({ _id: id, approvedAt: { $exists: decision === 'revoke' } });
+   const result = await this.requests.deleteOne({ _id: id, approvedAt: { $exists: decision === 'revoke' }, ...availableApproval() });
    if (result.deletedCount) return null;
   } else throw new Problem(400, 'Choose approve, decline or revoke');
   throw new Problem(409, 'This request changed. Refresh the page and try again.');
@@ -181,14 +187,19 @@ export class Organizations {
   email = normalizeEmail(email);
   const name = nameInput(rawName);
   const adapter = await loadBillingAdapter();
-  if (!adapter.isConfigured()) {
-   // Claim the approval atomically so a concurrent revocation or second creation cannot also win.
-   const approval = await this.requests.findOneAndDelete({ email, approvedAt: { $type: 'date' } });
-   if (!approval) throw new Problem(403, 'The site owner must approve your request before you can create an organization.');
-  }
+  const claimingAt = new Date();
+  const approval = adapter.isConfigured() ? null : await this.requests.findOneAndUpdate(
+   { email, approvedAt: { $type: 'date' }, ...availableApproval() }, { $set: { claimingAt } });
+  if (!adapter.isConfigured() && !approval) throw new Problem(403, 'The site owner must approve your request before you can create an organization.');
+  const claim = approval ? { _id: approval._id, claimingAt } : { email };
   const id = new ObjectId().toHexString();
-  await this.teams.insertOne({ _id: id, name, members: [{ email, role: 'admin' }], bootstrapped: true }).catch(membershipConflict);
-  if (adapter.isConfigured()) await this.requests.deleteOne({ email });
+  try {
+   await this.teams.insertOne({ _id: id, name, members: [{ email, role: 'admin' }], bootstrapped: true });
+  } catch (error) {
+   if (approval) await this.requests.updateOne(claim, { $unset: { claimingAt: '' } });
+   membershipConflict(error);
+  }
+  await this.requests.deleteOne(claim);
   return id;
  }
 
@@ -273,24 +284,34 @@ export class Organizations {
   const days = sessionDaysInput(value);
   const result = await this.teams.updateOne({ _id: id, members: { $elemMatch: adminSeat(actor) } }, { $set: { sessionDays: days } });
   if (!result.matchedCount) throw new Problem(403, 'Admin role required');
+  if (days !== null) {
+   const now = new Date();
+   const maxExpiry = { $add: [{ $ifNull: ['$createdAt', now] }, days * 86400e3] };
+   await Promise.all(['sessions', 'devices'].map(async name => {
+    const credentials = this.db.collection(name);
+    // $min ignores null (unlimited) and preserves any earlier expiry.
+    await credentials.updateMany({ organizationId: id }, [{ $set: { expiresAt: { $min: ['$expiresAt', maxExpiry] } } }]);
+    await credentials.deleteMany({ organizationId: id, expiresAt: { $lte: now } });
+   }));
+  }
   return days;
  }
 
  async invite(id: string, actor: string, address: unknown, role: unknown) {
   const email = normalizeEmail(address);
-  if (await this.teams.findOne({ members: { $elemMatch: { email, expiresAt: { $exists: false } } } }, { projection: { _id: 1 } })) {
-   throw new Problem(409, 'This address is already a member of an organization.');
-  }
   const seat = { email, role: roleInput(role), expiresAt: new Date(Date.now() + 7 * 86400e3) };
-  const team = await this.teams.findOneAndUpdate({
-   _id: id, members: { $elemMatch: adminSeat(actor), $not: { $elemMatch: { email, ...live() } } }
-  }, [{ $set: { members: { $concatArrays: [
+  const eligible = { _id: id, members: { $elemMatch: adminSeat(actor), $not: { $elemMatch: { email, ...live() } } } };
+  const suppressed = !!await this.teams.findOne({
+   _id: { $ne: id }, members: { $elemMatch: { email, expiresAt: { $exists: false } } }
+  }, { projection: { _id: 1 } });
+  const team = suppressed ? await this.teams.findOne(eligible, { projection: { name: 1 } })
+   : await this.teams.findOneAndUpdate(eligible, [{ $set: { members: { $concatArrays: [
    { $filter: { input: '$members', cond: { $or: [
     { $eq: [{ $type: '$$this.expiresAt' }, 'missing'] }, { $gt: ['$$this.expiresAt', '$$NOW'] }
    ] } } }, { $literal: [seat] }
   ] } } }]).catch(membershipConflict);
   if (!team) throw new Problem(409, 'Already a member or invited, or admin access changed');
-  return { ...seat, name: organizationName(id, team.name) };
+  return { ...seat, suppressed, name: organizationName(id, team.name) };
  }
 
  async accept(id: string, email: string) {
@@ -302,10 +323,15 @@ export class Organizations {
 
  async change(id: string, actor: string, address: unknown, role: unknown) {
   const email = normalizeEmail(address);
+  if (id === ORIGINAL_ORG && email === process.env.BOOTSTRAP_ADMIN_EMAIL?.trim().toLowerCase()) {
+   throw new Problem(409, 'The site owner cannot be demoted or removed');
+  }
   if (email === actor) throw new Problem(409, 'Another admin must change your access');
   // The acting admin must still be present when the write wins.
   const previous = await this.teams.findOneAndUpdate({
-   _id: id, members: { $elemMatch: adminSeat(actor) }, 'members.email': email
+   _id: id, members: { $all: [
+    { $elemMatch: adminSeat(actor) }, { $elemMatch: role === null ? { email } : { email, ...live() } }
+   ] }
   }, role === null ? { $pull: { members: { email } } } : { $set: { 'members.$[target].role': roleInput(role) } },
   role === null ? {} : { arrayFilters: [{ 'target.email': email }] });
   if (!previous) throw new Problem(404, 'Member unavailable or admin access changed');
@@ -316,7 +342,7 @@ export class Organizations {
    const account = await this.db.collection('users').findOne({ email }, { projection: { _id: 1 } });
    if (account && role === null) {
     const userId = String(account._id);
-    await this.db.collection('sessions').deleteMany({ userId: account._id });
+    await this.db.collection('sessions').deleteMany({ userId: account._id, organizationId: { $in: [id, null] } });
     await this.db.collection('notifications').updateMany({ organizationId: id, recipientId: userId, 'delivery.dueAt': { $exists: true } }, { $unset: { delivery: '' } });
     type ApprovalRecord = { organizationId: string; status: string; requiredApproverIds?: string[]; approvals?: { userId: string }[] };
     for (const collection of ['reports', 'proofs']) {
@@ -327,7 +353,8 @@ export class Organizations {
     }
    }
    if (account) await this.db.collection('apiKeys').updateMany(
-    { organizationId: id, createdBy: account._id, revokedAt: { $exists: false } }, { $set: { revokedAt: new Date() }, $unset: { mcpSlot: '' } });
+    { organizationId: id, createdBy: account._id, revokedAt: { $exists: false },
+     ...(role === 'member' ? { prefix: { $not: /^(mcp|pdm)_/ } } : {}) }, { $set: { revokedAt: new Date() }, $unset: { mcpSlot: '' } });
   }
   if (role === null) {
    await this.db.collection('invitations').updateMany(

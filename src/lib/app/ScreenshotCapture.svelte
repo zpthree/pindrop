@@ -15,8 +15,8 @@
  export let onSaved: () => void;
 
  const action = createFormAction();
- const page = issueUrl.split('#')[0];
- const origin = new URL(page).origin;
+ $: page = issueUrl.split('#')[0];
+ $: origin = URL.canParse(page) && /^https?:/i.test(page) ? new URL(page).origin : '';
  let tab: Window | null;
  let timer: number;
  let waiting = false;
@@ -26,7 +26,7 @@
  function stop() {
   clearInterval(timer);
   if (typeof window !== 'undefined') window.removeEventListener('message', receive);
-  if (tab && !tab.closed) tab.postMessage({type:'fieldnotes-stop-update', reportId}, origin);
+  if (origin && tab && !tab.closed) tab.postMessage({type:'fieldnotes-stop-update', reportId}, origin);
   tab = null;
   waiting = false;
  }
@@ -47,6 +47,7 @@
 
  export function launch() {
   stop();
+  if (!origin) return;
   startVersion = version;
   waiting = true;
   tab = window.open('about:blank', '_blank');
@@ -58,7 +59,7 @@
   let attempts = 0;
   window.addEventListener('message', receive);
   timer = window.setInterval(() => {
-   if (!tab || tab.closed || ++attempts > 120) { clearInterval(timer); return; }
+   if (!origin || !tab || tab.closed || ++attempts > 120) { clearInterval(timer); return; }
    tab.postMessage({type:'fieldnotes-start-update', reportId, projectId, page}, origin);
   }, 500);
  }

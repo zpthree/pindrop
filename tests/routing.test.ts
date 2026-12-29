@@ -6,22 +6,43 @@ import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store} from '../src/lib/server/store.js';
 import {billingDestination,loginDestination} from '../src/lib/app/api.js';
+import {load as redirectInbox} from '../src/routes/inbox/[[id]]/+page.server.js';
 
 const siteOrigin='https://site.example.test';
 
-test('billing returns to the requested workspace page without looping through onboarding',()=>{
- const path='/inbox?project=test&page=2';
- assert.equal(billingDestination(path),path);
- for(const raw of [null,'/billing','/billing?refresh','/organizations?next=/billing','https://outside.test/inbox']){
-  assert.equal(billingDestination(raw),'/inbox');
+test('legacy inbox redirects keep encoded dot segments under /issues',()=>{
+ // URL and fetch normalize dot segments before routing. Exercise the decoded route params directly.
+ for(const segment of ['%2e','%2e%2e']){
+  const url=new URL('/inbox/'+segment+'?status=open',siteOrigin);
+  const event={params:{id:decodeURIComponent(segment)},url} as Parameters<typeof redirectInbox>[0];
+  assert.throws(()=>redirectInbox(event),{status:308,location:'/issues?status=open'});
  }
 });
+
+test('billing returns to the requested workspace page without looping through onboarding',()=>{
+ const path='/issues?project=test&page=2';
+ assert.equal(billingDestination(path),path);
+ for(const raw of [null,'/billing','/billing?refresh','/organizations?next=/billing','https://outside.test/issues']){
+  assert.equal(billingDestination(raw),'/issues');
+ }
+});
+
+function assertPageHeaders(response:Response){
+ assert.equal(response.headers.get('x-content-type-options'),'nosniff',response.url);
+ assert.equal(response.headers.get('content-security-policy'),"frame-ancestors 'none'",response.url);
+ assert.equal(response.headers.get('x-frame-options'),'DENY',response.url);
+}
 
 function assertFooter(html:string,embedded=false){
  const footers=html.match(/<footer\b[\s\S]*?<\/footer>/g)??[];
  assert.equal(footers.length,1);
- if(embedded)assert.doesNotMatch(html,/Created by|zachpatrick\.com|Zach Patrick/);
- else assert.match(footers[0],/Created by\s*<a[^>]*href="https:\/\/zachpatrick\.com\/"[^>]*>Zach Patrick<\/a>/);
+ if(embedded){
+  assert.doesNotMatch(html,/Created by|zachpatrick\.com|Zach Patrick/);
+  assert.doesNotMatch(footers[0],/href="\/changelog"/);
+ }else{
+  assert.match(footers[0],/Created by\s*<a[^>]*href="https:\/\/zachpatrick\.com\/"[^>]*>Zach Patrick<\/a>/);
+  assert.match(footers[0],/<a[^>]*href="\/changelog"[^>]*>Changelog<\/a>/);
+ }
  for(const [path,label] of [['/privacy','Privacy Policy'],['/terms','Terms and Conditions']]){
   const match=footers[0].match(new RegExp(`<a[^>]*href="${siteOrigin.replace(/\./g,'\\.')}${path}"[^>]*>${label}<\\/a>`));
   assert.ok(match,`${label} link missing from footer`);
@@ -44,7 +65,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
  const userWithAvatar=await store.setUserAvatar(auth.user,png);
  const project=await store.createProject(auth.user,{name:'Routing website'});
  await store.setVisitorFeedback(auth.user,String(project._id),true);
- const report=await store.createReport(auth.user,{projectId:String(project._id),title:'A linked observation',page:'https://website.test/home',environment:'production'});
+ const report=await store.createReport(auth.user,{projectId:String(project._id),title:'A linked observation',dueDate:'2028-02-29',description:'Reproduce on mobile',screenshot:'data:image/png;base64,'+png.toString('base64'),page:'https://website.test/home',environment:'production'});
  await store.updateReport(auth.user,String(report._id),{assigneeIds:[String(auth.user._id),String(member._id)]});
  const resolvedReport=await store.createReport(auth.user,{projectId:String(project._id),title:'A resolved observation',page:'https://website.test/done',environment:'production'});
  await store.updateReport(auth.user,String(resolvedReport._id),{status:'resolved'});
@@ -53,7 +74,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
  const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5182','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,SITE_ORIGIN:siteOrigin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'routing',ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
  const headers={Cookie:'feedback_session='+auth.token};
  const memberHeaders={Cookie:'feedback_session='+memberAuth.token};
- const headerTotal=(html:string)=>html.match(/All feedback<\/span>\s*<b[^>]*\bnav-count\b[^>]*>(\d+)<\/b>/)?.[1];
+ const headerTotal=(html:string)=>html.match(/Issues<\/span>\s*<b[^>]*\bnav-count\b[^>]*>(\d+)<\/b>/)?.[1];
  try{
   let ready=false;for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(resolve=>setTimeout(resolve,100));}assert.ok(ready);
   let response=await fetch(origin+'/',{redirect:'manual'});
@@ -61,12 +82,26 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   assert.equal(response.headers.get('location'),'/login');
   response=await fetch(origin+'/',{headers,redirect:'manual'});
   assert.equal(response.status,303);
-  assert.equal(response.headers.get('location'),'/inbox');
+  assert.equal(response.headers.get('location'),'/issues');
   response=await fetch(origin+'/request-access',{redirect:'manual'});
   assert.equal(response.status,200);
   const accessHtml=await response.text();
   assertFooter(accessHtml);
   assert.match(accessHtml,/Request access/);
+  response=await fetch(origin+'/changelog',{redirect:'manual'});
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  const publicChangelog=await response.text();
+  assertFooter(publicChangelog);
+  assert.match(publicChangelog,/<h1[^>]*>[\s\S]*Changelog[\s\S]*<\/h1>/);
+  assert.match(publicChangelog,/href="\/login"[^>]*>Sign in<\/a>/);
+  assert.match(publicChangelog,/Local files, PDF review, and file revisions/);
+  response=await fetch(origin+'/changelog',{headers,redirect:'manual'});
+  assert.equal(response.status,200);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  const authedChangelog=await response.text();
+  assertFooter(authedChangelog);
+  assert.match(authedChangelog,/href="\/issues"[^>]*>Back to workspace<\/a>/);
   response=await fetch(origin+'/signup',{redirect:'manual'});
   assert.equal(response.status,303);
   assert.equal(response.headers.get('location'),'/request-access');
@@ -74,7 +109,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    assert.equal((await fetch(origin+path,{headers,redirect:'manual'})).status,404,path);
   }
   response=await fetch(origin+'/?login=inert',{redirect:'manual'});assert.equal(response.headers.get('location'),'/login?login=inert');
-  const detail='/inbox/'+report._id+'?projectId='+project._id+'&status=open';
+  const detail='/issues/'+report._id+'?projectId='+project._id+'&status=open';
   const reportId=String(report._id);
   const root=await store.addComment(member,reportId,'Thread starter');
   const rootId=String(root._id);
@@ -104,7 +139,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   assert.equal(earliest.hasOlderActivity,false);
   await store.updateReport(auth.user,reportId,{status:'in_progress'});
   assert.deepEqual((await store.reportComments(reportId,0,1)).comments.map(c=>c.body),[sibling.body]);
-  for (const [path,expected] of [['/login','/inbox'],['/login?next='+encodeURIComponent(detail),detail],['/login?next=//example.test','/inbox']]) {
+  for (const [path,expected] of [['/login','/issues'],['/login?next='+encodeURIComponent(detail),detail],['/login?next=//example.test','/issues']]) {
    response=await fetch(origin+path,{headers,redirect:'manual'});
    assert.equal(response.status,303);
    assert.equal(response.headers.get('location'),expected);
@@ -112,6 +147,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   for (const [path,cookie] of [['/login','feedback_session=expired'],['/login?login=inert',headers.Cookie]]) {
    response=await fetch(origin+path,{headers:{Cookie:cookie},redirect:'manual'});
    assert.equal(response.status,200);
+   assertPageHeaders(response);
    const login=await response.text();assert.match(login,/Send sign-in code/);assertFooter(login);
   }
   response=await fetch(origin+'/organizations',{headers,redirect:'manual'});
@@ -119,7 +155,12 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   const consent='/oauth/authorize?client_id=abc&state=123';
   response=await fetch(origin+'/organizations?next='+encodeURIComponent(consent),{headers,redirect:'manual'});
   assert.equal(response.headers.get('location'),consent);
-  for(const path of ['/users/'+member._id,'/inbox']){
+  for(const target of ['/issues?status=resolved',detail]){
+   const legacy=await fetch(origin+target.replace('/issues','/inbox'),{headers,redirect:'manual'});
+   assert.equal(legacy.status,308);
+   assert.equal(legacy.headers.get('location'),target);
+  }
+  for(const path of ['/users/'+member._id,'/issues']){
    response=await fetch(origin+path+'?q=none&page=99',{headers,redirect:'manual'});
    assert.equal(response.headers.get('location'),path+'?q=none');
   }
@@ -140,28 +181,31 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    assert.equal(response.headers.get('cache-control'),'no-store');
    assert.ok((await response.text()).includes(proof.title),path);
   }
-  for(const [path,title] of [['/projects','Routing website'],['/notifications','No notifications yet'],['/settings/profile','Update your profile info'],['/settings/email-notifications','Save email preferences'],['/settings/appearance','Choose light, dark, or follow your system'],['/settings/white-labeling','White-labeling'],['/settings/api-access','Quick start and API reference'],['/settings/mcp-access','Connect a chat app'],['/settings/reviews','Review guides'],['/users/'+auth.user._id,'Reported, assigned, commented on, or tagged in.'],['/inbox','A linked observation'],[detail,'A linked observation']]){
+  for(const [path,title] of [['/projects','Routing website'],['/notifications','No notifications yet'],['/settings/profile','Update your profile info'],['/settings/email-notifications','Save email preferences'],['/settings/appearance','Choose light, dark, or follow your system'],['/settings/white-labeling','White-labeling'],['/settings/api-access','Quick start and API reference'],['/settings/mcp-access','Connect a chat app'],['/settings/reviews','Review guides'],['/users/'+auth.user._id,'Reported, assigned, commented on, or tagged in.'],['/issues','A linked observation'],[detail,'A linked observation']]){
    response=await fetch(origin+path,{headers});assert.equal(response.status,200,path);assert.equal(response.headers.get('cache-control'),'no-store');
+   assertPageHeaders(response);
    const html=await response.text();
    assert.ok(html.includes(title),path);
    assert.doesNotMatch(assertFooter(html),/href="\/login"/);
-   assert.equal(headerTotal(html),'2',path+' shows the organization total including resolved feedback');
+   assert.equal(headerTotal(html),path===detail?'0':'1',path+(path===detail?' respects URL filters on issue detail':' counts only open issues'));
    assert.ok(html.includes('href="/settings/profile"'),path);
    assert.ok(html.includes('href="/settings/organization"'),path);
    assert.ok(html.includes('href="/settings/api-access"'),path);
+   assert.match(html,/<a[^>]*href="\/changelog"[^>]*role="menuitem"/,path);
    if(path.startsWith('/settings/')) assert.ok(html.includes('href="/settings/mcp-access"'),path);
    if(path.startsWith('/settings/')) assert.ok(html.includes('href="/settings/white-labeling"'),path);
    assert.doesNotMatch(html,/Browser devices|extension setup|Chrome extension|settings\/(devices|invitations)|Extension &amp; devices/i,path);
    assert.ok(html.includes('Log out'),path);
-   if(path==='/inbox'||path==='/projects'){
+   if(path==='/issues'||path==='/projects'){
     assert.match(html,/<main[^>]*class="[^"]*\blist-content\b/,path+' uses the shared list width');
    }
-   if(path==='/inbox'||path.startsWith('/users/')){
+   if(path==='/issues'||path.startsWith('/users/')){
     assert.doesNotMatch(html,/<small class="report-meta[^>]* title=/);
     assert.ok(html.includes('aria-describedby="url-'+reportId+'"'));
     assert.match(html,/<span [^>]*role="tooltip"[^>]*>https:\/\/website\.test\/home<\/span>/);
     assert.doesNotMatch(html,/<th[^>]*>Environment<\/th>/);
     assert.doesNotMatch(html,/report-environment-cell/);
+    assert.ok(html.includes('datetime="2028-02-29"'));
    }
    if(path===detail){
     assert.match(html,/<span [^>]*class="badge environment[^"]*">production<\/span>/,path+' shows the environment pill');
@@ -169,21 +213,21 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    if(path.startsWith('/users/')){
     const table=html.match(/<table class="feedback-table[^>]*>[\s\S]*?<\/table>/)?.[0]??'';
     assert.match(table,/Reported by[\s\S]*Assignees/);
-    assert.ok(table.includes('href="/inbox/'+report._id+'"'));
+    assert.ok(table.includes('href="/issues/'+report._id+'"'));
     assert.match(table,/A linked observation[\s\S]*Reported/);
     assert.doesNotMatch(table,/Invalid Date/);
    }
    if(path==='/projects'){
     assert.match(html,/<header[^>]*class="[^"]*app-topbar[^>]*>[\s\S]*?>New project<\/button>/);
     const table=html.match(/<table\b[\s\S]*?<\/table>/)?.[0]??'';
-    assert.match(table,/<a [^>]*>View feedback<\/a>/);
+    assert.match(table,/<a [^>]*>View issues<\/a>/);
     assert.match(table,/<button [^>]*>Manage members<\/button>/);
     assert.match(table,/<button [^>]*>Request review<\/button>/);
     assert.doesNotMatch(table,/role="menuitem"|popovertarget="actions-/);
     assert.doesNotMatch(html,/Marketing website/,'creation form starts closed');
    }
-   if(path==='/inbox'){
-    assert.match(html,/<header[^>]*class="[^"]*\bpage-header\b[\s\S]*?<h1>All feedback<\/h1>[\s\S]*?<form[^>]*class="[^"]*\bfilters\b[\s\S]*?<table[^>]*class="[^"]*\bfeedback-table\b/,'page title precedes filters which precede the feedback table');
+   if(path==='/issues'){
+    assert.match(html,/<header[^>]*class="[^"]*\bpage-header\b[\s\S]*?<h1>Issues<\/h1>[\s\S]*?<form[^>]*class="[^"]*\bfilters\b[\s\S]*?<table[^>]*class="[^"]*\bfeedback-table\b/,'page title precedes filters which precede the feedback table');
     assert.match(html,/<th[^>]*>Title<\/th>[\s\S]*?<th[^>]*>Date<\/th>[\s\S]*?<th[^>]*>Project<\/th>[\s\S]*?<th[^>]*>Status<\/th>[\s\S]*?<th[^>]*>Reported by<\/th>[\s\S]*?<th[^>]*>Assignees<\/th>/,'feedback table has expected columns in order');
     assert.doesNotMatch(html,/aria-label="Environment filter"/,'inbox omits the environment filter');
     assert.ok(userWithAvatar.avatarUrl,'avatarUrl created');
@@ -201,8 +245,10 @@ test('dashboard routes render directly, preserve login destinations, and leave p
     assert.match(html,/id="feedback-detail"[\s\S]*?<h1[^>]*>A linked observation<\/h1>/,'detail route renders feedback in its own page heading');
     assert.ok(!/<table[^>]*class="[^"]*\bfeedback-table\b/.test(html),'detail route does not render the full feedback table');
     assert.ok(!/<form[^>]*class="[^"]*\bfilters\b/.test(html),'detail route does not render the feedback list filters');
-    assert.ok(!/<h1[^>]*>All feedback<\/h1>/.test(html),'detail route does not render the All feedback page header');
-    assert.ok(!html.includes('Back to feedback'));
+    assert.ok(!/<h1[^>]*>Issues<\/h1>/.test(html),'detail route does not render the Issues page header');
+    assert.ok(!html.includes('Back to issues'));
+    assert.match(html,/<h1[^>]*>A linked observation<\/h1>[\s\S]*?Reproduce on mobile[\s\S]*?class="location-block[\s\S]*?alt="Captured viewport"[\s\S]*?Reported by/);
+    assert.match(html,/type="date"[^>]*min="0001-01-01"[^>]*max="9999-12-31"[^>]*value="2028-02-29"/);
     const conversation=html.split('id="conversation"')[1].split('</section>')[0];
     assert.match(conversation.replace(/<[^>]*>/g,''),/Assigned to[\s\S]*Sam Lee[\s\S]*Thread starter[\s\S]*Changed status from Open to In progress/);
     assert.ok(conversation.includes('<strong>First response</strong>'));
@@ -216,7 +262,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
     assert.ok(html.includes('Assignees')&&html.includes('Sam Lee'),'detail route renders multiple assigned members');
    }
   }
-  // Saving a feedback view to profile remembers it on /inbox and resets cleanly.
+  // Saving a feedback view to profile remembers it on /issues and resets cleanly.
   let viewRes=await fetch(origin+'/api/me/feedback-view',{
    method:'PATCH',
    headers:{...headers,Origin:origin,'Content-Type':'application/json'},
@@ -226,11 +272,30 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   assert.deepEqual((await viewRes.json()).feedbackView,{projectId:'',status:'resolved',assigneeId:'',q:''});
   const meAfterSave=await (await fetch(origin+'/api/me',{headers})).json();
   assert.deepEqual(meAfterSave.user.feedbackView,{projectId:'',status:'resolved',assigneeId:'',q:''});
-  const rememberedInbox=await (await fetch(origin+'/inbox',{headers})).text();
-  assert.ok(rememberedInbox.includes('A resolved observation'),'/inbox applies saved feedback view from profile');
-  assert.ok(!rememberedInbox.includes('A linked observation'),'/inbox excludes unresolved items when saved view is resolved');
-  const explicitOverride=await (await fetch(origin+'/inbox?status=in_progress',{headers})).text();
+  const rememberedInbox=await (await fetch(origin+'/issues',{headers})).text();
+  assert.ok(rememberedInbox.includes('A resolved observation'),'/issues applies saved feedback view from profile');
+  assert.ok(!rememberedInbox.includes('A linked observation'),'/issues excludes unresolved items when saved view is resolved');
+  assert.equal(headerTotal(rememberedInbox),'0','saved resolved view shows 0 open issues in nav badge');
+  const explicitOverride=await (await fetch(origin+'/issues?status=in_progress',{headers})).text();
   assert.ok(explicitOverride.includes('A linked observation'),'explicit URL filter overrides saved view without mutating it');
+  assert.equal(headerTotal(explicitOverride),'1','explicit URL filter overrides saved view in nav badge');
+  const emptyProject=await store.createProject(auth.user,{name:'Empty project'});
+  viewRes=await fetch(origin+'/api/me/feedback-view',{
+   method:'PATCH',
+   headers:{...memberHeaders,Origin:origin,'Content-Type':'application/json'},
+   body:JSON.stringify({projectId:String(emptyProject._id)})
+  });
+  assert.equal(viewRes.status,200);
+  const projectsWithSavedView=await (await fetch(origin+'/projects',{headers:memberHeaders})).text();
+  assert.equal(headerTotal(projectsWithSavedView),'0','non-issues routes reflect saved feedback view in nav badge');
+  const proofsWithOtherProjectFilter=await (await fetch(origin+'/proofs?projectId='+project._id+'&status=in_progress',{headers:memberHeaders})).text();
+  assert.equal(headerTotal(proofsWithOtherProjectFilter),'0','proofs URL filters do not override Issues nav badge');
+  viewRes=await fetch(origin+'/api/me/feedback-view',{
+   method:'DELETE',
+   headers:{...memberHeaders,Origin:origin,'Content-Type':'application/json'},
+   body:'{}'
+  });
+  assert.equal(viewRes.status,200);
   viewRes=await fetch(origin+'/api/me/feedback-view',{
    method:'DELETE',
    headers:{...headers,Origin:origin,'Content-Type':'application/json'},
@@ -238,9 +303,10 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   });
   assert.equal(viewRes.status,200);
   assert.equal((await viewRes.json()).feedbackView,null);
-  const resetInbox=await (await fetch(origin+'/inbox',{headers})).text();
-  assert.ok(resetInbox.includes('A linked observation'),'/inbox returns to default unresolved view after reset');
+  const resetInbox=await (await fetch(origin+'/issues',{headers})).text();
+  assert.ok(resetInbox.includes('A linked observation'),'/issues returns to default unresolved view after reset');
   assert.ok(!resetInbox.includes('A resolved observation'));
+  assert.equal(headerTotal(resetInbox),'1','resetting filters restores open issue count in nav badge');
   const changeComment=(method:string,id:string,body='',token=auth.token,issueId=reportId)=>
    fetch(origin+'/api/reports/'+issueId+'/comments/'+id,{
     method,headers:{Cookie:'feedback_session='+token,Origin:origin,'Content-Type':'application/json'},
@@ -282,32 +348,40 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   assert.deepEqual((await store.reportComments(reportId)).comments.map(c=>c.body),[next.body,sibling.body]);
   assert.equal((await changeComment('DELETE',sibling._id)).status,200);
   assert.ok(!(await store.reportActivity(reportId)).activity.some(item=>item.deletedAt));
-  response=await fetch(origin+'/inbox?status=resolved',{headers});assert.equal(response.status,200);
-  {const html=await response.text();assert.ok(html.includes('A resolved observation'),'status=resolved shows resolved feedback');assert.ok(!html.includes('A linked observation'),'status=resolved hides open feedback');}
-  response=await fetch(origin+'/inbox?status=all',{headers});assert.equal(response.status,200);
-  {const html=await response.text();assert.ok(html.includes('A resolved observation'),'status=all shows resolved feedback');assert.ok(html.includes('A linked observation'),'status=all shows open feedback');}
-  response=await fetch(origin+'/inbox/'+resolvedReport._id,{headers});assert.equal(response.status,200);
+  response=await fetch(origin+'/issues?status=resolved',{headers});assert.equal(response.status,200);
+  {const html=await response.text();assert.ok(html.includes('A resolved observation'),'status=resolved shows resolved feedback');assert.ok(!html.includes('A linked observation'),'status=resolved hides open feedback');assert.equal(headerTotal(html),'0','status=resolved badge counts 0 open issues');}
+  response=await fetch(origin+'/issues?status=all',{headers});assert.equal(response.status,200);
+  {const html=await response.text();assert.ok(html.includes('A resolved observation'),'status=all shows resolved feedback');assert.ok(html.includes('A linked observation'),'status=all shows open feedback');assert.equal(headerTotal(html),'1','status=all badge counts only open issues');}
+  assert.equal((await fetch(origin+'/issues?status=invalid',{headers:memberHeaders})).status,400,'invalid status returns 400 without crashing layout');
+  response=await fetch(origin+'/issues/'+resolvedReport._id,{headers});assert.equal(response.status,200);
   assert.ok((await response.text()).includes('A resolved observation'),'resolved feedback detail still renders directly');
   const batch=Array.from({length:51},(_,i)=>({
    ...store.scope,projectId:String(project._id),title:'Page fixture '+i,status:'open',environment:'staging',
    page:'https://website.test/fixture',createdAt:new Date(i),feedbackNumber:i+1,reporterId:String(auth.user._id)
   }));
   await store.db.collection('reports').insertMany(batch);
-  const firstPage=await (await fetch(origin+'/inbox?q=fixture',{headers})).text();
+  const unfilteredAfterBatch=await (await fetch(origin+'/issues',{headers:memberHeaders})).text();
+  assert.equal(headerTotal(unfilteredAfterBatch),'52','unfiltered badge counts all open issues excluding resolved');
+  const assigneeFiltered=await (await fetch(origin+'/issues?assigneeId='+member._id,{headers:memberHeaders})).text();
+  assert.equal(headerTotal(assigneeFiltered),'1','assignee filter narrows nav badge count');
+  const projectFiltered=await (await fetch(origin+'/issues?projectId='+emptyProject._id,{headers:memberHeaders})).text();
+  assert.equal(headerTotal(projectFiltered),'0','project filter narrows nav badge count');
+  const firstPage=await (await fetch(origin+'/issues?q=fixture',{headers})).text();
   const rowCount=(html:string)=>(html.match(/<tr class="report-row/g)??[]).length;
+  assert.equal(headerTotal(firstPage),'51','search filter narrows nav badge to matching open issues');
   assert.equal(rowCount(firstPage),20);
   assert.ok(firstPage.includes('Page fixture 50'));
-  assert.ok(firstPage.includes('href="/inbox?q=fixture&amp;page=2"'));
-  const secondPage=await (await fetch(origin+'/inbox?q=fixture&page=2',{headers})).text();
-  assert.equal(headerTotal(secondPage),'53','search and pagination leave the header total unchanged');
+  assert.ok(firstPage.includes('href="/issues?q=fixture&amp;page=2"'));
+  const secondPage=await (await fetch(origin+'/issues?q=fixture&page=2',{headers})).text();
+  assert.equal(headerTotal(secondPage),'51','pagination leaves the filtered open count unchanged');
   assert.equal(rowCount(secondPage),20);
   assert.ok(secondPage.includes('Page fixture 30'));
   assert.ok(!secondPage.includes('Page fixture 31'));
-  assert.ok(secondPage.includes('href="/inbox?q=fixture&amp;page=3"'));
+  assert.ok(secondPage.includes('href="/issues?q=fixture&amp;page=3"'));
   assert.ok(!secondPage.includes('Page fixture 50'));
   assert.ok(!secondPage.includes('A linked observation'));
-  assert.ok(secondPage.includes('href="/inbox?q=fixture"'));
-  const thirdPage=await (await fetch(origin+'/inbox?q=fixture&page=3',{headers})).text();
+  assert.ok(secondPage.includes('href="/issues?q=fixture"'));
+  const thirdPage=await (await fetch(origin+'/issues?q=fixture&page=3',{headers})).text();
   assert.equal(rowCount(thirdPage),11);
   assert.ok(thirdPage.includes('Page fixture 0'));
   assert.ok(!thirdPage.includes('rel="next"'));
@@ -316,10 +390,10 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   response=await fetch(origin+'/api-access',{headers,redirect:'manual'});assert.equal(response.status,303);assert.equal(response.headers.get('location'),'/settings/api-access');
   assert.equal((await fetch(origin+'/api/users/'+auth.user._id)).status,401);
   assert.equal((await fetch(origin+'/users/000000000000000000000000',{headers})).status,404);
-  response=await fetch(origin+'/inbox/000000000000000000000000',{headers});assert.equal(response.status,404);assert.match(await response.text(),/Feedback not found/);
+  response=await fetch(origin+'/issues/000000000000000000000000',{headers});assert.equal(response.status,404);assert.match(await response.text(),/Issue not found/);
   for(const page of ['file:///Users/test/Local%20review.pdf',origin+'/files/'+'a'.repeat(24)]){
    const fileIssue=await store.createReport(auth.user,{projectId:String(project._id),page,title:'Review file',environment:'review'});
-   const fileResponse=await fetch(origin+'/inbox/'+fileIssue._id,{headers:memberHeaders});
+   const fileResponse=await fetch(origin+'/issues/'+fileIssue._id,{headers:memberHeaders});
    assert.equal(fileResponse.status,200,page);
    const html=await fileResponse.text();
    const article=html.split('id="feedback-detail"')[1].split('</article>')[0];
@@ -337,9 +411,12 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   response=await fetch(feedbackUrl);assert.equal(response.status,200);
   const feedback=await response.text();
   assertFooter(feedback);
-  assert.ok(feedback.includes(proof.title));
+  assert.ok(!feedback.includes(proof.title));
   assert.ok(!feedback.includes(String(proof._id)));
   const review=await store.createReviewRequest(auth.user,{proofId:String(proof._id),recipients:['guest@outside.test']});
+  const reviewForm=await fetch(feedbackUrl+'&review='+review.token);
+  assertPageHeaders(reviewForm);
+  assert.ok((await reviewForm.text()).includes(proof.title));
   const memberProofList=await (await fetch(origin+'/api/proofs',{headers:memberHeaders})).json();
   assert.ok(!JSON.stringify(memberProofList).includes('guest@outside.test'));
   const memberProofDetail=await (await fetch(origin+'/api/proofs/'+proof._id,{headers:memberHeaders})).json();
@@ -357,9 +434,13 @@ test('dashboard routes render directly, preserve login destinations, and leave p
     body:JSON.stringify({page:proof.pages[0],title:'Public note',email:'guest@outside.test',environment:'production',...(channel==='review'?{review:review.token}:{})})
    });
    assert.equal(posted.status,201);
-   assert.deepEqual(await posted.json(),{ok:true,kind:'proof_comment'});
+   assert.deepEqual(await posted.json(),channel==='review'?{ok:true,kind:'proof_comment'}:{ok:true});
   }
-  const embeddedFooter=assertFooter(await (await fetch(feedbackUrl+'&embed=1')).text(),true);
+  const embedded=await fetch(feedbackUrl+'&embed=1');
+  assert.equal(embedded.headers.get('content-security-policy'),"frame-ancestors 'self' https://website.test");
+  assert.equal(embedded.headers.get('x-frame-options'),null);
+  assert.equal(embedded.headers.get('x-content-type-options'),'nosniff');
+  const embeddedFooter=assertFooter(await embedded.text(),true);
   assert.equal(embeddedFooter.match(/target="_blank"/g)?.length,2);
   const invitation=await store.createInvitation(auth.user,{projectId:String(project._id),rules:['reviewer@example.test']});
   assert.equal((await fetch(origin+'/join/'+invitation.token)).status,410);

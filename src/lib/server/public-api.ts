@@ -28,23 +28,21 @@ export function extractApiKey(request:Request):string|null{
 
 export async function authenticateApiRequest(root:Store,request:Request,getClientAddress:()=>string,mcpResource?:string){
  // Both MCP and the Issues API require a key, even with a portal session.
- let rawKey:string|null=null;
- try{rawKey=extractApiKey(request);}
- catch(error){
-  await root.rate(`api-auth-ip:${getClientAddress()}`,30,15*60e3);
+ const ipKey='api-auth-ip:'+getClientAddress();
+ await root.assertNotRateLimited(ipKey,30,15*60e3);
+ let auth;
+ try{
+  const rawKey=extractApiKey(request);
+  if(!rawKey)throw new Problem(401,'API key required. Pass Authorization: Bearer <key> or X-API-Key: <key>.','UNAUTHORIZED');
+  auth=await root.authenticateApiKey(rawKey,mcpResource);
+  if(!auth)throw new Problem(401,'Invalid, expired, or revoked API key','UNAUTHORIZED');
+ }catch(error){
+  if(error instanceof Problem&&[400,401,402].includes(error.status))await root.rate(ipKey,30,15*60e3);
   throw error;
  }
- if(!rawKey){
-  await root.rate(`api-auth-ip:${getClientAddress()}`,30,15*60e3);
-  throw new Problem(401,'API key required. Pass Authorization: Bearer <key> or X-API-Key: <key>.','UNAUTHORIZED');
- }
- const auth=await root.authenticateApiKey(rawKey,mcpResource);
- if(!auth){
-  await root.rate(`api-auth-ip:${getClientAddress()}`,30,15*60e3);
-  throw new Problem(401,'Invalid, expired, or revoked API key','UNAUTHORIZED');
- }
  const {apiKey,store}=auth;
- if(!mcpResource)await store.rate(`api-key:${apiKey._id}`,120,60e3);
+ if(mcpResource)await store.rate(`mcp-key:${apiKey._id}`,300,60e3);
+ else await store.rate(`api-key:${apiKey._id}`,120,60e3);
  return auth;
 }
 
@@ -61,7 +59,10 @@ export async function readBoundedText(request:Request,maxBytes:number){
     const {done,value}=await reader.read();
     if(done)break;
     total+=value.length;
-    if(total>maxBytes)break;
+    if(total>maxBytes){
+     await reader.cancel().catch(()=>{});
+     break;
+    }
     chunks.push(value);
    }
   }catch(error){
@@ -123,9 +124,10 @@ export function serializeIssue(report:Record<string,any>,portal:string){
   title:report.title as string,
   description:(report.description??'') as string,
   status:report.status as string,
+  dueDate:report.dueDate??null,
   environment:report.environment as string,
   page:report.page as string,
-  url:`${portal}/inbox/${id}`,
+  url:`${portal}/issues/${id}`,
   reporterId:report.reporterId as string,
   assigneeId:assigneeIds[0]??null,
   assigneeIds,
@@ -159,7 +161,8 @@ export function serializeComment(comment:Record<string,any>){
   apiSubmitted:!!comment.apiSubmitted,
   unverifiedAuthor:!!comment.unverifiedAuthor,
   body:comment.body as string,
-  mentions:comment.mentions||[],
+  mentions:(comment.mentions||[]).map(({_id,username,firstName,lastName,guest}:Record<string,unknown>)=>
+   ({_id,username,firstName,lastName,guest})),
   parentId:comment.parentId,replyToId:comment.replyToId,editedAt:comment.editedAt,
   ...commentReactionFields(comment),
   createdAt:comment.createdAt
@@ -192,12 +195,13 @@ export function defaultErrorCode(status:number):string{
 }
 
 export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
+ const dueDate={type:['string','null'],format:'date'};
  return {
   openapi:'3.1.0',
   info:{
    title:`${appName} Issues API`,
    version:'1.0.0',
-   description:`Bring external feedback into your ${appName} portal as issues, read issue status, and post updates using scoped API keys.`
+   description:`Create issues in your ${appName} portal, read issue status, and post updates using scoped API keys.`
   },
   servers:[{url:`${portal}/api/v1`}],
   security:[{BearerAuth:[]},{ApiKeyHeader:[]}],
@@ -230,10 +234,11 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
      properties:{
       projectId:{type:'string',description:'24-character project ID. Optional when the API key is scoped to a single project.'},
       title:{type:'string',minLength:1,maxLength:200,description:'Short issue summary.'},
-      description:{type:'string',maxLength:10000,description:'Detailed feedback description.'},
+      description:{type:'string',maxLength:10000,description:'Detailed issue description formatted as Markdown (supports task lists and links).'},
       page:{type:'string',maxLength:2048,description:'Page or file URL (alias: url). Defaults to the issue URL.'},
       url:{type:'string',maxLength:2048,description:'Alias for page.'},
       environment:{type:'string',maxLength:80,default:'api',description:'Environment label (e.g. production, staging, ios, api).'},
+      dueDate:{...dueDate,description:'Optional calendar date (YYYY-MM-DD).'},
       status:{type:'string',enum:[...statuses],default:'open'},
       assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true,description:'Workspace member user IDs (up to 20).'},
       assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true,description:'Workspace member email addresses (up to 20).'},
@@ -274,6 +279,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       feedbackNumber:{type:'integer',nullable:true},
       title:{type:'string'},
       description:{type:'string'},
+      dueDate:{...dueDate,description:'Calendar date (YYYY-MM-DD), or null if no due date is set.'},
       status:{type:'string',enum:[...statuses]},
       environment:{type:'string'},
       page:{type:'string'},
@@ -357,7 +363,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
      }
     },
     post:{
-     summary:'Create an issue from external feedback (requires issues:write)',
+     summary:'Create an issue (requires issues:write)',
      parameters:[
       {name:'Idempotency-Key',in:'header',required:false,schema:{type:'string',maxLength:200},description:'Optional deduplication key per project (used as externalId when body.externalId is omitted).'}
      ],
@@ -382,9 +388,9 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
      responses:{'200':{description:'Issue detail and comments'},'404':{description:'Issue not found'}}
     },
     patch:{
-     summary:'Update issue status, assignees, or approval requirements (requires issues:write)',
+     summary:'Update issue status, due date, assignees, or approval requirements (requires issues:write)',
      parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
-     requestBody:{required:true,content:{'application/json':{schema:{type:'object',properties:{status:{type:'string',enum:[...statuses]},assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true},assigneeId:{type:'string',nullable:true},assigneeEmail:{type:'string',format:'email',nullable:true},requiredApproverIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},requiredApproverEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true}}}}}},
+     requestBody:{required:true,content:{'application/json':{schema:{type:'object',properties:{dueDate:{...dueDate,description:'Calendar date (YYYY-MM-DD). Set to null to clear.'},status:{type:'string',enum:[...statuses]},assigneeIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},assigneeEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true},assigneeId:{type:'string',nullable:true},assigneeEmail:{type:'string',format:'email',nullable:true},requiredApproverIds:{type:'array',maxItems:20,items:{type:'string'},nullable:true},requiredApproverEmails:{type:'array',maxItems:20,items:{type:'string',format:'email'},nullable:true}}}}}},
      responses:{'200':{description:'Updated issue. Only the issue ID is returned without issues:read.'},'404':{description:'Issue not found'},'409':{description:'Missing required approvals prevent resolution'}}
     }
    },
@@ -400,7 +406,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
     post:{
      summary:'Add a comment to an issue (requires issues:write)',
      parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
-     requestBody:{required:true,content:{'application/json':{schema:{type:'object',required:['body'],properties:{body:{type:'string',minLength:1,maxLength:5000},author:{type:'object',required:['email'],properties:{email:{type:'string',format:'email'},name:{type:'string',maxLength:80}}}}}}}},
+     requestBody:{required:true,content:{'application/json':{schema:{type:'object',required:['body'],properties:{body:{type:'string',minLength:1,maxLength:5000,description:'Comment body formatted as Markdown (supports task lists and links).'},author:{type:'object',required:['email'],properties:{email:{type:'string',format:'email'},name:{type:'string',maxLength:80}}}}}}}},
      responses:{'201':{description:'Comment created. Only comment and issue IDs are returned without issues:read.'},'404':{description:'Issue not found'}}
     }
    },

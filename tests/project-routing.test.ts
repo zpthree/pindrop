@@ -5,7 +5,9 @@ import {MongoMemoryServer} from 'mongodb-memory-server';
 import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store} from '../src/lib/server/store.js';
-import {bundledExtensionOrigin} from '../src/lib/server/bundled-extension.js';
+
+const testExtensionId='b'.repeat(32);
+const testExtensionOrigin='chrome-extension://'+testExtensionId;
 
 test('browser devices respect team boundaries and removal, and legacy devices remain blocked',async()=>{
  const origin='http://localhost:5185',pepper='synthetic-project-routing-secret-32-bytes';
@@ -17,9 +19,9 @@ test('browser devices respect team boundaries and removal, and legacy devices re
  const closed=await store.createProject(admin,{name:'Private'});
  async function device(email:string){const invite=await store.createInvitation(admin,{projectId:String(home._id),rules:[email]});const code=await store.requestExtensionCode(invite.token,email);return (await store.exchangeExtensionCode(email,code!.code))!;}
  const internal=await device(admin.email),external=await device('reviewer@outside.test'),workspace=await device('approved@outside.test');
- const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5185','--strictPort'],{env:{...process.env,APP_ENV:'development',PRIVATE_DEV_SETUP:'true',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'project_routing',ALLOWED_EMAIL_DOMAINS:'example.test',EXTENSION_WORKSPACE_EMAILS:'approved@outside.test'},stdio:'ignore'});
- const get=(token:string,path:string)=>fetch(origin+'/api/'+path,{headers:{Origin:bundledExtensionOrigin,Authorization:'Bearer '+token}});
- const post=(token:string,body:any)=>fetch(origin+'/api/reports',{method:'POST',headers:{Origin:bundledExtensionOrigin,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
+ const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5185','--strictPort'],{env:{...process.env,APP_ENV:'development',PRIVATE_DEV_SETUP:'true',CHROME_EXTENSION_IDS:testExtensionId,NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'project_routing',ALLOWED_EMAIL_DOMAINS:'example.test',EXTENSION_WORKSPACE_EMAILS:'approved@outside.test'},stdio:'ignore'});
+ const get=(token:string,path:string)=>fetch(origin+'/api/'+path,{headers:{Origin:testExtensionOrigin,Authorization:'Bearer '+token}});
+ const post=(token:string,body:any)=>fetch(origin+'/api/reports',{method:'POST',headers:{Origin:testExtensionOrigin,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify(body)});
  const payload={projectId:String(target._id),page:'file:///D:/Shared/Book.pdf',title:'PDF feedback',environment:'production'};
  try{
   let ready=false;for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(resolve=>setTimeout(resolve,100));}assert.ok(ready);
@@ -41,7 +43,7 @@ test('browser devices respect team boundaries and removal, and legacy devices re
   assert.equal((await get(memberDevice.token,'projects')).status,200);
   await store.organizations.change(store.organizationId,admin.email,member.email,null);
   assert.equal((await get(memberDevice.token,'projects')).status,401);
-  const profileResponse=await fetch(origin+'/api/me',{method:'PATCH',headers:{Origin:bundledExtensionOrigin,Authorization:'Bearer '+external.token,'Content-Type':'application/json'},body:JSON.stringify({firstName:'External',lastName:'Reviewer',username:'reviewer',role:'admin',email:admin.email})});
+  const profileResponse=await fetch(origin+'/api/me',{method:'PATCH',headers:{Origin:testExtensionOrigin,Authorization:'Bearer '+external.token,'Content-Type':'application/json'},body:JSON.stringify({firstName:'External',lastName:'Reviewer',username:'reviewer',role:'admin',email:admin.email})});
   assert.equal(profileResponse.status,401);
   for(const {token} of [internal,workspace,external]){
    assert.ok(await store.device(token),'fixture has an unexpired device credential');
@@ -49,7 +51,7 @@ test('browser devices respect team boundaries and removal, and legacy devices re
     assert.equal((await get(token,path)).status,path==='users'?403:401);
    }
    assert.equal((await post(token,payload)).status,401);
-   const noOrigin=await fetch(origin+'/api/projects',{headers:{'X-Fieldnote-Extension':bundledExtensionOrigin,Authorization:'Bearer '+token}});
+   const noOrigin=await fetch(origin+'/api/projects',{headers:{'X-Fieldnote-Extension':testExtensionOrigin,Authorization:'Bearer '+token}});
    assert.equal(noOrigin.status,401);
   }
   assert.equal(await store.db.collection('reports').countDocuments(store.scope),0);
@@ -65,7 +67,7 @@ test('browser devices respect team boundaries and removal, and legacy devices re
   assert.deepEqual((await store.project(String(target._id))).memberEmails,['reviewer@outside.test']);
   await store.updateProject(admin,String(target._id),{memberEmails:[]});
   assert.equal((await post(external.token,payload)).status,401);
-  const createProject=(token:string)=>fetch(origin+'/api/projects',{method:'POST',headers:{Origin:bundledExtensionOrigin,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({name:'Extension project'})});
+  const createProject=(token:string)=>fetch(origin+'/api/projects',{method:'POST',headers:{Origin:testExtensionOrigin,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({name:'Extension project'})});
   assert.equal((await createProject(external.token)).status,401);
   assert.equal((await createProject(workspace.token)).status,401);
   assert.equal((await createProject(internal.token)).status,401);

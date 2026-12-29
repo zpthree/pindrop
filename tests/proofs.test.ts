@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { MongoClient } from 'mongodb';
 import { Store, oid, uploadPageUrl } from '../src/lib/server/store.js';
+import { storageUsage } from '../src/lib/server/storage.js';
 import { addTeammate } from './team-fixture.js';
 
 test('proofs lifecycle: review creation, 0-issue sign-off, URL feedback routing, and completion gates', async () => {
@@ -95,18 +96,22 @@ test('proofs lifecycle: review creation, 0-issue sign-off, URL feedback routing,
   });
   assert.equal(review2.proofNumber, 2);
 
-  // Text-only widget feedback (no pin/screenshot) becomes a normal comment on the proof.
+  // The public channel must ignore proof controls, even when sent a review token.
   const textOutcome: any = await store.submitVisitorFeedback(projectId, {
    page: 'https://trailhead.test/trails',
    email: 'guest@external.test',
    name: 'Alex',
    title: 'Love the new header',
    description: 'Reads super cleanly.',
+   requireChanges: true, review: review2.token,
    environment: 'production'
   });
-  assert.equal(textOutcome.kind, 'proof_comment');
-  assert.equal(textOutcome.proofId, review2.proofId);
-  assert.equal(textOutcome.comment.changeRequired, undefined);
+  assert.equal(textOutcome.proofId, null);
+  assert.equal(await store.db.collection('proofComments').countDocuments({proofId:review2.proofId}), 0);
+  assert.notEqual((await store.proof(review2.proofId)).status, 'changes_required');
+  assert.equal(await store.findActiveProofForPage(projectId, review2.pages[0], 'x'.repeat(43)), null);
+  const memberNote = await store.submitPageFeedback(admin, projectId, review2.pages[0], { title: 'Team note' });
+  assert.equal(memberNote.kind, 'proof_comment');
 
   // Text-only review-guide feedback with requireChanges=true flags a requested change & blocks done.
   const changeOutcome: any = await store.submitReviewFeedback(projectId, {
@@ -114,11 +119,12 @@ test('proofs lifecycle: review creation, 0-issue sign-off, URL feedback routing,
    page: 'https://trailhead.test/trails',
    email: 'guest@external.test',
    title: 'Update mileage',
-   description: 'Ridge Loop is 4.2 miles, not 4.8.',
+   description: 'Ridge Loop is 4.2 miles, not 4.8. @' + reviewer.username,
    requireChanges: true
   });
   assert.equal(changeOutcome.kind, 'proof_comment');
   assert.equal(changeOutcome.comment.changeRequired, true);
+  assert.deepEqual(changeOutcome.comment.mentions, []);
   assert.equal((await store.proof(review2.proofId)).status, 'changes_required');
 
   await assert.rejects(
@@ -139,9 +145,7 @@ test('proofs lifecycle: review creation, 0-issue sign-off, URL feedback routing,
   assert.equal(separate.proofId, null);
 
   // Pinned feedback on a proof URL creates a linked issue inside the proof.
-  const pinned: any = await store.submitVisitorFeedback(projectId, {
-   page: 'https://trailhead.test/trails',
-   email: 'guest@external.test',
+  const pinned: any = await store.submitPageFeedback(admin, projectId, review2.pages[0], {
    title: 'Button overlaps trail map',
    description: 'Overlaps on mobile',
    environment: 'production',
@@ -268,6 +272,8 @@ test('proof comments, review guides and workflow invariants', async t => {
    await assert.rejects(store.createReviewRequest(admin, { proofId: closingId, pages: ['https://guide.test/other'], recipients }), { status: 400 });
    await assert.rejects(store.createReviewRequest(admin, { proofId: closingId, fileLabels: {}, recipients }), { status: 400 });
    await store.updateProof(admin, closingId, { status: 'resolved' });
+   assert.equal(await store.invitation(review.token), null);
+   await assert.rejects(store.reviewProject(projectId, page, review.token), { status: 410 });
    assert.equal(await store.findActiveProofForPage(projectId, page, review.token), null);
    assert.equal(String((await store.findActiveProofForPage(projectId, page))?._id), String(active._id));
   });
@@ -346,6 +352,90 @@ test('proof comments, review guides and workflow invariants', async t => {
    await assert.rejects(store.addProofFileRevision(admin, second, input), { status: 409 });
   });
 
+  await t.test('only admins can change published content while any review guide is active', async () => {
+   const { proofId, token, id } = await store.createReviewRequest(admin, { projectId, pages: [page], recipients, hours: 'until-revoked' });
+   assert.equal((await store.invitation(token))?.proofStateVersion, 1);
+   const expired = await store.createReviewRequest(admin, { proofId, recipients });
+   await store.db.collection('invitations').updateOne({ _id: oid(expired.id) }, { $set: { expiresAt: new Date(0) } });
+   for (const edit of [{ pages: ['https://other.test/'] }, { notes: 'New note' }, { fileLabels: {} }]) {
+    await assert.rejects(store.updateProof(reviewer, proofId, edit), { status: 403 });
+   }
+   assert.deepEqual((await store.invitation(token))?.reviewPages, [page]);
+   await store.updateProof(reviewer, proofId, { status: 'in_progress' });
+   await store.revokeInvitation(admin, id);
+   await store.updateProof(reviewer, proofId, { notes: 'Internal note' });
+  });
+
+  await t.test('an older guide sync cannot restore a removed upload, even after a notes-only edit', async () => {
+   const proofId = String((await create())._id);
+   const guide = await store.createReviewRequest(admin, { proofId, recipients });
+   assert.equal((await store.invitation(guide.token))?.proofStateVersion, 2);
+   const upload = await store.db.collection('uploads').insertOne({ ...store.scope, projectId, name: 'old.pdf' });
+   const filePage = uploadPageUrl(String(upload.insertedId));
+   const delayed = new Store(store.db);
+   const sync = delayed['syncProofInvitations'].bind(delayed);
+   delayed['syncProofInvitations'] = async (...args) => {
+    await store.updateProof(admin, proofId, { pages: [page], notes: 'Current' });
+    await sync(...args);
+   };
+   await delayed.updateProof(admin, proofId, { pages: [filePage], notes: 'Old' });
+   const invite = await store.invitation(guide.token);
+   assert.deepEqual(invite?.reviewPages, [page]);
+   assert.equal(invite?.reviewNotes, 'Current');
+   assert.equal(invite?.proofStateVersion, 4);
+   await store.updateProof(admin, proofId, { pages: [filePage] });
+   delayed['syncProofInvitations'] = async (...args) => {
+    await store.updateProof(admin, proofId, { notes: 'Removed' });
+    await sync(...args);
+   };
+   await delayed.updateProof(admin, proofId, { pages: [page] });
+   assert.deepEqual((await store.invitation(guide.token))?.reviewPages, [page]);
+  });
+
+  await t.test('a later page sync carries pending notes but preserves newer invitation-specific instructions', async () => {
+   const proofId = String((await create())._id);
+   const guide = await store.createReviewRequest(admin, { proofId, recipients });
+   const delayed = new Store(store.db);
+   const sync = delayed['syncProofInvitations'].bind(delayed);
+   delayed['syncProofInvitations'] = async (...args) => {
+    await store.updateProof(admin, proofId, { pages: ['https://guide.test/new'] });
+    await sync(...args);
+   };
+   await delayed.updateProof(admin, proofId, { notes: '$updated' });
+   assert.equal((await store.invitation(guide.token))?.reviewNotes, '$updated');
+   const custom = await store.createReviewRequest(admin, { proofId, recipients, notes: 'Custom' });
+   await store.updateProof(admin, proofId, { pages: [page] });
+   assert.equal((await store.invitation(custom.token))?.reviewNotes, 'Custom');
+   assert.equal((await store.invitation(guide.token))?.reviewNotes, '$updated');
+  });
+
+  await t.test('an edit during guide creation rejects the stale snapshot and cleans up the invitation', async () => {
+   const proofId = String((await create())._id);
+   const delayed = new Store(store.db);
+   delayed.project = async id => {
+    await store.updateProof(admin, proofId, { pages: ['https://guide.test/new'] });
+    return store.project(id);
+   };
+   await assert.rejects(delayed.createReviewRequest(admin, { proofId, recipients }), { status: 409 });
+   assert.equal(await store.db.collection('invitations').countDocuments({ proofId }), 0);
+   assert.equal((await store.proof(proofId)).invitationId, null);
+  });
+
+  await t.test('failed guide insertion removes the newly created proof', async () => {
+   const invitations = store.db.collection('invitations');
+   const key = 'duplicate@outside.test';
+   const index = await invitations.createIndex({ rules: 1 }, { unique: true, partialFilterExpression: { rules: key } });
+   try {
+    const request = { projectId, pages: [page], recipients: [key] };
+    await store.createReviewRequest(admin, request);
+    const before = await store.db.collection('proofs').countDocuments();
+    await assert.rejects(store.createReviewRequest(admin, request), { code: 11000 });
+    assert.equal(await store.db.collection('proofs').countDocuments(), before);
+   } finally {
+    await invitations.dropIndex(index);
+   }
+  });
+
   await t.test('all live guides inherit edits and only stored labels for removed files are pruned', async () => {
    const proofId = String((await create())._id);
    const invite = () => store.createReviewRequest(admin, { proofId, recipients });
@@ -408,10 +498,43 @@ test('proof comments, review guides and workflow invariants', async t => {
    });
   }
 
+  await t.test('a resolution during comment creation retains approvals and removes the late request', async () => {
+   const id = String((await create())._id);
+   const actor = String(admin._id);
+   await store.updateProof(admin, id, { assigneeIds: [actor], requiredApproverIds: [actor] });
+   await store.setProofApproval(admin, id, true);
+   await assert.rejects(store.addProofComment(async () => {
+    await store.updateProof(admin, id, { status: 'resolved' });
+    return admin;
+   }, id, 'Too late', { action: 'require_changes' }), { status: 409, code: 'PROOF_RESOLVED' });
+   const proof = await store.proof(id);
+   assert.equal(proof.status, 'resolved');
+   assert.equal(proof.approvals.length, 1);
+   assert.equal(await store.openProofChangeRequestCount(id), 0);
+  });
+
+  await t.test('completing a change before its workflow update leaves the previous status intact', async () => {
+   const id = String((await create())._id);
+   await store.updateProof(admin, id, { status: 'in_progress' });
+   const writer = new Store(store.db);
+   const original = writer['applyWorkflowUpdate'].bind(writer);
+   writer['applyWorkflowUpdate'] = async (...args) => {
+    const [change] = await store.proofRequestedChanges(id);
+    await store.setProofCommentChangeState(admin, id, String(change._id), true);
+    return original(...args);
+   };
+   const change = await writer.addProofComment(admin, id, 'Done already', { action: 'require_changes' });
+   await writer.setProofCommentChangeState(admin, id, String(change._id), false);
+   assert.equal((await store.proof(id)).status, 'in_progress');
+   assert.equal(await store.openProofChangeRequestCount(id), 0);
+   assert.equal((await store.proofActivity(id)).activity.filter(e => e.to === 'changes_required').length, 0);
+  });
+
   await t.test('restoration retries when a linked issue races the return to resolved', async () => {
    const proofId = String((await create())._id);
-   await store.updateProof(admin, proofId, { status: 'resolved' });
    const request = await store.addProofComment(admin, proofId, 'Check scale', { action: 'require_changes' });
+   // Preserve the restoration target on requests created before the resolved-proof guard.
+   await store.db.collection('proofs').updateOne({ _id: oid(proofId) }, { $set: { statusBeforeChangesRequired: 'resolved' } });
    const resolver = new Store(store.db);
    resolver.openProofIssueCount = async id => {
     const count = await store.openProofIssueCount(id);
@@ -447,10 +570,13 @@ test('proof comments, review guides and workflow invariants', async t => {
 
   await t.test('a proof closed during issue creation does not retain an open issue', async () => {
    const proofId = String((await create())._id);
+   const before = await storageUsage(store);
+   const screenshot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=';
    await assert.rejects(store.createReport(async () => {
     await store.updateProof(admin, proofId, { status: 'resolved' });
     return admin;
-   }, { ...issue, proofId }), { code: 'PROOF_RESOLVED' });
+   }, { ...issue, proofId, screenshot }), { code: 'PROOF_RESOLVED' });
+   assert.deepEqual(await storageUsage(store), before);
    assert.equal(await store.openProofIssueCount(proofId), 0);
   });
 

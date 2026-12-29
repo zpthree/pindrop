@@ -1,11 +1,13 @@
 services:
   portal:
     build: .
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
     ports:
       - "127.0.0.1:${APP_PORT:-3000}:3000"
     environment:
       NODE_ENV: production
-      ADDRESS_HEADER: x-forwarded-for
+      ADDRESS_HEADER: ${ADDRESS_HEADER:-x-forwarded-for}
       XFF_DEPTH: ${XFF_DEPTH:-1}
       APP_ENV: ${APP_ENV:-production}
       MAILPIT_API_URL: ${MAILPIT_API_URL:-}
@@ -13,6 +15,10 @@ services:
       APP_ORIGIN: ${APP_ORIGIN:?Set canonical HTTPS origin}
       ORIGIN: ${APP_ORIGIN:?Set canonical HTTPS origin}
       SITE_ORIGIN: ${SITE_ORIGIN:-}
+      R2_ENDPOINT: ${R2_ENDPOINT:-}
+      R2_BUCKET: ${R2_BUCKET:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
       BILLING_ADAPTER: ${BILLING_ADAPTER:-}
       MONGODB_URI: ${MONGODB_URI:-mongodb://pindrop:${MONGO_APP_PASSWORD}@mongo:27017/${MONGODB_DATABASE:-internal_feedback}}
       MONGODB_DATABASE: ${MONGODB_DATABASE:-internal_feedback}
@@ -23,10 +29,20 @@ services:
       POSTMARK_SERVER_TOKEN: ${POSTMARK_SERVER_TOKEN:-}
       MAIL_FROM: ${MAIL_FROM:-}
       CHROME_EXTENSION_IDS: ${CHROME_EXTENSION_IDS:-}
-      BODY_SIZE_LIMIT: 11000000
+      BODY_SIZE_LIMIT: 105000000
     depends_on:
       mongo:
         condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:3000/login').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks: [database, egress]
     restart: unless-stopped
   cloudflared:
@@ -36,7 +52,11 @@ services:
     command: ["tunnel", "--no-autoupdate", "run"]
     environment:
       TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
-    depends_on: [portal]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    depends_on:
+      portal:
+        condition: service_healthy
     networks: [egress]
     restart: unless-stopped
   mongo:

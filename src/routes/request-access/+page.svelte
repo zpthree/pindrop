@@ -10,8 +10,10 @@
  import { DEFAULT_BRANDING } from '#lib/branding.ts';
 
  export let data;
+ export let form;
  $: branding = data.branding ?? DEFAULT_BRANDING;
  const request = createFormAction();
+ $: notice = $request.notice || form?.notice;
  let email = '';
 
  function submit(event: SubmitEvent) {
@@ -45,14 +47,14 @@
   <div class="card">
    <div class="landscape"><MountainLandscape /></div>
    <div class="controls">
-    {#if $request.notice}
-     <p role="status">{$request.notice}</p>
+    {#if notice}
+     <p role="status">{notice}</p>
     {:else}
      <form method="post" onsubmit={submit}>
       <label>Email address
        <input type="email" name="email" autocomplete="email" placeholder="you@example.org"
         maxlength="254" required bind:value={email} disabled={$request.busy}
-        oninput={() => request.clear()} />
+        oninput={() => { form = null; request.clear(); }} />
       </label>
       <button class="marketing-button" disabled={$request.busy}>
        {$request.busy ? 'Sending…' : 'Request access'}
@@ -60,7 +62,7 @@
      </form>
      <small>Already approved or invited? <a href="/login">Sign in</a></small>
     {/if}
-    {#if $request.error}<p role="alert">{$request.error}</p>{/if}
+    {#if $request.error || form?.error}<p role="alert">{$request.error || form?.error}</p>{/if}
    </div>
   </div>
  </main>

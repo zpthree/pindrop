@@ -5,8 +5,11 @@ import { mentionIndex, mentionParts, type Mention } from './mentions.js';
 const markdown = MarkdownIt({ html: false, linkify: true, breaks: true }).use(footnote);
 const escape = markdown.utils.escapeHtml;
 const defaultValidate = markdown.validateLink;
-markdown.validateLink = url => defaultValidate(url) &&
- (!/^[a-z][a-z0-9+.-]*:/i.test(url) || /^(https?:|mailto:)/i.test(url));
+markdown.validateLink = url => {
+ url = url.trim();
+ return !url.startsWith('//') && defaultValidate(url) &&
+  (!/^[a-z][a-z0-9+.-]*:/i.test(url) || /^(https?:|mailto:)/i.test(url));
+};
 
 // Only literal prose can tag someone. Link labels, destinations, image alt text
 // and code must agree between the notification service and the rendered view.
@@ -40,11 +43,15 @@ markdown.core.ruler.push('task_lists', state => {
   if (blocks[i-2].type !== 'list_item_open' || blocks[i-1].type !== 'paragraph_open') continue;
   const children = blocks[i].children;
   const first = children?.[0];
-  if (!children || first?.type !== 'text' || !/^\[[ xX]\]\s/.test(first.content)) continue;
+  if (!children || first?.type !== 'text') continue;
+  const withSpace = /^\[[ xX]\][ \t]/.test(first.content);
+  const alone = !withSpace && /^\[[ xX]\]$/.test(first.content) &&
+   (children.length === 1 || children[1].type === 'softbreak' || children[1].type === 'hardbreak');
+  if (!withSpace && !alone) continue;
   blocks[i-2].attrSet('class', 'task-item');
   const checkbox = new state.Token('checkbox', 'input', 0);
   checkbox.content = first.content[1];
-  first.content = first.content.slice(4);
+  first.content = withSpace ? first.content.slice(4) : '';
   children.unshift(checkbox);
  }
 });
@@ -70,6 +77,7 @@ markdown.renderer.rules.link_open = (tokens, i, options, env, renderer) => {
 };
 const image = markdown.renderer.rules.image!;
 markdown.renderer.rules.image = (tokens, i, options, env, renderer) => {
+ if (/^mailto:/i.test(String(tokens[i].attrGet('src') ?? '').trim())) return escape(tokens[i].content);
  resolveDestination(tokens[i], 'src', env?.portal);
  // API authors and notification excerpts must not trigger image requests.
  if (env?.linkImages) {

@@ -16,7 +16,7 @@
  function join(id: string) {
   return action.run(async () => {
    await api('organizations/' + id + '/accept', 'POST', {});
-   location.replace(data.next ?? '/inbox');
+   location.replace(data.next ?? '/issues');
   });
  }
  function create() {

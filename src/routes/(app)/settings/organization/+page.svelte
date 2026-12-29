@@ -81,7 +81,7 @@
 
 <section class="settings-section">
  <h1>General</h1>
- <p class="section-lead">Manage the organization that owns your team’s projects and feedback.</p>
+ <p class="section-lead">Manage the organization that owns your team’s projects and issues.</p>
  <form class="settings-form" onsubmit={event => { event.preventDefault(); save(); }}>
   <label>Organization name<input required maxlength="80" bind:value={name} /></label>
   <button disabled={$action.busy || !name.trim() || name.trim() === data.organization.name}>Save name</button>
@@ -95,6 +95,12 @@
   <p class="section-lead">View your subscription, update payment details or download invoices.</p>
   {#if data.storage}<StorageIndicator storage={data.storage} />{/if}
   <a class="secondary" href="/billing">Manage billing</a>
+  <a class="secondary" href="/storage">View storage</a>
+ </section>
+{:else}
+ <section class="settings-section subsection">
+  <h2>Storage</h2>
+  <a class="secondary" href="/storage">View storage</a>
  </section>
 {/if}
 

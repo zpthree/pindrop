@@ -2,7 +2,9 @@ import type { LayoutServerLoad } from './$types';
 import { redirect } from '@sveltejs/kit';
 import { loadBillingAdapter } from '#lib/server/billing-adapter.ts';
 import { getStore } from '#lib/server/db.ts';
+import { Problem } from '#lib/server/policy.ts';
 import { DEFAULT_BRANDING } from '#lib/branding.ts';
+import { issueFilterQuery, resolveIssueFilters } from '#lib/app/feedback.ts';
 
 function configuredSiteOrigin() {
  const raw = process.env.SITE_ORIGIN?.trim();
@@ -31,8 +33,16 @@ export const load: LayoutServerLoad = async ({ depends, route, cookies, url }) =
    depends('app:proofs');
    depends('app:workspace');
    const store = root.forOrganization(identity.active.id);
-   const [branding, feedbackTotal, proofsTotal] = await Promise.all([store.getBranding(), store.reportCount(), store.activeProofCount()]);
-   return { signup, siteOrigin, branding, feedbackTotal, proofsTotal };
+   const isIssuesRoute = route.id === '/(app)/issues' || route.id === '/(app)/issues/[id]';
+   if (route.id === '/(app)/issues') void url.searchParams.get('page');
+   const feedbackView = store.feedbackViewOf(identity.user);
+   const issueFilters = resolveIssueFilters(isIssuesRoute ? url.searchParams : null, feedbackView);
+   const openIssueCount = store.openReportCount(issueFilterQuery(issueFilters)).catch(error => {
+    if (error instanceof Problem && error.status === 400) return 0;
+    throw error;
+   });
+   const [branding, issueTotal, proofsTotal] = await Promise.all([store.getBranding(), openIssueCount, store.activeProofCount()]);
+   return { signup, siteOrigin, branding, feedbackView, issueTotal, proofsTotal };
   }
  }
  return { signup, siteOrigin, branding: { ...DEFAULT_BRANDING } };

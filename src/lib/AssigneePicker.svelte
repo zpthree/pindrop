@@ -1,9 +1,11 @@
 <script lang="ts">
  import { onMount, tick } from 'svelte';
+ import InstanceId from './InstanceId.svelte';
  import UserAvatar from '#lib/UserAvatar.svelte';
 
  type Person = Record<string, any>;
 
+ export let itemLabel = 'issue';
  export let users: Person[] = [];
  export let selectedIds: string[] = [];
  export let requiredApproverIds: string[] = [];
@@ -135,9 +137,11 @@
 
 <svelte:window onpointerdown={handleWindowPointerDown} />
 
+<InstanceId>
+{#snippet children(uid)}
 <div class="assignee-picker" class:inline-menu={inlineMenu} bind:this={containerEl}>
  <div class="assignee-picker-header">
-  <span class="assignee-picker-label" id="assignees-picker-label">
+  <span class="assignee-picker-label" id={uid + '-label'}>
    Assignees{#if selectedUsers.length} <span class="assignee-count">{selectedUsers.length}</span>{/if}
   </span>
   {#if selectedIds.length}
@@ -156,7 +160,7 @@
   <small>Former assignees will be removed when you update this list.</small>
  {/if}
  {#if selectedUsers.length}
-  <ul class="assignee-list" aria-labelledby="assignees-picker-label">
+  <ul class="assignee-list" aria-labelledby={uid + '-label'}>
    {#each selectedUsers as person (person._id)}
     {@const isRequired = requiredSet.has(person._id)}
     {@const isApproved = isRequired && approvedSet.has(person._id)}
@@ -179,7 +183,7 @@
          ? `Approval required from ${labelOf(person)} before resolving — click to remove`
          : canAddRequiredApprover
           ? `Require approval from ${labelOf(person)} before resolving`
-          : 'Reopen this issue to require additional approvals'}
+          : 'Reopen this ' + itemLabel + ' to require additional approvals'}
        disabled={disabled || (!isRequired && !canAddRequiredApprover)}
        onclick={() => onToggleRequired?.(person._id, !isRequired)}
       >
@@ -218,7 +222,7 @@
     bind:this={triggerEl}
     type="button"
     class="assignee-trigger"
-    aria-labelledby="assignees-picker-label"
+    aria-labelledby={uid + '-label'}
     aria-haspopup="dialog"
     aria-expanded={open}
     disabled={disabled}
@@ -249,14 +253,14 @@
      role="combobox"
      aria-autocomplete="list"
      aria-expanded={inlineMenu || open}
-     aria-controls="assignee-options"
-     aria-activedescendant={filtered.length ? 'assignee-option-'+activeIndex : undefined}
+     aria-controls={uid + '-options'}
+     aria-activedescendant={filtered.length ? uid + '-option-' + activeIndex : undefined}
      oninput={() => activeIndex = 0}
      bind:value={query}
      onkeydown={handleKeydown}
     />
     <div
-     id="assignee-options"
+     id={uid + '-options'}
      class="assignee-options"
      role="listbox"
      aria-multiselectable="true"
@@ -268,7 +272,7 @@
       <button
        type="button"
        role="option"
-       id={'assignee-option-'+idx}
+       id={uid + '-option-' + idx}
        tabindex="-1"
        onmousedown={event=>event.preventDefault()}
        class="assignee-option"
@@ -307,6 +311,9 @@
   {/if}
  </div>
 </div>
+
+{/snippet}
+</InstanceId>
 
 <style>
  .assignee-picker {

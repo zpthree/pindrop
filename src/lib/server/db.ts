@@ -15,7 +15,7 @@ async function connectStore() {
  checkRunning();
  const uri = process.env.MONGODB_URI;
  if (!uri) throw new Error('MONGODB_URI must be configured; run npm run preview:setup for private development');
- const client = new MongoClient(uri);
+ const client = new MongoClient(uri, { socketTimeoutMS: 45_000, serverSelectionTimeoutMS: 10_000 });
  try {
   await client.connect();
   checkRunning();
@@ -24,11 +24,11 @@ async function connectStore() {
   checkRunning();
   const stopWorker = startNotificationWorker(store);
   process.once('sveltekit:shutdown', () => {
-   void stopWorker().then(() => client.close()).catch(() => console.error('Failed to close MongoDB connection'));
+   void stopWorker().finally(() => client.close()).catch(() => console.error('Failed to close MongoDB connection'));
   });
   return store;
  } catch (error) {
-  await client.close();
+  await client.close().catch(() => {});
   throw error;
  }
 }

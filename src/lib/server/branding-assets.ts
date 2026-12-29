@@ -1,3 +1,4 @@
+import { readRasterImage } from './raster-images.js';
 import { Problem } from './policy.js';
 
 export type BrandAssetKind = 'logo' | 'favicon';
@@ -18,7 +19,9 @@ function isSafeSvg(bytes: Buffer): boolean {
  // namespaced elements and CSS that could hide active or remote content.
  const svg = text.replace(/^<\?xml\s+[^?]*\?>\s*/i, '').replace(/<!--[\s\S]*?-->/g, '');
  if (/<\?|<!|&#|<[\w.-]+:|<style\b|@import|\\|<(?:animate\w*|set|discard)\b/i.test(svg)) return false;
- if (/\b(?:href|src)\s*=\s*["'](?!#[\w.-]+["'])|url\s*\((?!\s*["']?#[\w.-]+["']?\s*\))/i.test(svg)) return false;
+ if (/<use\b|\bstyle\s*=|image-set\s*\(|\bxmlns\s*:/i.test(svg)) return false;
+ if (/\bxmlns\s*=(?!\s*(["'])http:\/\/www\.w3\.org\/2000\/svg\1)/.test(svg)) return false;
+ if (/\b(?:href|src)\s*=(?!\s*(["'])#[\w.-]+\1)|url\s*\((?!\s*(["']?)#[\w.-]+\2\s*\))/i.test(svg)) return false;
  if (/<\s*(?:script|foreignobject|iframe|object|embed|applet|meta|link)\b/i.test(text)) return false;
  if (/\bon[a-z]+\s*=/i.test(text)) return false;
  if (/(?:javascript|vbscript)\s*:|data\s*:\s*text\/html/i.test(text)) return false;
@@ -31,10 +34,8 @@ export function validateBrandAsset(kind: BrandAssetKind, bytes: Buffer): string 
  if (bytes.length > limit) {
   throw new Problem(413, kind === 'favicon' ? 'Favicon must be 256 KB or smaller' : 'Logo must be 1 MB or smaller');
  }
- if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
- if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return 'image/jpeg';
- if (['GIF87a', 'GIF89a'].includes(bytes.subarray(0, 6).toString('ascii'))) return 'image/gif';
- if (bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+ const image = readRasterImage(bytes, kind === 'favicon' ? 1024 : 4096, 16_000_000);
+ if (image) return image.type;
  if (kind === 'favicon' && bytes.length >= 22 && bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 1 && bytes[3] === 0) return 'image/x-icon';
  if (isSafeSvg(bytes)) return 'image/svg+xml';
  throw new Problem(

@@ -1,4 +1,4 @@
-import { MAX_SYNC_ENTRIES, SHA256_RE, normalizeRelativePath, type FilePin, type ProjectFileMeta, type SyncFileEntry } from '../file-feedback.js';
+import type { FilePin } from '../file-feedback.js';
 
 export function allowedEmail(email: string, domains: string) {
  let value:string;try{value=normalizeEmail(email);}catch{return false;}
@@ -55,56 +55,23 @@ export function filePinInput(value:any):FilePin|null{
  }
  return result;
 }
-export function fileMetaInput(value:unknown):ProjectFileMeta|undefined{
- if(value===undefined||value===null)return undefined;
- if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Invalid file metadata');
- const input=value as Record<string,unknown>;
- const result:ProjectFileMeta={};
- if(input.width!==undefined&&input.width!==null){
-  if(typeof input.width!=='number'||!Number.isInteger(input.width)||input.width<1||input.width>100000)throw new Problem(400,'Invalid image width');
-  result.width=input.width;
- }
- if(input.height!==undefined&&input.height!==null){
-  if(typeof input.height!=='number'||!Number.isInteger(input.height)||input.height<1||input.height>100000)throw new Problem(400,'Invalid image height');
-  result.height=input.height;
- }
- if(input.pageCount!==undefined&&input.pageCount!==null){
-  if(typeof input.pageCount!=='number'||!Number.isInteger(input.pageCount)||input.pageCount<1||input.pageCount>100000)throw new Problem(400,'Invalid page count');
-  result.pageCount=input.pageCount;
- }
- if(input.duration!==undefined&&input.duration!==null){
-  if(typeof input.duration!=='number'||!Number.isFinite(input.duration)||input.duration<0||input.duration>86400*7)throw new Problem(400,'Invalid duration');
-  result.duration=input.duration;
- }
- return Object.keys(result).length?result:undefined;
-}
-export function fileSyncEntriesInput(value:unknown):SyncFileEntry[]{
- if(!Array.isArray(value))throw new Problem(400,'entries must be an array');
- if(value.length>MAX_SYNC_ENTRIES)throw new Problem(400,`A folder sync supports up to ${MAX_SYNC_ENTRIES} files`);
- const byPath=new Map<string,SyncFileEntry>();
- for(const raw of value){
-  if(!raw||typeof raw!=='object'||Array.isArray(raw))throw new Problem(400,'Invalid file entry');
-  const item=raw as Record<string,unknown>;
-  let relativePath:string;
-  try{relativePath=normalizeRelativePath(item.relativePath);}
-  catch(cause){throw new Problem(400,(cause as Error).message||'Invalid relative file path');}
-  if(typeof item.fingerprint!=='string'||!SHA256_RE.test(item.fingerprint))throw new Problem(400,`Invalid fingerprint for ${relativePath}`);
-  if(typeof item.size!=='number'||!Number.isSafeInteger(item.size)||item.size<0)throw new Problem(400,`Invalid size for ${relativePath}`);
-  if(typeof item.lastModified!=='number'||!Number.isFinite(item.lastModified)||item.lastModified<0)throw new Problem(400,`Invalid lastModified for ${relativePath}`);
-  const mimeType=typeof item.mimeType==='string'&&item.mimeType.trim()?textInput(item.mimeType,'MIME type',120):undefined;
-  const meta=fileMetaInput(item.meta);
-  byPath.set(relativePath,{relativePath,mimeType,size:item.size,lastModified:Math.trunc(item.lastModified),fingerprint:item.fingerprint,...(meta?{meta}:{})});
- }
- return [...byPath.values()];
-}
 export function requireAdmin(user:{role:string}) {if(user.role!=='admin')throw new Problem(403,'Admin role required');}
 export const statuses=['open','in_progress','changes_required','resolved'] as const;
 export type IssueStatus=(typeof statuses)[number];
 export function isStatus(value:unknown):value is IssueStatus{return typeof value==='string'&&(statuses as readonly string[]).includes(value);}
+// Keep deadlines as calendar dates so they never shift with the viewer's timezone.
+export function dueDateInput(value:unknown):string|null{
+ if(value===null)return null;
+ if(typeof value==='string'&&/^(?!0000)\d{4}-\d{2}-\d{2}$/.test(value)){
+  const date=new Date(value);
+  if(Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===value)return value;
+ }
+ throw new Problem(400,'Enter a valid due date in YYYY-MM-DD format or null to clear it.');
+}
 export type FeedbackView={projectId:string;status:string;assigneeId:string;q:string};
 export function feedbackViewInput(value:unknown):FeedbackView|null{
  if(value===undefined||value===null)return null;
- if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Invalid feedback view');
+ if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Invalid issue view');
  const input=value as Record<string,unknown>;
  const optionalField=(raw:unknown,name:string,max:number)=>{
   if(raw===undefined||raw===null||raw==='')return '';
@@ -150,10 +117,13 @@ export function metadataInput(value:unknown):Record<string,string|number|boolean
  if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Metadata must be a JSON object');
  const entries=Object.entries(value as Record<string,unknown>);
  if(entries.length>20)throw new Problem(400,'Metadata supports up to 20 fields');
+ const seen=new Set<string>();
  const result:Record<string,string|number|boolean>={};
  for(const [rawKey,rawVal] of entries){
   const key=rawKey.trim();
   if(!/^[A-Za-z0-9_.:-]{1,64}$/.test(key))throw new Problem(400,`Invalid metadata key "${rawKey}"`);
+  if(['__proto__','constructor','prototype'].includes(key)||seen.has(key))throw new Problem(400,'Reserved or duplicate metadata key');
+  seen.add(key);
   if(rawVal===undefined||rawVal===null)continue;
   if(typeof rawVal==='string'){if(rawVal.length>500)throw new Problem(400,`Metadata value for "${key}" is too long (500 chars max)`);result[key]=rawVal.trim();}
   else if(typeof rawVal==='number'){if(!Number.isFinite(rawVal))throw new Problem(400,`Metadata value for "${key}" must be a finite number`);result[key]=rawVal;}
@@ -161,6 +131,11 @@ export function metadataInput(value:unknown):Record<string,string|number|boolean
   else throw new Problem(400,`Metadata value for "${key}" must be a string, number, or boolean`);
  }
  return Object.keys(result).length?result:undefined;
+}
+export function searchPattern(query:string,name='search'){
+ const value=textInput(query,name,200,0);
+ if(value.includes('\0'))throw new Problem(400,'Invalid '+name);
+ return value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
 }
 export function reportFilter(params:URLSearchParams) {
  const result:Record<string,unknown>={};
@@ -184,12 +159,12 @@ export function reportFilter(params:URLSearchParams) {
   result['fileFeedback.fileId']=fileId;
  }
  const query=params.get('q')?.trim();
- if(query)result.title={$regex:textInput(query,'search',200).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),$options:'i'};
+ if(query)result.title={$regex:searchPattern(query),$options:'i'};
  return result;
 }
 
 export function normalizeEmail(value:unknown) {
- if(typeof value!=='string'||value.length>254)throw new Problem(400,'Invalid email');
+ if(typeof value!=='string'||value.length>254||/[\x00-\x1f\x7f]/.test(value))throw new Problem(400,'Invalid email');
  const email=value.trim().toLowerCase();
  if(!/^[^\s@<> ,;:]+@[^\s@<> ,;:]+\.[^\s@<> ,;:]+$/.test(email))throw new Problem(400,'Invalid email');
  return email;

@@ -22,6 +22,8 @@
 
  const action = createFormAction();
  let { appName, accentColor, logoIncludesName } = data.branding ?? DEFAULT_BRANDING;
+ let synced = { appName, accentColor, logoIncludesName };
+ $: syncBrandingForm(branding, true);
  const assets = [
   { kind: 'logo', title: 'Custom logo', accept: 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml',
     hint: 'PNG, JPEG, WebP, GIF, or SVG up to 1 MB.' },
@@ -37,10 +39,11 @@
   logoIncludesName
  };
 
- function syncBrandingForm(source = branding) {
-  appName = source.appName;
-  accentColor = source.accentColor;
-  logoIncludesName = source.logoIncludesName;
+ function syncBrandingForm(source: typeof branding, preserveEdits = false) {
+  if (!preserveEdits || appName === synced.appName) appName = source.appName;
+  if (!preserveEdits || accentColor === synced.accentColor) accentColor = source.accentColor;
+  if (!preserveEdits || logoIncludesName === synced.logoIncludesName) logoIncludesName = source.logoIncludesName;
+  synced = { appName: source.appName, accentColor: source.accentColor, logoIncludesName: source.logoIncludesName };
  }
 
  async function saveBranding() {
@@ -104,7 +107,7 @@
 <section id="branding" class="settings-section" aria-labelledby="branding-heading">
  <h1 id="branding-heading">White-labeling</h1>
  {#if user.role === 'admin'}
-  <p class="section-lead">Customize the app name, color, logo and favicon for this organization. The homepage and sign-in screen always use pindrop branding.</p>
+  <p class="section-lead">Customize the app name, color, logo and favicon for this organization. The shared sign-in and access request pages always use pindrop branding.</p>
 
   <div class="settings-form-wide">
    <div
@@ -166,7 +169,7 @@
        ></button>
       {/each}
      </div>
-     <small>Used for buttons, links, active states, and the website feedback widget. Light and dark surfaces adapt automatically.</small>
+     <small>Used for buttons, links, active states, and the website issue widget. Light and dark surfaces adapt automatically.</small>
     </div>
 
     <label class="visitor-toggle brand-checkbox">

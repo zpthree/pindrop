@@ -10,5 +10,6 @@ mongo_data
 .codex
 build
 .svelte-kit
-extension/dist
-extension/pindrop-extension.zip
+tests/
+docs/
+scripts/

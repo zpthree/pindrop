@@ -43,7 +43,7 @@
 {#if canUpload}
  <fieldset class="assets">
   <legend>Images or PDFs</legend>
-  <small>Up to 10 MB each.{#if review} Anyone with the review link can view these files until access ends.{/if}</small>
+  <small>Up to 100 MB each.{#if review} Anyone with the review link can view these files until access ends.{/if}</small>
   {#each projectUploads as file, index (file.id)}
    <div class="asset">
     <div class="asset-source">

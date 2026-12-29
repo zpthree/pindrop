@@ -11,7 +11,7 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { formatBytes } from '../src/lib/billing.js';
 import { loginHtml } from '../src/lib/email-html.js';
 import {
- getBillingAdapter, loadBillingAdapter, noopBillingAdapter, setBillingAdapter,
+ asProblem, getBillingAdapter, loadBillingAdapter, noopBillingAdapter, setBillingAdapter,
  type BillingAdapter
 } from '../src/lib/server/billing-adapter.js';
 import { ORIGINAL_ORG } from '../src/lib/server/organizations.js';
@@ -74,6 +74,28 @@ test('default mode uses noopBillingAdapter with unlimited storage and fails clos
  assert.equal(await loadBillingAdapter(), noopBillingAdapter);
 });
 
+test('foreign adapter errors expose only integer client statuses', () => {
+ for (const status of [400.5, 500, 599, '400']) assert.equal(asProblem(Object.assign(new Error('private'), { status })), null);
+ assert.equal(asProblem(Object.assign(new Error('bad request'), { status: 422 }))?.status, 422);
+});
+
+test('adapter loading rejects remote schemes and shares a failing validation until retry', async () => {
+ const dir = mkdtempSync(join(tmpdir(), 'billing-load-'));
+ try {
+  for (const scheme of ['DATA:', 'http:', 'HTTPS:']) {
+   process.env.BILLING_ADAPTER = scheme + '//example.test';
+   await assert.rejects(loadBillingAdapter(), /Unsupported/);
+  }
+  process.env.BILLING_ADAPTER = join(dir, 'invalid.mjs');
+  writeFileSync(process.env.BILLING_ADAPTER, "let n=0; export default { get providerName(){ throw Error('attempt '+ ++n) } }");
+  await Promise.all([1, 2].map(() => assert.rejects(loadBillingAdapter(), /attempt 1/)));
+  await assert.rejects(loadBillingAdapter(), /attempt 2/);
+ } finally {
+  delete process.env.BILLING_ADAPTER;
+  rmSync(dir, { recursive: true, force: true });
+ }
+});
+
 test('in-memory custom adapter enforces access gates and storage limits', async () => {
  const allowed = new Set<string>();
  const limits = new Map<string, number | null>();
@@ -117,6 +139,29 @@ test('in-memory custom adapter enforces access gates and storage limits', async 
  } finally {
   setBillingAdapter(null);
  }
+});
+
+test('a reconciled storage reservation cannot refund a newer write', async () => {
+ const team = root.forOrganization(String(new ObjectId()));
+ const counters = team.db.collection<{ _id: string; pending: number; reservations: string[]; updatedAt: Date }>('organizationStorage');
+ const key = { _id: team.organizationId };
+ const ready = Promise.withResolvers<void>();
+ const write = Promise.withResolvers<void>();
+ const old = withStorage(team, 40, async () => {
+  ready.resolve();
+  await write.promise;
+ });
+ await ready.promise;
+ await counters.updateOne(key, { $set: { updatedAt: new Date(0) } });
+ assert.equal((await storageUsage(team)).usedBytes, 0);
+ await withStorage(team, 70, async () => {
+  write.reject(Error('failed'));
+  await assert.rejects(old, /failed/);
+  assert.equal((await storageUsage(team)).usedBytes, 70);
+  assert.equal((await counters.findOne(key))?.pending, 1);
+  return true;
+ });
+ assert.deepEqual((await counters.findOne(key))?.reservations, []);
 });
 
 test('runtime BILLING_ADAPTER module integrates with HTTP billing, checkout, webhook, and access gating', async () => {
@@ -164,6 +209,9 @@ export default {
   };
  },
  async createCheckout(_db, ctx) {
+  if (ctx.interval === 'unsafe') return { url: 'javascript:alert(1)' };
+  if (ctx.interval === 'private') throw Object.assign(Error('secret'), {status: 502});
+  if (!ctx.interval || typeof ctx.interval !== 'string' || !ctx.interval.trim()) throw Error('missing');
   if (ctx.interval !== 'month' && ctx.interval !== 'year') {
    const err = new Error('Choose a monthly or yearly plan.');
    err.status = 400;
@@ -242,11 +290,11 @@ export default {
   assert.match(loginHtmlRes, /href="\/signup"/);
 
   const owner = await login(ownerEmail);
-  assert.equal((await req(owner.cookie, '/inbox')).status, 200);
+  assert.equal((await req(owner.cookie, '/issues')).status, 200);
   assert.equal((await req(owner.cookie, '/billing')).status, 303);
   const ownerSignup = await req(owner.cookie, '/signup');
   assert.equal(ownerSignup.status, 303);
-  assert.equal(ownerSignup.headers.get('location'), '/inbox');
+  assert.equal(ownerSignup.headers.get('location'), '/issues');
 
   const founder = await login(founderEmail);
   const founderSignupBeforeOrg = await req(founder.cookie, '/signup');
@@ -264,9 +312,11 @@ export default {
   const founderSignupUnpaid = await req(founder.cookie, '/signup');
   assert.equal(founderSignupUnpaid.status, 303);
   assert.equal(founderSignupUnpaid.headers.get('location'), '/billing');
+  const resume = await req(founder.cookie, '/signup?next=%2Fproofs');
+  assert.equal(resume.headers.get('location'), '/billing?next=%2Fproofs');
 
   assert.equal((await req(founder.cookie, '/api/projects')).status, 402);
-  assert.equal((await req(founder.cookie, '/inbox')).status, 303);
+  assert.equal((await req(founder.cookie, '/issues')).status, 303);
   const billingHtml = await (await req(founder.cookie, '/billing')).text();
   assert.match(billingHtml, /aria-label="Setup steps"/);
   assert.match(billingHtml, /Continue to MockPay/);
@@ -277,6 +327,18 @@ export default {
   assert.equal(checkoutRes.status, 200);
   assert.equal((await checkoutRes.json()).url, 'https://checkout.mockpay.test/session?org=' + orgId);
 
+  const account = { organizationId: orgId, userId: founder.userId };
+  for (const interval of [null, {}, ' ']) assert.equal((await req(founder.cookie, '/api/billing/checkout', { ...account, interval })).status, 400);
+  for (const interval of ['unsafe', 'private']) {
+   const failure = await req(founder.cookie, '/api/billing/checkout', { ...account, interval });
+   assert.equal(failure.status, 503);
+   assert.doesNotMatch(await failure.text(), /secret|javascript/);
+  }
+  assert.equal((await req(founder.cookie, '/api/billing/portal', account)).status, 200);
+  const large = await fetch(origin + '/api/billing/webhook', { method: 'POST', body: Buffer.alloc(1024 * 1024 + 1) });
+  assert.equal(large.status, 413);
+  assert.equal(large.headers.get('connection'), 'close');
+  assert.equal(large.headers.get('cache-control'), 'no-store');
   const badWebhook = await fetch(origin + '/api/billing/webhook', {
    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ organizationId: orgId, status: 'active' })
   });
@@ -284,11 +346,11 @@ export default {
 
   const goodWebhook = await fetch(origin + '/api/billing/webhook', {
    method: 'POST',
-   headers: { 'Content-Type': 'application/json', 'x-mock-signature': 'valid' },
+   headers: { 'x-mock-signature': 'valid' },
    body: JSON.stringify({ organizationId: orgId, status: 'active' })
   });
   assert.equal(goodWebhook.status, 200);
-  assert.equal((await req(founder.cookie, '/inbox')).status, 200);
+  assert.equal((await req(founder.cookie, '/issues')).status, 200);
   assert.deepEqual(await (await req(founder.cookie, '/api/storage')).json(), { usedBytes: 0, limitBytes: 1000, planName: 'Starter' });
  } finally {
   if (app.exitCode === null && app.signalCode === null) {

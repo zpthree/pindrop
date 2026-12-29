@@ -5,32 +5,29 @@
  export let branding = DEFAULT_BRANDING;
  export let onboarding = false;
  export let view = '';
- export let isFeedbackList = false;
+ export let isIssueList = false;
  export let isProofsList = false;
- export let feedbackTotal = 0;
+ export let issueTotal = 0;
  export let proofsTotal = 0;
 </script>
 
 <header class="app-topbar dashed-divider">
  <div class="bar-inner">
   <div class="topbar-brand">
-   <a href={onboarding ? '/organizations' : '/inbox'} class="brand-link" aria-label={branding.appName + ' home'}>
+   <a href={onboarding ? '/organizations' : '/issues'} class="brand-link" aria-label={branding.appName + ' home'}>
     <BrandMark {branding} size="sm" />
    </a>
   </div>
 
   {#if !onboarding}
    <nav class="primary-nav" aria-label="Primary navigation">
-    <a href="/inbox" class:active={view === 'feedback'} aria-current={isFeedbackList ? 'page' : undefined}>
-     <span>All feedback</span>
-     <b class="nav-count">{feedbackTotal}</b>
+    <a href="/issues" class:active={view === 'issues'} aria-current={isIssueList ? 'page' : undefined}>
+     <span>Issues</span>
+     <b class="nav-count">{issueTotal}</b>
     </a>
     <a href="/proofs" class:active={view === 'proofs'} aria-current={isProofsList ? 'page' : undefined}>
      <span>Proofs</span>
      {#if proofsTotal > 0}<b class="nav-count">{proofsTotal}</b>{/if}
-    </a>
-    <a href="/folders" class:active={view === 'folders'} aria-current={view === 'folders' ? 'page' : undefined}>
-     <span>Files</span>
     </a>
     <a href="/projects" class:active={view === 'projects'} aria-current={view === 'projects' ? 'page' : undefined}>
      <span>Projects</span>

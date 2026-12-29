@@ -6,12 +6,9 @@
  import FormMessages from '#lib/app/FormMessages.svelte';
  import { proofFileTypes, uploadProofFile } from '#lib/app/proof-upload.ts';
  import { fileViewerUrl, formatFileSize, type ProofFileRevision, type RevisionChoice } from '#lib/file-feedback.ts';
- import { isFilePickerSupported, pickReadOnlyFiles, removeConnectionHandle, saveConnectionHandle } from '#lib/files/handles-db.ts';
- import { scanFileHandles } from '#lib/files/scanner.ts';
 
  export let proofId: string;
  export let projectId: string;
- export let organizationId: string;
  export let fileId: string;
  export let name: string;
  export let history: ProofFileRevision[];
@@ -23,12 +20,11 @@
  type Selection = Pick<RevisionChoice, 'source' | 'name'> & {
   fileId?: string;
   upload?: File;
-  handle?: FileSystemFileHandle;
-  connectionId?: string;
  };
+ let destroyed = false;
  let savedRevision: ProofFileRevision | undefined;
  let reloadFailed = false;
- $: endpoint = 'proofs/' + proofId + '/file-revisions';
+ $: endpoint = 'proofs/' + encodeURIComponent(proofId) + '/file-revisions';
  let filePicker: HTMLInputElement;
  let selection: Selection | null = null;
  let choosing = false;
@@ -41,7 +37,7 @@
  $: nextNumber = (history.length || 1) + 1;
 
  function viewerUrl(file: ProofFileRevision) {
-  return fileViewerUrl(file.fileId, { source: file.source, proofId: file.source === 'upload' ? proofId : undefined });
+  return fileViewerUrl(file.fileId, { proofId });
  }
 
  function search(query: string) {
@@ -67,61 +63,32 @@
   loading = false;
  }
 
- function cleanupUnsavedConnection(target: Selection | null) {
-  if (!target?.connectionId || target.fileId || savedRevision) return;
-  const connectionId = target.connectionId;
-  target.connectionId = undefined;
-  void api('folder-connections/' + encodeURIComponent(connectionId), 'DELETE', {}).catch(() => {});
-  void removeConnectionHandle(organizationId, connectionId).catch(() => {});
- }
-
  onDestroy(() => {
+  destroyed = true;
   cancelSearch();
-  cleanupUnsavedConnection(selection);
  });
 
- async function pickLocal() {
-  error = '';
-  try {
-   const [handle] = await pickReadOnlyFiles(false);
-   if (handle) selection = { source: 'local', name: handle.name, handle };
-  } catch (cause) {
-   if ((cause as Error).name !== 'AbortError') error = (cause as Error).message;
-  }
- }
-
- async function connectLocal(handle: FileSystemFileHandle, selected: Selection) {
-  const label = handle.name.slice(0, 120);
-  const scan = await scanFileHandles([handle], label);
-  if (!scan.entries.length) throw new Error(scan.errorMessage || 'Could not read this file.');
-  const connectionId = selected.connectionId ??= (await api('folder-connections', 'POST', { projectId, proofId, label, kind: 'files' }))._id;
-  await saveConnectionHandle(organizationId, connectionId, { kind: 'files', label, fileHandles: [handle] });
-  const { handle: _localOnly, ...entry } = scan.entries[0];
-  const result = await api('folder-connections/' + connectionId + '/sync', 'POST', { entries: [entry] });
-  const syncedId = result.files?.[0]?._id as string | undefined;
-  if (!syncedId) throw new Error('Could not sync this file.');
-  return syncedId;
- }
-
  async function save() {
-  if (busy || !selection) return;
+  if (destroyed || busy || !selection) return;
   busy = true;
   error = '';
   reloadFailed = false;
   try {
    // Reuse the selected file if attaching it to the proof needs a retry.
    if (!selection.fileId && selection.upload) selection.fileId = (await uploadProofFile(projectId, selection.upload)).id;
-   if (!selection.fileId && selection.handle) selection.fileId = await connectLocal(selection.handle, selection);
+   if (destroyed) return;
    const added: ProofFileRevision = savedRevision ??= await api(endpoint, 'POST', {
     currentFileId: fileId, source: selection.source, fileId: selection.fileId
    });
+   if (destroyed) return;
    if (onSaved) {
     await onSaved();
-    onClose();
+    if (!destroyed) onClose();
    } else {
     window.location.assign(viewerUrl(added));
    }
   } catch (cause) {
+   if (destroyed) return;
    error = (cause as Error).message;
    if (savedRevision) reloadFailed = true;
    busy = false;
@@ -138,7 +105,7 @@
       <strong>R{rev.number}</strong>
       <span>
        {rev.name}
-       <small>{rev.source === 'local' ? 'Connected' : 'Uploaded'}{#if rev.addedAt} · {formatDate(String(rev.addedAt))}{/if}</small>
+       <small>Uploaded{#if rev.addedAt} · {formatDate(String(rev.addedAt))}{/if}</small>
       </span>
       {#if rev.number === history.length}<small class="current">Current</small>{/if}
      </a>
@@ -156,12 +123,10 @@
    <div class="selection">
     <small>Revision {nextNumber}</small>
     <strong>{selection.name}</strong>
-    <p>{selection.source === 'upload'
-     ? 'Anyone with an active review guide for this proof will be able to view this file.'
-     : 'The file stays on your drive. This revision appears automatically if the reviewer’s browser already has access to the connected copy. Active review guides will no longer show the previous upload.'}</p>
+    <p>Anyone with an active review guide for this proof will be able to view this file.</p>
    </div>
    <div class="actions">
-    <button type="button" class="secondary" disabled={busy} onclick={() => { cleanupUnsavedConnection(selection); selection = null; error = ''; choosing = false; }}>Back</button>
+    <button type="button" class="secondary" disabled={busy} onclick={() => { selection = null; error = ''; choosing = false; }}>Back</button>
     <button type="button" disabled={busy} onclick={save}>{busy ? 'Saving…' : 'Add revision ' + nextNumber}</button>
    </div>
   {:else if choosing}
@@ -175,7 +140,7 @@
      {#each choices as file (file.fileId)}
       <li>
        <button type="button" onclick={() => { cancelSearch(); error = ''; selection = file; }}>
-        <span>{file.name}<small>{file.source === 'local' ? 'Connected' : 'Uploaded'} · {formatFileSize(file.size)} · {formatDate(file.createdAt)}</small></span>
+        <span>{file.name}<small>Uploaded · {formatFileSize(file.size)} · {formatDate(file.createdAt)}</small></span>
        </button>
       </li>
      {:else}
@@ -193,12 +158,9 @@
        const upload = event.currentTarget.files?.[0];
        if (upload) { selection = { source: 'upload', name: upload.name, upload }; error = ''; }
       }} />
-     <button type="button" onclick={() => filePicker.click()}>Upload revision<small>PNG, JPEG, GIF, WebP or PDF up to 10 MB</small></button>
+     <button type="button" onclick={() => filePicker.click()}>Upload revision<small>PNG, JPEG, GIF, WebP or PDF up to 100 MB</small></button>
     {/if}
-    <button type="button" onclick={() => search('')}>Choose existing file<small>{canUpload ? 'Project uploads and files connected to this proof' : 'Another file on this proof'}</small></button>
-    {#if isFilePickerSupported()}
-     <button type="button" onclick={pickLocal}>Connect local file<small>Keep the file on your computer or shared drive</small></button>
-    {/if}
+    <button type="button" onclick={() => search('')}>Choose existing file<small>{canUpload ? 'Uploaded files in this project' : 'Another uploaded file on this proof'}</small></button>
    </div>
   {/if}
  {:else if history.length && history.at(-1)?.fileId !== fileId}

@@ -82,6 +82,7 @@ export const noopBillingAdapter: BillingAdapter = {
 };
 
 let cached: { specifier: string; adapter: BillingAdapter } | null = null;
+let loading: { specifier: string; promise: Promise<BillingAdapter> } | null = null;
 let override: BillingAdapter | null = null;
 
 function isBillingAdapter(value: unknown): value is BillingAdapter {
@@ -102,6 +103,7 @@ function isBillingAdapter(value: unknown): value is BillingAdapter {
 }
 
 function resolveSpecifier(raw: string) {
+ if (/^(?:data|https?):/i.test(raw.replace(/[\r\n\t]/g, ''))) throw new Error('Unsupported BILLING_ADAPTER scheme');
  if (raw.startsWith('file://')) return raw;
  if (raw.startsWith('.') || raw.startsWith('/') || isAbsolute(raw)) {
   return pathToFileURL(resolve(process.cwd(), raw)).href;
@@ -111,6 +113,7 @@ function resolveSpecifier(raw: string) {
 
 export function setBillingAdapter(adapter: BillingAdapter | null) {
  override = adapter;
+ loading = null;
  cached = null;
 }
 
@@ -118,16 +121,28 @@ export async function loadBillingAdapter(): Promise<BillingAdapter> {
  if (override) return override;
  const specifier = process.env.BILLING_ADAPTER?.trim() || '';
  if (!specifier) {
+  loading = null;
   cached = null;
   return noopBillingAdapter;
  }
  if (cached?.specifier === specifier) return cached.adapter;
+ if (loading?.specifier === specifier) return loading.promise;
+ const pending = loading = { specifier, promise: importAdapter(specifier) };
+ try {
+  const adapter = await pending.promise;
+  if (loading === pending) cached = { specifier, adapter };
+  return adapter;
+ } finally {
+  if (loading === pending) loading = null;
+ }
+}
+
+async function importAdapter(specifier: string) {
  const mod = await import(/* @vite-ignore */ resolveSpecifier(specifier));
  const candidate = mod?.default ?? mod?.adapter;
  if (!isBillingAdapter(candidate)) {
   throw new Error(`Invalid BILLING_ADAPTER module: ${specifier}`);
  }
- cached = { specifier, adapter: candidate };
  return candidate;
 }
 
@@ -145,7 +160,7 @@ export function asProblem(error: unknown): Problem | null {
  if (error instanceof Error && 'status' in error) {
   const status = (error as { status?: unknown }).status;
   const code = (error as { code?: unknown }).code;
-  if (typeof status === 'number' && status >= 400 && status < 600) {
+  if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 500) {
    return new Problem(status, error.message, typeof code === 'string' ? code : undefined);
   }
  }

@@ -6,7 +6,29 @@ import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store,oid} from '../src/lib/server/store.js';
 import {apiKeyExpiry,apiKeyScopesInput,metadataInput,optionalExternalUrl} from '../src/lib/server/policy.js';
-import {extractApiKey,serializeIssue,openApiSpec} from '../src/lib/server/public-api.js';
+import {Problem} from '../src/lib/server/policy.js';
+import {authenticateApiRequest,extractApiKey,readBoundedText,serializeIssue,openApiSpec} from '../src/lib/server/public-api.js';
+
+test('oversized streamed requests cancel the source even when cancellation fails',async()=>{
+ let cancelled=false;
+ const body=new ReadableStream({
+  start(controller){controller.enqueue(new Uint8Array(5));},
+  cancel(){cancelled=true;throw new Error('Already disconnected');}
+ });
+ const init:RequestInit & {duplex:'half'}={method:'POST',body,duplex:'half'};
+ await assert.rejects(readBoundedText(new Request('http://localhost/',init),4),{status:413,code:'PAYLOAD_TOO_LARGE'});
+ assert.ok(cancelled);
+ assert.equal(body.locked,false);
+});
+
+test('only the issue patch schema describes clearing a due date',()=>{
+ const {components,paths}=openApiSpec('http://localhost');
+ const patch=paths['/issues/{id}'].patch.requestBody.content['application/json'].schema;
+ assert.match(patch.properties.dueDate.description,/Set to null to clear/);
+ for(const schema of [components.schemas.CreateIssueRequest,components.schemas.Issue]){
+  assert.doesNotMatch(schema.properties.dueDate.description,/clear/i);
+ }
+});
 
 test('API key policy helpers validate scopes, expiry, URLs, metadata, and auth headers',()=>{
  const pdfPin={x:.2,y:.4,pageNumber:3,documentId:'a'.repeat(64)};
@@ -171,6 +193,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
    headers:{'X-API-Key':writeOnly.token,'Content-Type':'Application/JSON; charset=UTF-8','Idempotency-Key':'ZD-1001'},
    body:JSON.stringify({
     title:'Billing page throws 500',
+    dueDate:'2028-02-29',
     description:'Customer got an internal error clicking Export CSV.',
     source:'zendesk',
     externalUrl:'https://desk.example.test/tickets/1001',
@@ -187,6 +210,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.equal(createdBody.issue.projectId,projectAId);
   assert.equal(createdBody.issue.page,createdBody.issue.url);
   assert.equal(createdBody.issue.environment,'api');
+  assert.equal(createdBody.issue.dueDate,'2028-02-29');
   assert.equal(createdBody.issue.source,'zendesk');
   assert.equal(createdBody.issue.externalId,'ZD-1001');
   assert.equal(createdBody.issue.externalUrl,'https://desk.example.test/tickets/1001');
@@ -194,7 +218,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.deepEqual(createdBody.issue.assigneeIds,[String(member.user._id)]);
   assert.deepEqual(createdBody.issue.metadata,{plan:'pro',retries:2,enterprise:false});
   assert.equal(createdBody.issue.hasScreenshot,true);
-  assert.equal(createdBody.issue.url,origin+'/inbox/'+createdBody.issue.id);
+  assert.equal(createdBody.issue.url,origin+'/issues/'+createdBody.issue.id);
 
   // Idempotent retry returns 200 and the existing issue without duplicating.
   const duplicateRes=await fetch(origin+'/api/v1/issues',{
@@ -238,6 +262,8 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
 
   const shotRes=await fetch(origin+'/api/v1/issues/'+createdBody.issue.id+'/screenshot',{headers:{Authorization:'Bearer '+readOnly.token}});
   assert.equal(shotRes.status,200);
+  assert.equal(shotRes.headers.get('content-security-policy'),"default-src 'none'; sandbox");
+  assert.equal(shotRes.headers.get('x-robots-tag'),'noindex, nofollow');
   assert.equal(shotRes.headers.get('content-type'),'image/png');
   assert.deepEqual(Buffer.from(await shotRes.arrayBuffer()),Buffer.from(screenshot.split(',')[1],'base64'));
 
@@ -260,6 +286,13 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
    headers:{'X-API-Key':readOnly.token}
   })).json()).issue;
   assert.equal(patchedIssue.status,'in_progress');
+  assert.equal(patchedIssue.dueDate,'2028-02-29');
+  const patchDueDate=(dueDate:string|null)=>fetch(origin+'/api/v1/issues/'+createdBody.issue.id,{
+   method:'PATCH',headers:{'X-API-Key':fullKey.token,'Content-Type':'application/json'},body:JSON.stringify({dueDate})
+  });
+  assert.equal((await patchDueDate('2027-02-29')).status,400);
+  assert.equal((await (await patchDueDate('2028-03-01')).json()).issue.dueDate,'2028-03-01');
+  assert.equal((await (await patchDueDate(null)).json()).issue.dueDate,null);
   assert.deepEqual(patchedIssue.assigneeIds,[String(member.user._id),String(admin.user._id)]);
   assert.equal(patchedIssue.assigneeId,String(member.user._id));
 
@@ -277,6 +310,8 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.deepEqual(Object.keys(receipt).sort(),['id','issueId']);
   assert.equal(receipt.issueId,createdBody.issue.id);
 
+  const mention={_id:String(member.user._id),username:'member',firstName:'Team',lastName:'Member',guest:false};
+  await store.db.collection('comments').updateOne({_id:oid(receipt.id)},{$set:{mentions:[{...mention,email:member.user.email}]}});
   const detailRes=await fetch(origin+'/api/v1/issues/'+createdBody.issue.id,{headers:{Authorization:'Bearer '+readOnly.token}});
   assert.equal(detailRes.status,200);
   const detail=await detailRes.json();
@@ -284,6 +319,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.equal(detail.comments.length,1);
   assert.equal(detail.comments[0].unverifiedAuthor,true);
   assert.equal(detail.comments[0].id,receipt.id);
+  assert.deepEqual(detail.comments[0].mentions,[mention]);
   assert.equal(detail.comments[0].body,'Customer confirmed this happens every time.');
 
   const reply=await store.addComment(member.user,receipt.issueId,'Reply',{replyToId:receipt.id});
@@ -297,7 +333,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.ok(last.editedAt);
 
   // Created issue and API access page render properly in the portal UI.
-  const portalDetail=await fetch(origin+'/inbox/'+createdBody.issue.id,{headers:{Cookie:'feedback_session='+admin.token}});
+  const portalDetail=await fetch(origin+'/issues/'+createdBody.issue.id,{headers:{Cookie:'feedback_session='+admin.token}});
   assert.equal(portalDetail.status,200);
   const detailHtml=await portalDetail.text();
   assert.ok(detailHtml.includes('Billing page throws 500'));
@@ -344,6 +380,20 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   await store.organizations.change(store.organizationId,admin.user.email,member.user.email,'admin');
   await store.organizations.change(store.organizationId,member.user.email,admin.user.email,'member');
   assert.equal((await fetch(origin+'/api/v1/me',{headers:{'X-API-Key':fullKey.token}})).status,401);
+
+  // Subscription failures count, and the exhausted bucket stops even a well-formed key before lookup.
+  const blocked=new Store(store.db);
+  let lookups=0;
+  blocked.authenticateApiKey=async()=>{lookups++;throw new Problem(402,'Subscription required','SUBSCRIPTION_REQUIRED');};
+  const request=new Request(origin+'/api/v1/me',{headers:{'X-API-Key':fullKey.token}});
+  const authenticate=()=>authenticateApiRequest(blocked,request,()=>'blocked');
+  const window=Math.floor(Date.now()/900000);
+  const rates=store.db.collection<{_id:string;count:number}>('rates');
+  for(const n of [window,window+1])await rates.insertOne({_id:hash('api-auth-ip:blocked:'+n),count:29});
+  await assert.rejects(authenticate(),{status:402});
+  await assert.rejects(authenticate(),{status:429});
+  assert.equal(lookups,1);
+  assert.equal((await rates.findOne({_id:hash('api-auth-ip:blocked:'+window)}))?.count,30);
 
   // Brute-force invalid API key attempts hit rate limiting.
   await store.db.collection('rates').deleteMany({});

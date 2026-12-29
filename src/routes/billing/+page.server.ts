@@ -13,7 +13,7 @@ export const load: PageServerLoad = async ({ cookies, setHeaders, url }) => {
  if (!identity) redirect(303, '/login?next=' + encodeURIComponent('/billing' + url.search));
  const { user, active: organization } = identity;
  if (!organization) redirect(303, '/organizations');
- if (!adapter.requiresSubscription(organization.id)) redirect(303, '/inbox');
+ if (!adapter.requiresSubscription(organization.id)) redirect(303, '/issues');
 
  const next = billingDestination(url.searchParams.get('next'));
  const state = await adapter.loadBillingPage(root.db, {

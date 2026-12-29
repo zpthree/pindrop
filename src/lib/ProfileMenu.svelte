@@ -28,7 +28,18 @@
  let panel: HTMLDivElement;
  let expanded = false;
  let busy = false;
- let storage: Promise<StorageUsage> | null = null;
+ let storage: StorageUsage | null | undefined;
+ let storageRequest = 0;
+
+ async function loadStorage(request: number) {
+  storage = undefined;
+  try {
+   const usage = await api('storage');
+   if (request === storageRequest) storage = usage;
+  } catch {
+   if (request === storageRequest) storage = null;
+  }
+ }
  let error = '';
 
  $: displayName = user.name || user.email;
@@ -138,10 +149,11 @@
  tabindex="-1"
  onkeydown={onPanelKeydown}
  ontoggle={() => {
+  storageRequest++;
   expanded = panel.matches(':popover-open');
   if (expanded) {
    error = '';
-   storage = api('storage');
+   void loadStorage(storageRequest);
    position();
   }
  }}
@@ -159,17 +171,15 @@
   </div>
  </div>
 
- {#if expanded && storage}
-  <div class="usage">
-   {#await storage}
-    Checking storage…
-   {:then usage}
-    <StorageIndicator storage={usage} compact />
-   {:catch}
-    Storage unavailable
-   {/await}
-  </div>
- {/if}
+ <a class="usage" href="/storage" role="menuitem" aria-current={pathname === '/storage' ? 'page' : undefined}>
+  {#if !expanded || storage === undefined}
+   Checking storage…
+  {:else if storage}
+   <StorageIndicator {storage} compact />
+  {:else}
+   View storage
+  {/if}
+ </a>
 
  <hr />
 
@@ -189,6 +199,20 @@
   {#if showBilling}
    <a href="/billing" role="menuitem" class="profile-item">Billing</a>
   {/if}
+ </div>
+
+ <hr />
+
+ <div class="profile-group">
+  <a
+   href="/changelog"
+   role="menuitem"
+   class="profile-item"
+   class:current={pathname === '/changelog'}
+   aria-current={pathname === '/changelog' ? 'page' : undefined}
+  >
+   <span>Changelog</span>
+  </a>
  </div>
 
  <hr />
@@ -301,7 +325,8 @@
   font-size: 11px !important;
  }
 
- .usage {padding:2px 10px 10px;color:var(--fn-muted);font-size:12px}
+ .usage {display:block;padding:8px 10px;border-radius:7px;color:var(--fn-muted);font-size:12px;text-decoration:none}
+ .usage:hover, .usage:focus-visible, .usage[aria-current] {background:var(--fn-soft)}
  hr {margin:4px 0}
 
  .profile-group {
@@ -341,6 +366,7 @@
   font-weight: 600;
  }
 
+ .usage:focus-visible,
  .profile-item:focus-visible {
   outline: 2px solid var(--fn-focus);
   outline-offset: -2px;
