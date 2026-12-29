@@ -104,6 +104,9 @@ test('R2 preserves private assets, version history and quota across migration an
  leftover.end(pdf);
  await finished(leftover);
  await db.collection('uploads').updateOne({ _id: stream.id }, { $set: { retiredGridfsId: stream.id } });
+ // Rebuilding the quota before cleanup must not charge for both copies.
+ await db.collection('organizationStorage').deleteMany({});
+ assert.deepEqual(await storageBreakdown(store), before);
  assert.equal(await migrateR2(db, false), 1);
  corruptRead = true;
  await assert.rejects(migrateR2(db, true), /verification failed/);
@@ -112,6 +115,7 @@ test('R2 preserves private assets, version history and quota across migration an
  assert.equal(await migrateR2(db, true), 1);
  assert.equal(await db.collection('uploadFiles.chunks').countDocuments(), 0);
  assert.equal(objects.size, 8);
+ assert.deepEqual(await storageUsage(store), before.quota);
  await db.collection('organizationStorage').deleteMany({});
  assert.deepEqual(await storageBreakdown(store), before);
  assert.deepEqual((await store.screenshot(id, 1))?.bytes, png);

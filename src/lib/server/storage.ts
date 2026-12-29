@@ -56,7 +56,9 @@ async function assets({ db, organizationId }: Workspace) {
   db.collection('uploadFiles.files').aggregate<Amount & { _id: string }>([
    { $match: { 'metadata.organizationId': organizationId, length: { $type: 'number' } } },
    { $lookup: { from: 'uploads', localField: '_id', foreignField: '_id', as: 'upload',
-    pipeline: [{ $match: { organizationId } }, { $project: { type: 1 } }] } },
+    pipeline: [{ $match: { organizationId } }, { $project: { type: 1, retiredGridfsId: 1 } }] } },
+   // A migrated upload is already counted above, even if cleanup was interrupted.
+   { $match: { 'upload.retiredGridfsId': { $exists: false } } },
    { $group: { _id: { $first: '$upload.type' }, count: { $sum: 1 }, bytes: { $sum: '$length' } } }
   ]).toArray(),
   binary('commentImages', 'bytes'), binary('reports', 'screenshot'), binary('screenshotHistory', 'screenshot')
