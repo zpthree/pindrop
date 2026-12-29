@@ -175,7 +175,8 @@ export function createMcpServer({ apiKey, store, user }: Access, portal: string)
     title: z.string().trim().min(1).max(200).describe('A short issue title for the team.'),
     summary: z.string().trim().min(1).max(10000).describe('Team-facing summary with findings and open questions. Exclude secrets and transcripts.'),
     page: z.string().trim().max(2048).optional().describe('Affected page URL if known. Required as an HTTP(S) URL when setting pin; otherwise defaults to the issue URL.'),
-    dueDate: z.iso.date().optional().describe('Optional issue due date (YYYY-MM-DD).'),
+    dueDate: z.iso.date().refine(value => !value.startsWith('0000-'), 'Year must be at least 0001.')
+     .optional().describe('Optional issue due date (YYYY-MM-DD).'),
     environment: z.string().trim().min(1).max(80).optional().describe('Affected environment, for example staging or production.'),
     pin: pagePin.optional(),
     screenshot: screenshot.optional(),

@@ -6,8 +6,18 @@ import {MongoClient} from 'mongodb';
 import {spawn} from 'node:child_process';
 import {Store} from '../src/lib/server/store.js';
 import {billingDestination,loginDestination} from '../src/lib/app/api.js';
+import {load as redirectInbox} from '../src/routes/inbox/[[id]]/+page.server.js';
 
 const siteOrigin='https://site.example.test';
+
+test('legacy inbox redirects keep encoded dot segments under /issues',()=>{
+ // URL and fetch normalize dot segments before routing. Exercise the decoded route params directly.
+ for(const segment of ['%2e','%2e%2e']){
+  const url=new URL('/inbox/'+segment+'?status=open',siteOrigin);
+  const event={params:{id:decodeURIComponent(segment)},url} as Parameters<typeof redirectInbox>[0];
+  assert.throws(()=>redirectInbox(event),{status:308,location:'/issues?status=open'});
+ }
+});
 
 test('billing returns to the requested workspace page without looping through onboarding',()=>{
  const path='/issues?project=test&page=2';
@@ -238,7 +248,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
     assert.ok(!/<h1[^>]*>Issues<\/h1>/.test(html),'detail route does not render the Issues page header');
     assert.ok(!html.includes('Back to issues'));
     assert.match(html,/<h1[^>]*>A linked observation<\/h1>[\s\S]*?Reproduce on mobile[\s\S]*?class="location-block[\s\S]*?alt="Captured viewport"[\s\S]*?Reported by/);
-    assert.match(html,/type="date"[^>]*value="2028-02-29"/);
+    assert.match(html,/type="date"[^>]*min="0001-01-01"[^>]*max="9999-12-31"[^>]*value="2028-02-29"/);
     const conversation=html.split('id="conversation"')[1].split('</section>')[0];
     assert.match(conversation.replace(/<[^>]*>/g,''),/Assigned to[\s\S]*Sam Lee[\s\S]*Thread starter[\s\S]*Changed status from Open to In progress/);
     assert.ok(conversation.includes('<strong>First response</strong>'));

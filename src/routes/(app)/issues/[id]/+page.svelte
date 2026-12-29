@@ -47,6 +47,10 @@
  const action = createFormAction();
 
  $: selected = data.detail.report;
+ $: profileBase = data.detail.profileBase;
+ $: canonicalOrigin = typeof profileBase === 'string' && /^https?:\/\//i.test(profileBase) && URL.canParse(profileBase)
+  ? new URL(profileBase).origin
+  : $pageUrl.origin;
  $: parentProof = data.detail.parentProof || null;
  $: fileFeedback = selected.fileFeedback || null;
  $: uploadId = fileFeedback?.source === 'upload' ? fileFeedback.fileId : proofUploadId(selected.page, $pageUrl.origin);
@@ -137,6 +141,10 @@
 
  function changeDueDate(input: HTMLInputElement) {
   const previous = selected.dueDate ?? '';
+  if ($action.busy) {
+   input.value = previous;
+   return;
+  }
   if (input.value === previous || !input.validity.valid) return;
   void action.run(async () => {
    try { await update({ dueDate: input.value || null }); }
@@ -408,7 +416,7 @@
 
      <label>
       Due date
-      <input type="date" max="9999-12-31" value={selected.dueDate ?? ''}
+      <input type="date" min="0001-01-01" max="9999-12-31" value={selected.dueDate ?? ''}
        disabled={$action.busy || data.detail.guest} onchange={(event) => changeDueDate(event.currentTarget)} />
      </label>
 
@@ -507,7 +515,7 @@
     </div>
 
     {#if !data.detail.guest}
-     <AgentInstructions issueUrl={$pageUrl.origin + issuesUrl(selected._id)} />
+     <AgentInstructions issueUrl={canonicalOrigin + issuesUrl(selected._id)} />
     {/if}
 
     {#if selected.externalUrl || selected.pdfPin || selected.pin || (selected.metadata && Object.keys(selected.metadata).length)}

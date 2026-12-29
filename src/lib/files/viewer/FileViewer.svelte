@@ -274,6 +274,7 @@
  $: selectedReport = selectedSummary
   ? reportRecordFor(selectedSummary, detailsById)
   : detailsById[selectedId]?.report ?? null;
+ $: canEditReport = !user?.guest;
  $: assignableUsers = users.filter((u) => !u.reviewer);
  $: activeMemberIds = new Set(assignableUsers.filter((u) => !u.guest).map((u) => u._id));
 
@@ -905,7 +906,7 @@
    title: title.trim(),
    description: description.trim(),
    environment: 'files',
-   ...(dueDate ? { dueDate } : {}),
+   ...(canEditReport && dueDate ? { dueDate } : {}),
    clientMutationId,
    ...(screenshot ? { screenshot, screenshotPin } : {}),
    fileFeedback
@@ -1757,7 +1758,9 @@
        Details
        <textarea bind:value={description} rows="4" maxlength="10000" disabled={busy}></textarea>
       </label>
-      <label>Due date (optional)<input type="date" max="9999-12-31" bind:value={dueDate} disabled={busy} /></label>
+      {#if canEditReport}
+       <label>Due date (optional)<input type="date" min="0001-01-01" max="9999-12-31" bind:value={dueDate} disabled={busy} /></label>
+      {/if}
       <div class="form-actions">
        <button type="submit" disabled={busy || !title.trim()}>{busy ? 'Saving…' : 'Save issue'}</button>
        <button type="button" class="secondary" disabled={busy} onclick={() => (draft = null)}>Cancel</button>
@@ -1845,7 +1848,6 @@
       {@const repResolveBlocked = Boolean(repBlockReason)}
       {@const repCommentCount = commentCountFor(report, detailsById)}
       {@const firstAssignee = repAssigneeIds.length ? userById(repAssigneeIds[0]) : null}
-      {@const canEditReport = !user?.guest}
 
       <article class="entry" class:picked={isExpanded} data-report-id={report._id}>
        <div class="entry-head" class:stuck={isExpanded && headerStuck}>
@@ -1907,7 +1909,7 @@
         <div class="crop" class:ready={readyOverflowId === report._id || showAssigneesForId === report._id}>
          <div class="pane">
           {#if rec.dueDate}
-           <small>Due <time datetime={rec.dueDate}>{formatDueDate(rec.dueDate)}</time></small>
+           <small class="pane-due">Due <time datetime={rec.dueDate}>{formatDueDate(rec.dueDate)}</time></small>
           {/if}
           {#if isExpanded && revision && !onCurrentFile}
            <a
@@ -3222,6 +3224,13 @@
  }
  .entry.picked .pane {
   transform: none;
+ }
+ .pane-due {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fn-muted);
  }
  .toolbar {
   position: relative;

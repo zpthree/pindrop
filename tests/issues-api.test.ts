@@ -21,6 +21,15 @@ test('oversized streamed requests cancel the source even when cancellation fails
  assert.equal(body.locked,false);
 });
 
+test('only the issue patch schema describes clearing a due date',()=>{
+ const {components,paths}=openApiSpec('http://localhost');
+ const patch=paths['/issues/{id}'].patch.requestBody.content['application/json'].schema;
+ assert.match(patch.properties.dueDate.description,/Set to null to clear/);
+ for(const schema of [components.schemas.CreateIssueRequest,components.schemas.Issue]){
+  assert.doesNotMatch(schema.properties.dueDate.description,/clear/i);
+ }
+});
+
 test('API key policy helpers validate scopes, expiry, URLs, metadata, and auth headers',()=>{
  const pdfPin={x:.2,y:.4,pageNumber:3,documentId:'a'.repeat(64)};
  assert.deepEqual(serializeIssue({_id:'1',pdfPin},'http://localhost').pdfPin,pdfPin);

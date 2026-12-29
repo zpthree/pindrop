@@ -48,7 +48,7 @@
   <small id="feedback-url-hint">Local files can use file:/// URLs.</small>
   <label>Environment<input bind:value={environment} required maxlength="80" /></label>
   <label>Description<textarea bind:value={description} maxlength="10000" placeholder="What happened? What did you expect?"></textarea></label>
-  <label>Due date (optional)<input type="date" max="9999-12-31" bind:value={dueDate} /></label>
+  <label>Due date (optional)<input type="date" min="0001-01-01" max="9999-12-31" bind:value={dueDate} /></label>
   {#if !proofId}
    <label class="visitor-toggle">
     <input type="checkbox" bind:checked={separateIssue} />

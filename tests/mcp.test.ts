@@ -164,6 +164,9 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  await denied(read, 'create_issue', summary);
  await denied(write, 'create_issue', { ...summary, projectId: other });
  await denied(write, 'create_issue', { ...summary, summary: ' ' });
+ for (const dueDate of ['2027-02-29', '0000-01-01']) {
+  await denied(write, 'create_issue', { ...summary, dueDate }, /dueDate/);
+ }
  await denied(all, 'create_issue', summary);
  const created = await call(write, 'create_issue', summary);
  const issue = created.url;
@@ -171,12 +174,18 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.deepEqual(await call(write, 'create_issue', summary), { ...created, created: false });
  assert.equal(await store.reportCount(), 1);
  await denied(write, 'get_issue', { issue });
- const portal = await fetch(issue, { headers: session });
+ const alias = new URL(issue);
+ alias.hostname = 'localhost';
+ const portal = await fetch(alias, { headers: session });
  assert.equal(portal.status, 200);
  const html = await portal.text();
  assert.ok(html.includes(summary.summary));
  assert.match(html, /Copy agent instructions/);
  assert.match(html, /Preview instructions/);
+ const prompt = html.match(/<textarea[^>]*id="agent-instructions"[^>]*>([\s\S]*?)<\/textarea>/)?.[1];
+ assert.ok(prompt, 'issue page renders the agent instructions preview');
+ assert.ok(prompt.includes('get_issue with ' + JSON.stringify({ issue })), 'agent instructions use APP_ORIGIN on an alias');
+ assert.ok(!prompt.includes(alias.href));
  assert.ok(html.includes('href="/settings/mcp-access"'));
  const legacy = await call(read, 'get_issue', { issue: origin + '/inbox/' + created.id });
  assert.equal(legacy.issue.url, issue);
