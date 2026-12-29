@@ -1345,6 +1345,16 @@ export class Store {
  async reportCount(){
   return this.db.collection('reports').countDocuments(this.scope);
  }
+ async openReportCount(params?:URLSearchParams){
+  const scoped=new URLSearchParams(params);
+  const status=scoped.get('status');
+  if(status==='resolved'){
+   reportFilter(scoped);
+   return 0;
+  }
+  if(!status||status==='all')scoped.set('status','unresolved');
+  return this.db.collection('reports').countDocuments({...reportFilter(scoped),...this.scope});
+ }
  async reportPage(scoped:URLSearchParams){
   const offset=Number(scoped.get('offset')||0);
   if(!Number.isSafeInteger(offset)||offset<0||offset>100_000)throw new Problem(400,'Invalid offset');
