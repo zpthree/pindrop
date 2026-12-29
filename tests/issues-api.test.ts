@@ -207,7 +207,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.deepEqual(createdBody.issue.assigneeIds,[String(member.user._id)]);
   assert.deepEqual(createdBody.issue.metadata,{plan:'pro',retries:2,enterprise:false});
   assert.equal(createdBody.issue.hasScreenshot,true);
-  assert.equal(createdBody.issue.url,origin+'/inbox/'+createdBody.issue.id);
+  assert.equal(createdBody.issue.url,origin+'/issues/'+createdBody.issue.id);
 
   // Idempotent retry returns 200 and the existing issue without duplicating.
   const duplicateRes=await fetch(origin+'/api/v1/issues',{
@@ -315,7 +315,7 @@ test('external /api/v1 ingests feedback as issues with scoped API keys, idempote
   assert.ok(last.editedAt);
 
   // Created issue and API access page render properly in the portal UI.
-  const portalDetail=await fetch(origin+'/inbox/'+createdBody.issue.id,{headers:{Cookie:'feedback_session='+admin.token}});
+  const portalDetail=await fetch(origin+'/issues/'+createdBody.issue.id,{headers:{Cookie:'feedback_session='+admin.token}});
   assert.equal(portalDetail.status,200);
   const detailHtml=await portalDetail.text();
   assert.ok(detailHtml.includes('Billing page throws 500'));

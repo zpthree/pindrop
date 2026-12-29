@@ -97,7 +97,7 @@ export async function sendNotificationEmail(email:string, appName:string, freque
  const entries = items.map(item => ({
   label: item.kind === 'mention' ? 'You were mentioned in a comment' : item.kind === 'newIssue' ? 'New issue' : 'You were assigned feedback',
   title: item.reportTitle,
-  link: origin + '/inbox/' + encodeURIComponent(item.reportId) + (item.commentId ? '?comment=' + encodeURIComponent(item.commentId) + '#comment-' + encodeURIComponent(item.commentId) : '')
+  link: origin + '/issues/' + encodeURIComponent(item.reportId) + (item.commentId ? '?comment=' + encodeURIComponent(item.commentId) + '#comment-' + encodeURIComponent(item.commentId) : '')
  }));
  const title = frequency === 'live' ? entries[0].label : (frequency === 'hourly' ? 'Hourly' : 'Daily') + ' digest';
  const subject = brand + ' · ' + title + (frequency === 'live' ? '' : ' (' + count + ')');

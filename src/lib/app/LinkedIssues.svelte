@@ -3,7 +3,7 @@
  import UserAvatar from '#lib/UserAvatar.svelte';
  import FormMessages from './FormMessages.svelte';
  import StatusBadge from './StatusBadge.svelte';
- import { inboxUrl } from './api.ts';
+ import { issuesUrl } from './api.ts';
  import { assigneeIds, formatDate, pendingApproverIds } from './feedback.ts';
 
  type Item = Record<string, any>;
@@ -34,7 +34,7 @@
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   if (window.getSelection()?.toString()) return;
   if ((event.target as HTMLElement | null)?.closest('a,button')) return;
-  void goto(inboxUrl(id));
+  void goto(issuesUrl(id));
  }
 </script>
 
@@ -131,7 +131,7 @@
      </button>
      <div class="li-body">
       <div class="li-top">
-       <a class="li-link" href={inboxUrl(issue._id)}>{issue.title}</a>
+       <a class="li-link" href={issuesUrl(issue._id)}>{issue.title}</a>
        <StatusBadge status={issue.status} />
       </div>
       <div class="li-footer">

@@ -1,6 +1,6 @@
 <script lang="ts">
  import { goto } from '$app/navigation';
- import { api, inboxUrl } from './api';
+ import { api, issuesUrl } from './api';
  import { createFormAction } from './action';
  import type { Project } from './feedback';
  import FeedbackDialog from './FeedbackDialog.svelte';
@@ -29,7 +29,7 @@
   if (onCreated) {
    onCreated(created);
   } else {
-   await goto(inboxUrl(created._id, search), { refreshAll: true });
+   await goto(issuesUrl(created._id, search), { refreshAll: true });
    onClose();
   }
  }

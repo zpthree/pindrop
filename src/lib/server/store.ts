@@ -709,7 +709,7 @@ export class Store {
   const portal=new URL(process.env.APP_ORIGIN||'http://localhost:5173').origin;
   // Stored pages are canonical URLs. Match the whole authority before limiting results.
   const prefix=origin.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-  const page=new RegExp('^'+prefix+'/'+(origin===portal?'(?!(?:inbox|files)(?:/|\\?|$))':''));
+  const page=new RegExp('^'+prefix+'/'+(origin===portal?'(?!(?:issues|inbox|files)(?:/|\\?|$))':''));
   return {
    organizationId:project.organizationId,projectId,page,fileFeedback:{$exists:false},
    apiSubmitted:{$ne:true},proofId:null,environment:{$nin:['api','review']},status:{$ne:'resolved'},
@@ -1251,7 +1251,7 @@ export class Store {
   }
   const rawPage=input.page!==undefined&&input.page!==null&&input.page!==''?input.page:(input.url!==undefined&&input.url!==null&&input.url!==''?input.url:undefined);
   const reportId=new ObjectId();
-  const page=canonicalPage(rawPage??new URL('/inbox/'+reportId,process.env.APP_ORIGIN||'http://localhost:5173').href);
+  const page=canonicalPage(rawPage??new URL('/issues/'+reportId,process.env.APP_ORIGIN||'http://localhost:5173').href);
   const environment=input.environment!==undefined&&input.environment!==null&&input.environment!==''?textInput(input.environment,'environment',80):'api';
   const source=input.source!==undefined&&input.source!==null&&input.source!==''?textInput(input.source,'source',60):undefined;
   const externalUrl=optionalExternalUrl(input.externalUrl);

@@ -10,7 +10,7 @@
  import { toStore } from 'svelte/store';
  import {goto, invalidate} from '$app/navigation';
  import {searchSelect} from '#lib/search-select.ts';
- import {api, inboxUrl} from '#lib/app/api.ts';
+ import {api, issuesUrl} from '#lib/app/api.ts';
  import NewFeedback from '#lib/app/NewFeedback.svelte';
 
  const pageUrl = toStore(() => page.url);
@@ -39,7 +39,7 @@
    const params=filterParams(next);
    await api('me/feedback-view',params.size?'PATCH':'DELETE',params.size?next:{});
    ({projectId,status,assigneeId,q:query}=next);
-   const target=inboxUrl('',params.toString());
+   const target=issuesUrl('',params.toString());
    if($pageUrl.pathname+$pageUrl.search===target){
     await Promise.all([invalidate('app:session'),invalidate('app:reports')]);
    }else{
@@ -80,7 +80,7 @@
  >
   {#if projects.length}
    <button onclick={() => showNew = true}>New feedback</button>
-   {#if !data.filters.status}<a class="secondary" href={inboxUrl('', resolvedSearch)}>Show done</a>{/if}
+   {#if !data.filters.status}<a class="secondary" href={issuesUrl('', resolvedSearch)}>Show done</a>{/if}
   {:else}
    <button onclick={() => goto('/projects')}>View projects</button>
   {/if}

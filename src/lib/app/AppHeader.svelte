@@ -14,14 +14,14 @@
 <header class="app-topbar dashed-divider">
  <div class="bar-inner">
   <div class="topbar-brand">
-   <a href={onboarding ? '/organizations' : '/inbox'} class="brand-link" aria-label={branding.appName + ' home'}>
+   <a href={onboarding ? '/organizations' : '/issues'} class="brand-link" aria-label={branding.appName + ' home'}>
     <BrandMark {branding} size="sm" />
    </a>
   </div>
 
   {#if !onboarding}
    <nav class="primary-nav" aria-label="Primary navigation">
-    <a href="/inbox" class:active={view === 'feedback'} aria-current={isFeedbackList ? 'page' : undefined}>
+    <a href="/issues" class:active={view === 'feedback'} aria-current={isFeedbackList ? 'page' : undefined}>
      <span>All feedback</span>
      <b class="nav-count">{feedbackTotal}</b>
     </a>

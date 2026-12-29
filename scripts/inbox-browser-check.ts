@@ -30,7 +30,7 @@ try {
  }
  assert.ok(ready,'app readiness timeout');
  browser=await chromium.launch({headless:true,args:['--no-sandbox']});const context=await browser.newContext();await context.addCookies([{name:'feedback_session',value:auth.token,url:origin}]);const page=await context.newPage();page.on('pageerror',(e:Error)=>console.log('BROWSER ERROR',e.message));
- await page.goto(origin+'/inbox');await page.locator('.report-row').first().waitFor();
+ await page.goto(origin+'/issues');await page.locator('.report-row').first().waitFor();
  assert.deepEqual(new Set(await page.locator('.report-row b').allTextContents()),new Set(['Open Alpha','Open Beta']));
  await page.locator('button.fn-select[aria-label="Project filter"]').waitFor();
  assert.match(await page.locator('h1').evaluate((element:Element) => getComputedStyle(element).fontFamily), /Rubik/);
@@ -92,8 +92,8 @@ try {
  await page.locator('button.fn-select[aria-label="Status filter"]').click();await page.getByRole('option',{name:'All statuses',exact:true}).click();
  await page.getByRole('button',{name:'Save filter',exact:true}).click();await page.waitForTimeout(500);
  assert.deepEqual(new Set(await page.locator('.report-row b').allTextContents()),new Set(['Open Alpha','Resolved Alpha','Open Beta']));
- // Navigating back to /inbox remembers the saved view from the user's profile.
- await page.goto(origin+'/inbox');await page.locator('.report-row').first().waitFor();
+ // Navigating back to /issues remembers the saved view from the user's profile.
+ await page.goto(origin+'/issues');await page.locator('.report-row').first().waitFor();
  assert.deepEqual(new Set(await page.locator('.report-row b').allTextContents()),new Set(['Open Alpha','Resolved Alpha','Open Beta']));
  await page.locator('button.fn-select[aria-label="Status filter"]').click();await page.getByRole('option',{name:'Done',exact:true}).click();
 
@@ -186,7 +186,7 @@ try {
  const former='0123456789abcdef01234567';
  await store.db.collection('reports').updateOne({_id:issue._id},{$set:{assigneeId:former,assigneeIds:[former]}});
  const comment=await store.addComment(auth.user,String(issue._id),'Original comment');
- await page.goto(origin+'/inbox/'+issue._id,{waitUntil:'networkidle'});
+ await page.goto(origin+'/issues/'+issue._id,{waitUntil:'networkidle'});
  await page.getByRole('button',{name:'Open screenshot'}).click({position:{x:30,y:25}});
  const expanded=page.getByRole('dialog',{name:'Screenshot'});
  await expanded.getByRole('button',{name:'Full size'}).click();

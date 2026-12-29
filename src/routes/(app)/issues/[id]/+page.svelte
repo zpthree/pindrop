@@ -20,7 +20,7 @@
  import { searchSelect } from '#lib/search-select.ts';
  import ScreenshotPreview from '#lib/ScreenshotPreview.svelte';
  import { proofUploadId } from '#lib/app/proof-pages.ts';
- import { api, inboxUrl, threadSearch } from '#lib/app/api.ts';
+ import { api, issuesUrl, threadSearch } from '#lib/app/api.ts';
  import { fileViewerUrl, formatTimestamp } from '#lib/file-feedback.ts';
 
  const ask = useConfirmation();
@@ -188,7 +188,7 @@
   const posted = await api('reports/' + id + '/comments', 'POST', { body, replyToId, action: commentAction });
   if (id !== selected._id) return;
   if (offset > 0 && !replyToId) {
-   await goto(inboxUrl(id, threadSearch($pageUrl.search)) + '#conversation', { invalidate: ['app:detail'] });
+   await goto(issuesUrl(id, threadSearch($pageUrl.search)) + '#conversation', { invalidate: ['app:detail'] });
   } else {
    await invalidate('app:detail');
   }
@@ -373,7 +373,7 @@
     <section id="conversation" aria-labelledby="activity-heading">
      <h2 class="section-heading" id="activity-heading">Issue activity</h2>
      {#if data.detail.hasOlderActivity}
-      <a href={inboxUrl(selected._id,threadSearch($pageUrl.search,offset+limit))+'#conversation'}>Older activity</a>
+      <a href={issuesUrl(selected._id,threadSearch($pageUrl.search,offset+limit))+'#conversation'}>Older activity</a>
      {:else if data.detail.activityTruncated}
       <p>Older activity is outside the display limit for this issue.</p>
      {/if}
@@ -505,7 +505,7 @@
       <p class="muted">Add the first comment to this issue.</p>
      {/each}
      {#if offset>0}
-      <a href={inboxUrl(selected._id,threadSearch($pageUrl.search,offset-limit))+'#conversation'}>Newer activity</a>
+      <a href={issuesUrl(selected._id,threadSearch($pageUrl.search,offset-limit))+'#conversation'}>Newer activity</a>
      {/if}
      <CommentComposer {reportId} {mentionable}
       allowApproval={myApprovalRequired && !myApproval && selected.status !== 'resolved'}

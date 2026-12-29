@@ -68,9 +68,9 @@ const viewport = z.strictObject({
 function issueId(ref: string, portal: string) {
  if (/^[a-f0-9]{24}$/.test(ref)) return ref;
  const url = URL.canParse(ref) ? new URL(ref) : null;
- const match = url?.pathname.match(/^\/inbox\/([a-f0-9]{24})\/?$/);
+ const match = url?.pathname.match(/^\/(?:issues|inbox)\/([a-f0-9]{24})\/?$/);
  if (!match || url?.origin !== portal || url.username || url.password) {
-  throw new Problem(400, `Provide a pindrop issue ID or a link from ${portal}/inbox/.`);
+  throw new Problem(400, `Provide a pindrop issue ID or a link from ${portal}/issues/.`);
  }
  return match[1];
 }
@@ -204,7 +204,7 @@ export function createMcpServer({ apiKey, store, user }: Access, portal: string)
     externalUrl: conversationUrl, externalId: idempotencyKey && 'mcp:' + idempotencyKey
    });
    const id = String(report._id);
-   const appUrl = `${portal}/inbox/${id}`;
+   const appUrl = `${portal}/issues/${id}`;
    return result({ created, id, appUrl, url: appUrl });
   }));
 
@@ -227,7 +227,7 @@ export function createMcpServer({ apiKey, store, user }: Access, portal: string)
     ...(shotPin !== undefined ? { screenshotPin: clampPin(shotPin) } : {}),
     ...(captureViewport !== undefined ? { viewport: captureViewport } : {})
    });
-   const appUrl = `${portal}/inbox/${id}`;
+   const appUrl = `${portal}/issues/${id}`;
    return result({ created: saved.created, issueId: id, version: saved.version, appUrl, url: appUrl });
   }));
 
@@ -238,7 +238,7 @@ export function createMcpServer({ apiKey, store, user }: Access, portal: string)
    await store.rate('mcp-write:' + apiKey._id, 120, 60e3);
    const id = issueId(issue, portal);
    const comment = await store.addExternalComment(apiKey, user, id, { body });
-   const appUrl = `${portal}/inbox/${id}#conversation`;
+   const appUrl = `${portal}/issues/${id}#conversation`;
    return result({ commentId: String(comment._id), issueId: id, appUrl, url: appUrl });
   }));
  }

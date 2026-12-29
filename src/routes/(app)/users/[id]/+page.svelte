@@ -3,7 +3,7 @@
  import FeedbackTable from '#lib/app/FeedbackTable.svelte';
  import FormMessages from '#lib/app/FormMessages.svelte';
  import GuestNameForm from '#lib/app/GuestNameForm.svelte';
- import { inboxUrl } from '#lib/app/api.ts';
+ import { issuesUrl } from '#lib/app/api.ts';
  import { guestRenameLabel } from '#lib/app/feedback.ts';
  import UserAvatar from '#lib/UserAvatar.svelte';
  export let data;
@@ -48,7 +48,7 @@
   <small>{person.guest?'Visitor':person.role==='admin'?'Workspace admin':'Member'} · {projects.length} projects · {total} feedback</small>
  </div>
 </section>
-<section class="profile-projects"><h2>Projects</h2><div class="project-list">{#each projects as project}<a href={inboxUrl('',new URLSearchParams({projectId:project._id}).toString())}><b>{project.name}</b><small>{project.feedbackCount} feedback involving {person.name||'this person'}</small></a>{:else}<p>No project participation yet.</p>{/each}</div></section>
+<section class="profile-projects"><h2>Projects</h2><div class="project-list">{#each projects as project}<a href={issuesUrl('',new URLSearchParams({projectId:project._id}).toString())}><b>{project.name}</b><small>{project.feedbackCount} feedback involving {person.name||'this person'}</small></a>{:else}<p>No project participation yet.</p>{/each}</div></section>
 <section><h2>Feedback <span class="muted">{total}</span></h2><p class="muted">Reported, assigned, commented on, or tagged in.</p>
  {#if feedback.length}
   <FeedbackTable reports={feedback} {projects} users={data.users} />

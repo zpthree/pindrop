@@ -31,7 +31,7 @@ try {
  }
  assert.ok(ready,'app readiness timeout');
  console.log('Browser start');browser=await chromium.launch({headless:true,args:['--no-sandbox']});const context=await browser.newContext();await context.addCookies([{name:'feedback_session',value:auth.token,url:origin}]);const page=await context.newPage();page.on('pageerror',(e:Error)=>console.log('BROWSER ERROR',e.message));
- await page.goto(origin+'/inbox');await page.locator('.report-row').first().waitFor();
+ await page.goto(origin+'/issues');await page.locator('.report-row').first().waitFor();
  await page.locator('button.fn-select').first().waitFor();console.log('Inbox ready');await page.getByRole('button',{name:'Request review',exact:true}).click();
  const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=','base64');
  // An 8×8 solid red JPEG 2000 image. A blank canvas would still pass a page-count check.
@@ -98,7 +98,7 @@ endobj
  const source=new URL(await reviewPage.getByRole('link',{name:'Open original file'}).getAttribute('href'),origin).pathname+new URL(reviewPage.url()).search;const response=await reviewer.request.get(origin+source);assert.equal(response.status(),200);assert.equal(response.headers()['content-type'],'application/pdf');assert.deepEqual(await response.body(),pdf);
 
  assert.equal(await reviewPage.getByLabel('Email',{exact:true}).inputValue(),'reviewer@example.test');await reviewPage.getByLabel('Add as a separate issue').check();await reviewPage.getByLabel('Summary',{exact:true}).fill('PDF browser review');await reviewPage.getByRole('button',{name:'Send feedback',exact:true}).click();await reviewPage.getByText('Your feedback has been sent to the team.',{exact:true}).waitFor();
- await page.goto(origin+'/inbox');await page.getByText('Image browser review',{exact:true}).waitFor();await page.getByText('PDF browser review',{exact:true}).waitFor();
+ await page.goto(origin+'/issues');await page.getByText('Image browser review',{exact:true}).waitFor();await page.getByText('PDF browser review',{exact:true}).waitFor();
  await page.goto(origin+'/settings/reviews',{waitUntil:'networkidle'});
  const guideRow=page.locator('.settings-list-row').filter({hasText:'Brochure.pdf'});
  assert.match(await guideRow.innerText(),/Created .*Homepage concept \(Design.png\)/);
@@ -158,7 +158,7 @@ trailer<</Root 1 0 R>>
  });
  assert.deepEqual(pixel,[0,255,0,255]);
  const inbox=await context.newPage();
- await inbox.goto(origin+'/inbox/'+report._id);
+ await inbox.goto(origin+'/issues/'+report._id);
  await inbox.getByText('Revision 1 of 3',{exact:true}).waitFor();
  await inbox.getByText(/Revision 3 · Page 42 ·/).waitFor();
  await inbox.close();

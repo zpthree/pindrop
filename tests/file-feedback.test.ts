@@ -24,7 +24,7 @@ test('file viewer URLs, media classification, and normalized pin validation', ()
  assert.equal(fileViewerUrl('b'.repeat(24), { pinId: 'c'.repeat(24) }), `/files/${'b'.repeat(24)}?pin=${'c'.repeat(24)}`);
  assert.equal(fileViewerUrl('b'.repeat(24), { source: 'upload', pinId: 'c'.repeat(24), proofId: 'd'.repeat(24) }), `/files/${'b'.repeat(24)}?pin=${'c'.repeat(24)}&proofId=${'d'.repeat(24)}`);
  assert.equal(loginDestination('/files/' + 'a'.repeat(24)), '/files/' + 'a'.repeat(24));
- assert.equal(loginDestination('/folders?projectId=' + 'a'.repeat(24)), '/inbox');
+ assert.equal(loginDestination('/folders?projectId=' + 'a'.repeat(24)), '/issues');
 
  for (const name of ['notes.constructor', 'file.__proto__']) {
   assert.equal(inferMimeType(name, 'malformed'), 'application/octet-stream');
@@ -228,7 +228,7 @@ test('HTTP and SSR routes serve uploaded file viewer, spatial pins, revisions, a
   assert.ok(!uploadViewerHtml.includes('aria-label="PDF controls"'));
 
   // Inbox detail for uploaded file issue deep-links directly into /files/:id?pin=...
-  const uploadInboxHtml = await (await fetch(origin + `/inbox/${uploadPin._id}`, { headers: { Cookie: headers.Cookie } })).text();
+  const uploadInboxHtml = await (await fetch(origin + `/issues/${uploadPin._id}`, { headers: { Cookie: headers.Cookie } })).text();
   assert.ok(uploadInboxHtml.includes('Open in file viewer'));
   assert.ok(uploadInboxHtml.includes(`/files/${uploadedPdf.id}?pin=${uploadPin._id}`));
 
@@ -343,7 +343,7 @@ test('HTTP and SSR routes serve uploaded file viewer, spatial pins, revisions, a
   assert.equal(pinV2.fileFeedback.revisionNumber, 2);
   assert.equal(pinV2.fileFeedback.relativePath, 'Estimate [v2].png');
   assert.match(thread(await viewer(uploadedPdf.page), pinV2._id), /New artwork pin[\s\S]*Revision 2/);
-  const originalIssue = await (await fetch(origin + '/inbox/' + uploadPin._id, { headers })).text();
+  const originalIssue = await (await fetch(origin + '/issues/' + uploadPin._id, { headers })).text();
   assert.match(originalIssue, /Revision 1 of 2/);
   const revisedProofHtml = await (await fetch(origin + '/proofs/' + uploadProof._id, { headers })).text();
   assert.match(revisedProofHtml, /3 open issues/);
@@ -370,7 +370,7 @@ test('HTTP and SSR routes serve uploaded file viewer, spatial pins, revisions, a
   const saved = await fromRevision.json();
   assert.deepEqual(saved.screenshotSource, { fileId: existing.id, revisionNumber: 3 });
   assert.equal(saved.screenshotPin, null);
-  const updatedInbox = await (await fetch(origin + '/inbox/' + uploadPin._id, { headers })).text();
+  const updatedInbox = await (await fetch(origin + '/issues/' + uploadPin._id, { headers })).text();
   assert.match(updatedInbox, /Revision 1 of 3/);
   assert.match(updatedInbox, /Revision 3 · /);
  } finally {

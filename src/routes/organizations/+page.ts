@@ -10,6 +10,6 @@ export const load: PageLoad = async ({ fetch, url, setHeaders }) => {
  const requested = url.searchParams.get('next');
  const destination = loginDestination(requested);
  const next = requested && !destination.startsWith('/organizations') ? destination : null;
- if (active) redirect(303, next ?? (active.role === 'admin' ? '/settings/organization' : '/inbox'));
+ if (active) redirect(303, next ?? (active.role === 'admin' ? '/settings/organization' : '/issues'));
  return { canCreate: !!canCreate, email: email as string, invitations: invitations as Invitation[], next };
 };

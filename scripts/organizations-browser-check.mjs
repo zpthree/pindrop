@@ -150,7 +150,7 @@ try {
  await click('Send sign-in code');
  await page.getByLabel('Email code').waitFor();
  await page.goto(messages.at(-1).Text.split('\n')[1]);
- await page.waitForURL(origin+'/inbox');
+ await page.waitForURL(origin+'/issues');
  await page.waitForLoadState('networkidle');
  await checkDivider('header.app-topbar');
  const session = async () => (await context.cookies(origin)).find(cookie=>cookie.name==='feedback_session')?.value;
@@ -186,7 +186,7 @@ try {
  await write('visitor-feedback/'+project._id,{title:'Guest note',page:'https://fixture.test/',email:'guest@example.test'});
  const issue=await write('reports',{projectId:project._id,title:'Test mentions',page:'https://fixture.test/',environment:'production'});
  await page.setViewportSize({width:390,height:800});
- await page.goto(origin+'/inbox/'+issue._id,{waitUntil:'networkidle'});
+ await page.goto(origin+'/issues/'+issue._id,{waitUntil:'networkidle'});
  const composer=page.getByPlaceholder('Add a comment…');
  await composer.fill('Please check the comments @');
  const menu=page.locator('.mention-menu:popover-open');
@@ -242,7 +242,7 @@ try {
  await editor.locator('.preview a.mention').filter({hasText:labels[0]}).waitFor();
  await editor.getByRole('button',{name:'Cancel'}).click();
  await page.setViewportSize({width:1280,height:900});
- await page.goto(origin+'/inbox',{waitUntil:'networkidle'});
+ await page.goto(origin+'/issues',{waitUntil:'networkidle'});
  const rows=page.locator('.report-row');
  const tooltip=page.locator('.url-tooltip:popover-open');
  await rows.nth(1).locator('.report-link').focus();
@@ -259,7 +259,7 @@ try {
  await rows.nth(1).locator('.report-meta').hover();
  assert.equal(await tooltip.count(),1);
  await rows.nth(1).locator('.url-tooltip').click();
- assert.equal(page.url(),origin+'/inbox');
+ assert.equal(page.url(),origin+'/issues');
  await page.keyboard.press('Escape');
  const resource=new URL('/mcp',origin);
  const {authorizationServerMetadata:metadata}=await discoverOAuthServerInfo(resource);
@@ -273,7 +273,7 @@ try {
  await page.getByRole('combobox',{name:'Search Project',exact:true}).fill('Mention fixture');
  await page.getByRole('option',{name:'Mention fixture'}).click();
  assert.equal(await page.locator('select[name=projectId]').inputValue(),project._id);
- await page.goto(origin+'/inbox',{waitUntil:'networkidle'});
+ await page.goto(origin+'/issues',{waitUntil:'networkidle'});
  await page.emulateMedia({colorScheme:'dark'});
  await checkAppHeader();
  await page.emulateMedia({colorScheme:'light'});
@@ -364,11 +364,11 @@ try {
  await page.reload({waitUntil:'networkidle'});
  assert.equal(await page.locator('#brand-color-hex').inputValue(),'#059669');
  await page.getByRole('link',{name:'Studio feedback home'}).click();
- await page.waitForURL(origin+'/inbox');
+ await page.waitForURL(origin+'/issues');
  await page.getByRole('link',{name:'Projects',exact:true}).click();
  await page.waitForURL(origin+'/projects');
  await page.goto(origin+'/login',{waitUntil:'networkidle'});
- await page.waitForURL(origin+'/inbox');
+ await page.waitForURL(origin+'/issues');
  assert.ok(await session()===originalSession, 'returning via login must keep the session');
  assert.equal(messages.length,2);
  await openSettings('Site settings');
@@ -431,7 +431,7 @@ try {
  assert.equal(await page.locator('header .brand-link').getAttribute('href'),'/organizations');
  await fits();
  await click('Join');
- await page.waitForURL(origin+'/inbox');
+ await page.waitForURL(origin+'/issues');
  await page.waitForLoadState('networkidle');
  await checkAppHeader();
  await profile();
@@ -441,7 +441,7 @@ try {
  assert.equal(await page.locator('nav.settings-nav a[href="/settings/white-labeling"], nav.settings-nav a[href^="/settings/organization"]').count(),0);
  await fits();
  await page.getByRole('link',{name:'All feedback 0',exact:true}).click();
- await page.waitForURL(origin+'/inbox');
+ await page.waitForURL(origin+'/issues');
  await page.getByRole('link',{name:'Projects',exact:true}).click();
  await page.getByText('Sunday website',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'New project'}).count(),0);

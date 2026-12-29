@@ -64,13 +64,13 @@ try{
  await page.getByLabel('Project name').fill('Browser QA synthetic');
  await button('Create project').click();
  await page.getByText('Browser QA synthetic',{exact:true}).first().waitFor();
- await page.goto(origin+'/inbox',{waitUntil:'networkidle'});
+ await page.goto(origin+'/issues',{waitUntil:'networkidle'});
  await page.getByRole('banner').getByRole('button',{name:'New feedback'}).click();
  const dialog=page.getByRole('dialog',{name:'New feedback'});
  await dialog.getByLabel('Title',{exact:true}).fill('Browser QA report');
  await dialog.getByLabel('Page or file URL').fill(fixtureOrigin+'/settings');
  await button('Create feedback').click();
- await page.waitForURL(/\/inbox\/[a-f0-9]{24}/);
+ await page.waitForURL(/\/issues\/[a-f0-9]{24}/);
  await page.getByLabel('Add a comment').fill('**Browser QA comment**');
  await button('Comment').click();
  await page.locator('#conversation strong').filter({hasText:'Browser QA comment'}).waitFor();
@@ -111,7 +111,7 @@ try{
   await checkpoint('Stale extension confirmation after switching workspaces rejected','passed');
   await browser.clearCookies();
   await browser.addCookies(original);
-  await page.goto(origin+'/inbox',{waitUntil:'networkidle'});
+  await page.goto(origin+'/issues',{waitUntil:'networkidle'});
   await approval.reload();
   await approval.getByText(email,{exact:true}).waitFor();
   await approval.getByRole('button',{name:'Connect extension'}).click();

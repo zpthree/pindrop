@@ -372,8 +372,8 @@ test('notifications page, header bell, and portal notification API work end to e
   assert.ok(members.length>=2 && members.every((seat:any)=>!('notifications' in seat)));
   assert.equal((await fetch(origin+'/settings/organization',{headers:memberHeaders})).status,403);
 
-  // Header bell renders on /inbox with unread count badge.
-  const inboxHtml = await (await fetch(origin + '/inbox', { headers: memberHeaders })).text();
+  // Header bell renders on /issues with unread count badge.
+  const inboxHtml = await (await fetch(origin + '/issues', { headers: memberHeaders })).text();
   assert.ok(inboxHtml.includes('href="/notifications"'));
   assert.ok(inboxHtml.includes('Notifications (2 unread)'));
 
@@ -431,7 +431,7 @@ test('notifications page, header bell, and portal notification API work end to e
   assert.equal(readAllRes.status, 200);
   assert.equal((await readAllRes.json()).unreadCount, 0);
 
-  const afterHtml = await (await fetch(origin + '/inbox', { headers: memberHeaders })).text();
+  const afterHtml = await (await fetch(origin + '/issues', { headers: memberHeaders })).text();
   assert.ok(afterHtml.includes('aria-label="Notifications"'));
   assert.ok(!afterHtml.includes('unread)'));
 

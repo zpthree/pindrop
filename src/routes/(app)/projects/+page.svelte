@@ -7,7 +7,7 @@
  import TableRegion from '#lib/app/TableRegion.svelte';
  import FormMessages from '#lib/app/FormMessages.svelte';
  import { createFormAction } from '#lib/app/action.ts';
- import { api, inboxUrl } from '#lib/app/api.ts';
+ import { api, issuesUrl } from '#lib/app/api.ts';
 
  export let data;
  $: projects = data.projects;
@@ -86,7 +86,7 @@
      </td>
      <td>
       <div class="project-actions">
-       <a class="secondary" href={inboxUrl('', new URLSearchParams({ projectId: id }).toString())}>View feedback</a>
+       <a class="secondary" href={issuesUrl('', new URLSearchParams({ projectId: id }).toString())}>View feedback</a>
        {#if admin}
         <button class="secondary" disabled={$action.busy} onclick={() => memberProject = id}>Manage members</button>
         <button class="secondary" onclick={() => reviewProject = id}>Request review</button>

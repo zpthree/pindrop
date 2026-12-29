@@ -46,7 +46,7 @@
  import AssigneePicker from '#lib/AssigneePicker.svelte';
  import CommentComposer from '#lib/app/CommentComposer.svelte';
  import StatusBadge from '#lib/app/StatusBadge.svelte';
- import { api, inboxUrl } from '#lib/app/api.ts';
+ import { api, issuesUrl } from '#lib/app/api.ts';
  import {
   assigneeIds,
   formatDate,
@@ -1210,7 +1210,7 @@
    {#if isReviewMode}
     <div class="extension-brand"><BrandMark {branding} size="sm" /></div>
    {:else}
-    <a class="extension-brand" href="/inbox" aria-label={branding.appName + ' home'}>
+    <a class="extension-brand" href="/issues" aria-label={branding.appName + ' home'}>
      <BrandMark {branding} size="sm" />
     </a>
    {/if}
@@ -1882,7 +1882,7 @@
             <span>{repCommentCount}</span>
            </span>
            {#if isExpanded}
-            <a class="meta-inbox" href={inboxUrl(report._id)}>
+            <a class="meta-inbox" href={issuesUrl(report._id)}>
              <span>Inbox</span>
              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 18 18 6M7 6h11v11" /></svg>
             </a>

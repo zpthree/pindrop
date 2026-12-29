@@ -38,7 +38,7 @@
   unreadNotifications = loadedCount.unreadCount;
  }
  $: pathname = $pageUrl.pathname;
- $: view = pathname.startsWith('/inbox') ? 'feedback' : pathname.split('/')[1];
+ $: view = pathname.startsWith('/issues') ? 'feedback' : pathname.split('/')[1];
  $: isFeedbackDetail = view === 'feedback' && Boolean($reportId);
  $: isFeedbackList = view === 'feedback' && !isFeedbackDetail;
  $: isProofDetail = view === 'proofs' && Boolean($reportId);

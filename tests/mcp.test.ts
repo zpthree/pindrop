@@ -167,7 +167,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  await denied(all, 'create_issue', summary);
  const created = await call(write, 'create_issue', summary);
  const issue = created.url;
- assert.equal(issue, origin + '/inbox/' + created.id);
+ assert.equal(issue, origin + '/issues/' + created.id);
  assert.deepEqual(await call(write, 'create_issue', summary), { ...created, created: false });
  assert.equal(await store.reportCount(), 1);
  await denied(write, 'get_issue', { issue });
@@ -176,6 +176,8 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const html = await portal.text();
  assert.ok(html.includes(summary.summary));
  assert.doesNotMatch(html, /Copy AI review prompt|connected via MCP/);
+ const legacy = await call(read, 'get_issue', { issue: origin + '/inbox/' + created.id });
+ assert.equal(legacy.issue.url, issue);
  const accessPage = async (kind: 'api' | 'mcp', headers = session) => {
   const response = await fetch(origin + '/settings/' + kind + '-access', { headers });
   assert.equal(response.status, 200);
@@ -203,7 +205,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const beta = await call(all, 'create_issue', { ...summary, projectId: other });
  for (const tool of ['get_issue', 'get_issue_screenshot']) await denied(read, tool, { issue: beta.url });
  await denied(write, 'add_comment', { issue: beta.id, body: 'Wrong project' });
- await denied(read, 'get_issue', { issue: 'https://other.test/inbox/' + created.id });
+ await denied(read, 'get_issue', { issue: 'https://other.test/issues/' + created.id });
  await denied(read, 'search_issues', { projectId: other });
  assert.deepEqual((await call(read,'search_issues',{query:'x'.repeat(200)})).issues,[]);
  const results = await call(read, 'search_issues', { query: 'check', status: 'open' });
@@ -472,7 +474,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   await denied(write, 'update_issue_screenshot', { ...update, screenshot: 'AAAA' }, 'Invalid PNG');
   await denied(write, 'update_issue_screenshot', { ...update, screenshotPin: { x: 0.8, y: 0, width: 0.3, height: 0.1 } }, /within screenshot bounds/);
   await denied(write, 'update_issue_screenshot', { ...update, viewport: { width: 800, height: 600, scrollY: 1 } }, /both scrollX and scrollY/);
-  await denied(write, 'update_issue_screenshot', { ...update, issue: 'https://other.test/inbox/' + pinOnly.id }, /Provide a pindrop issue ID/);
+  await denied(write, 'update_issue_screenshot', { ...update, issue: 'https://other.test/issues/' + pinOnly.id }, /Provide a pindrop issue ID/);
   const file = await store.db.collection('reports').insertOne({
    ...store.scope, projectId, fileFeedback: { fileId: '0123456789abcdef01234567' }, title: 'File feedback'
   });
@@ -765,7 +767,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   assert.equal(issued.headers.get('mcp-session-id'), null);
   const result = (await issued.json()).result;
   const created = JSON.parse(result.content[0].text);
-  assert.equal(created.appUrl, origin + '/inbox/' + created.id);
+  assert.equal(created.appUrl, origin + '/issues/' + created.id);
   assert.equal((await store.report(created.id)).reporterId, String(member.user._id));
   const personal = await connect(token);
   await denied(personal, 'get_issue', { issue: beta.id });

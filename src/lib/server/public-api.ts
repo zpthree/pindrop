@@ -126,7 +126,7 @@ export function serializeIssue(report:Record<string,any>,portal:string){
   status:report.status as string,
   environment:report.environment as string,
   page:report.page as string,
-  url:`${portal}/inbox/${id}`,
+  url:`${portal}/issues/${id}`,
   reporterId:report.reporterId as string,
   assigneeId:assigneeIds[0]??null,
   assigneeIds,

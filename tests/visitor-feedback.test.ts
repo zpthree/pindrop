@@ -160,10 +160,10 @@ test('website visitors can submit only to enabled projects without access to pri
   await store.init();
   assert.equal((await store.db.collection('comments').findOne({_id:legacy.insertedId}))?.projectId,undefined);
   assert.equal(await store.db.collection('comments').countDocuments({...store.scope,projectId:id}),authors.length);
-  for(const path of ['/inbox','/inbox/'+report._id]){
+  for(const path of ['/issues','/issues/'+report._id]){
    const page=await fetch(origin+path,{headers:cookie});
    assert.equal(page.status,200);const rendered=await page.text();assert.match(rendered,/Alex/);
-   if(path!=='/inbox')for(const author of authors)assert.ok(rendered.includes(author.name));
+   if(path!=='/issues')for(const author of authors)assert.ok(rendered.includes(author.name));
   }
   assert.equal((await store.userProfile(String(guest._id))).person.contactEmail,'alex@example.test');
   assert.equal(report.reporterId,String(guest._id));
@@ -284,7 +284,7 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.equal(postedComment.authorName,'Jordan');
   assert.equal(postedComment.parentId,null);
   assert.equal(postedComment.replyToId,null);
-  const inboxThread=await (await fetch(origin+'/inbox/'+report._id,{headers:cookie})).text();
+  const inboxThread=await (await fetch(origin+'/issues/'+report._id,{headers:cookie})).text();
   assert.match(inboxThread,/<a href="https:\/\/outside\.test\/pixel\.png"[^>]*>Example<\/a>/);
   assert.doesNotMatch(inboxThread,/<img\b[^>]*src="https:\/\/outside\.test\/pixel\.png"/);
   // Visitor comments never create mention notifications
@@ -417,12 +417,12 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.match(resolvedCurrentHtml,/No open issues on this page\./);
   assert.doesNotMatch(resolvedCurrentHtml,/Only resolved on page/);
   // Only team-created targets can receive the signed-in member email.
-  const anonInboxHtml=await (await fetch(origin+'/inbox/'+anonReport._id,{headers:cookie})).text();
+  const anonInboxHtml=await (await fetch(origin+'/issues/'+anonReport._id,{headers:cookie})).text();
   assert.match(anonInboxHtml,/No email provided/);
   assert.doesNotMatch(anonInboxHtml, /#fieldnotes-email=|admin%40example.test/);
-  const teamHtml=await (await fetch(origin+'/inbox/'+changesReq._id,{headers:cookie})).text();
+  const teamHtml=await (await fetch(origin+'/issues/'+changesReq._id,{headers:cookie})).text();
   assert.ok(teamHtml.includes('#fieldnotes-email=admin%40example.test'));
-  const emailInboxHtml=await (await fetch(origin+'/inbox/'+report._id,{headers:cookie})).text();
+  const emailInboxHtml=await (await fetch(origin+'/issues/'+report._id,{headers:cookie})).text();
   assert.match(emailInboxHtml,/Email unverified/);
   assert.match(emailInboxHtml,/#fieldnotes-pin=/);
   assert.doesNotMatch(emailInboxHtml,/admin%40example.test/);
@@ -492,7 +492,7 @@ test('website visitors can submit only to enabled projects without access to pri
   const base={...store.scope,projectId:shared,status:'open',page:submission.page,environment:'production',widgetPublic:true,createdAt:new Date()};
   const hidden=await store.db.collection('reports').insertMany([
    {apiSubmitted:true},{environment:'api'},{proofId:String(proof._id)},{page:site+'.other.test/staging'},
-   {page:origin+'/inbox/'+report._id},{page:origin+'/files/'+report._id}
+   {page:origin+'/issues/'+report._id},{page:origin+'/inbox/'+report._id},{page:origin+'/files/'+report._id}
   ].map(fields=>({...base,...fields,title:'Hidden private report'})));
   for(const parent of [site,origin]){
    const groups=await (await fetch(origin+'/feedback/'+shared+'?embed=1&page='+encodeURIComponent(parent+'/'))).text();
@@ -620,10 +620,10 @@ test('admins can name guests and the name persists across feedback and pages',()
   assert.equal((await store.userProfile(guestId)).person.name,'Jane Doe');
 
   // Updated name renders on feedback detail and profile pages, and admin sees "Edit name".
-  const detailHtml=await (await fetch(origin+'/inbox/'+report._id,{headers:adminCookie})).text();
+  const detailHtml=await (await fetch(origin+'/issues/'+report._id,{headers:adminCookie})).text();
   assert.match(detailHtml,/Jane Doe · Visitor/);
   assert.match(detailHtml,/Edit name/);
-  const memberDetailHtml=await (await fetch(origin+'/inbox/'+report._id,{headers:memberCookie})).text();
+  const memberDetailHtml=await (await fetch(origin+'/issues/'+report._id,{headers:memberCookie})).text();
   assert.match(memberDetailHtml,/Jane Doe · Visitor/);
   assert.doesNotMatch(memberDetailHtml,/Set name|Edit name/);
   const profileHtml=await (await fetch(origin+'/users/'+guestId,{headers:adminCookie})).text();

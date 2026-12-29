@@ -3,7 +3,7 @@
  import StatusBadge from './StatusBadge.svelte';
  import { assigneeIds, formatDate, projectName, reportApprovals, requiredApproverIds, type Project } from './feedback.ts';
  import {goto} from '$app/navigation';
- import {inboxUrl} from './api.ts';
+ import {issuesUrl} from './api.ts';
  import UserAvatar from '#lib/UserAvatar.svelte';
 
  export let reports:Record<string,any>[];
@@ -71,7 +71,7 @@
  function openReport(event:MouseEvent,id:string){
   if(event.defaultPrevented||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button!==0)return;
   if((event.target as HTMLElement|null)?.closest('a,button,input,select,textarea,[role=tooltip]'))return;
-  void goto(inboxUrl(id,search));
+  void goto(issuesUrl(id,search));
  }
 </script>
  <TableRegion label="Feedback">
@@ -97,7 +97,7 @@
      {@const path=pagePath(report.page)}
      <tr class="report-row" onclick={(e)=>openReport(e,report._id)}>
       <th scope="row" class="report-title-cell">
-       <a href={inboxUrl(report._id,search)} class="report-link" aria-describedby={path ? `url-${report._id}` : undefined}>
+       <a href={issuesUrl(report._id,search)} class="report-link" aria-describedby={path ? `url-${report._id}` : undefined}>
         <b>{report.title}</b>
        </a>
        {#if report.source || path}

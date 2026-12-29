@@ -6,7 +6,7 @@
  import { beforeNavigate, goto, invalidate } from '$app/navigation';
  import CommentMarkdown from '#lib/CommentMarkdown.svelte';
  import UserAvatar from '#lib/UserAvatar.svelte';
- import { api, inboxUrl } from '#lib/app/api.ts';
+ import { api, issuesUrl } from '#lib/app/api.ts';
 
  export let data;
 
@@ -46,7 +46,7 @@
  ] as const;
 
  function notificationUrl(item:Item) {
-  return inboxUrl(item.reportId)+(item.commentId?'?comment='+item.commentId+'#comment-'+item.commentId:'');
+  return issuesUrl(item.reportId)+(item.commentId?'?comment='+item.commentId+'#comment-'+item.commentId:'');
  }
 
  function filterHref(id: string) {
@@ -230,7 +230,7 @@
   {#if filter !== 'all'}
    <a class="secondary" href="/notifications">View all notifications</a>
   {:else}
-   <a class="secondary" href="/inbox">Browse feedback</a>
+   <a class="secondary" href="/issues">Browse feedback</a>
   {/if}
  </EmptyState>
 {/if}
