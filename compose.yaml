@@ -15,6 +15,10 @@ services:
       APP_ORIGIN: ${APP_ORIGIN:?Set canonical HTTPS origin}
       ORIGIN: ${APP_ORIGIN:?Set canonical HTTPS origin}
       SITE_ORIGIN: ${SITE_ORIGIN:-}
+      R2_ENDPOINT: ${R2_ENDPOINT:-}
+      R2_BUCKET: ${R2_BUCKET:-}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:-}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:-}
       BILLING_ADAPTER: ${BILLING_ADAPTER:-}
       MONGODB_URI: ${MONGODB_URI:-mongodb://pindrop:${MONGO_APP_PASSWORD}@mongo:27017/${MONGODB_DATABASE:-internal_feedback}}
       MONGODB_DATABASE: ${MONGODB_DATABASE:-internal_feedback}

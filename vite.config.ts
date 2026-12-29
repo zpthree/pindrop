@@ -5,6 +5,7 @@ import { defineConfig, loadEnv } from 'vite';
 export default defineConfig(({ mode }) => {
  const local: Record<string, string> = mode === 'test' ? {} : loadEnv(mode, process.cwd(), '');
  for (const key of [
+  'R2_ENDPOINT','R2_BUCKET','R2_ACCESS_KEY_ID','R2_SECRET_ACCESS_KEY',
   'AUTH_CODE_SECRET','APP_ENV','MAILPIT_API_URL','MONGODB_URI','MONGODB_DATABASE','APP_ORIGIN','SITE_ORIGIN',
   'ALLOWED_EMAIL_DOMAINS','BOOTSTRAP_ADMIN_EMAIL','ACCESS_REQUEST_EMAIL','PRIVATE_DEV_SETUP',
   'DEV_FILE_MAIL','DEV_MAIL_DIR','CHROME_EXTENSION_IDS','POSTMARK_SERVER_TOKEN','MAIL_FROM','BILLING_ADAPTER'

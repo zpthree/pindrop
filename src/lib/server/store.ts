@@ -11,6 +11,7 @@ import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {commentImageUrlFor,validateCommentImage} from './comment-images.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
 import {accessExpiry, approvalRules, approvedExtensionEmail, grantsExtensionAccess} from './extension-access.js';
+import { discardAsset, readAsset, withAsset, type Asset } from './r2.js';
 import { withStorage } from './storage.js';
 import { isDuplicateKey, retryUpsert } from './mongo.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
@@ -18,7 +19,7 @@ import { normalizeEmail, Problem, textInput, canonicalPage, strictOrigin, pinInp
 import { proofFileHistory, indexProofRevisions, type ProofFileRevision, type FileScreenshotSource } from '../file-feedback.js';
 import { classifyFile } from '../files/registry.js';
 import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
-import { type Db, type Document, ObjectId, Binary } from 'mongodb';
+import { type Db, type Document, ObjectId } from 'mongodb';
 import { checkRecapture, currentScreenshot, screenshotInput } from './screenshots.js';
 
 export const hash = (value:string) => createHash('sha256').update(value).digest('hex');
@@ -114,7 +115,7 @@ export class Store {
   return new Store(this.db,id);
  }
  get scope(){return {organizationId:this.organizationId};}
- private get brandingId(){return this.organizationId===ORIGINAL_ORG?'branding':'branding:'+this.organizationId;}
+ get brandingId(){return this.organizationId===ORIGINAL_ORG?'branding':'branding:'+this.organizationId;}
  async memberEmails(){
   return (await this.organizations.team(this.organizationId)).members.filter(m=>!m.expiresAt).map(m=>m.email);
  }
@@ -294,11 +295,15 @@ export class Store {
   const type=validateAvatarAsset(bytes);
   const version=randomBytes(8).toString('hex');
   const now=new Date();
-  await retryUpsert(()=>this.db.collection<{_id:ObjectId;[key:string]:any}>('avatars').updateOne(
-   {_id:user._id},
-   {$set:{bytes:new Binary(bytes),type,size:bytes.length,version,updatedAt:now}},
-   {upsert:true}
-  ));
+  const previous=await withAsset('avatars/'+user._id,type,bytes,async asset=>{
+   const old=await retryUpsert(()=>this.db.collection('avatars').findOneAndUpdate(
+    {_id:user._id},
+    {$set:{bytes:asset,type,size:bytes.length,version,updatedAt:now}},
+    {upsert:true,returnDocument:'before'}
+   ));
+   return old?.bytes;
+  });
+  await discardAsset(previous);
   const updated=await this.db.collection<User>('users').findOneAndUpdate(
    {_id:user._id},
    {$set:{avatarVersion:version}},
@@ -309,7 +314,8 @@ export class Store {
  }
  async deleteUserAvatar(user:User){
   if(user.guest)throw new Problem(403,'A member account is required');
-  await this.db.collection<{_id:ObjectId}>('avatars').deleteOne({_id:user._id});
+  const old=await this.db.collection('avatars').findOneAndDelete({_id:user._id});
+  await discardAsset(old?.bytes);
   const updated=await this.db.collection<User>('users').findOneAndUpdate(
    {_id:user._id},
    {$unset:{avatarVersion:''}},
@@ -324,17 +330,17 @@ export class Store {
   if(!person||person.guest)return null;
   const doc=await this.db.collection<{_id:ObjectId;[key:string]:any}>('avatars').findOne({_id:person._id});
   if(!doc?.bytes||typeof doc.type!=='string'||typeof doc.version!=='string')return null;
-  return {bytes:Buffer.from(doc.bytes.buffer),type:doc.type,version:doc.version};
+  return {bytes:await readAsset(doc.bytes),type:doc.type,version:doc.version};
  }
  async saveCommentImage(user:User,bytes:Buffer,rawName?:string|null){
   if(user.guest)throw new Problem(403,'Account required');
   const {type,width,height}=validateCommentImage(bytes);
   const name=(rawName||'').replace(/[\x00-\x1f\x7f]/g,'').trim().slice(0,200);
   const _id=new ObjectId();
-  await withStorage(this,bytes.length,()=>this.db.collection('commentImages').insertOne({
+  await withStorage(this,bytes.length,()=>withAsset(this.organizationId+'/comments',type,bytes,asset=>this.db.collection('commentImages').insertOne({
    ...this.scope,
    _id,
-   bytes:new Binary(bytes),
+   bytes:asset,
    type,
    size:bytes.length,
    width,
@@ -342,14 +348,14 @@ export class Store {
    ...(name?{name}:{}),
    createdBy:String(user._id),
    createdAt:new Date()
-  }));
+  })));
   const id=String(_id);
   return {id,url:commentImageUrlFor(id),type,size:bytes.length,width,height};
  }
  async getCommentImage(id:string):Promise<{bytes:Buffer;type:string;size:number;name?:string}|null>{
   const doc=await this.db.collection<{_id:ObjectId;[key:string]:any}>('commentImages').findOne({...this.scope,_id:oid(id)});
   if(!doc?.bytes||typeof doc.type!=='string')return null;
-  const bytes=Buffer.from(doc.bytes.buffer);
+  const bytes=await readAsset(doc.bytes);
   return {bytes,type:doc.type,size:typeof doc.size==='number'?doc.size:bytes.length,name:typeof doc.name==='string'?doc.name:undefined};
  }
  private async nextFeedbackNumber(projectId:string,page:string){
@@ -1292,7 +1298,7 @@ export class Store {
   report.reporterId=String(reporterUser._id);
   report.feedbackNumber=await this.nextFeedbackNumber(projectId,page);
   try{
-   await withStorage(this,screenshot?.length()??0,()=>this.db.collection('reports').insertOne({...report,...(screenshot?{screenshot}:{})}));
+   await this.withScreenshot(screenshot,screenshot=>this.db.collection('reports').insertOne({...report,...(screenshot?{screenshot}:{})}));
   }catch(error){
    if(isDuplicateKey(error)&&externalId){
     const existing=await this.db.collection('reports').findOne({...this.scope,projectId,externalId},{projection:{screenshot:0}});
@@ -1447,9 +1453,8 @@ export class Store {
   if(typeof user==='function')user=await user();
   report.reporterId=String(user._id);
   report.feedbackNumber=await this.nextFeedbackNumber(projectId,page);
-  // Binary is embedded in the same bounded document: report and screenshot are atomic.
   try{
-   await withStorage(this,screenshot?.length()??0,async()=>{
+   await this.withScreenshot(screenshot,async screenshot=>{
     await this.db.collection('reports').insertOne({...report,...(clientMutationId?{clientMutationId}:{}),...(screenshot?{screenshot}:{})});
     if(proofId&&await this.isProofResolved(proofId)){
      // A proof may have closed after the lookup but before insertion.
@@ -2395,7 +2400,7 @@ export class Store {
     if(report.screenshotVersion!==undoVersion||report.screenshotAuthorId!==authorId)throw new Problem(409,'The screenshot has changed. Refresh and try again.');
     const prior=await history.findOne({...this.scope,reportId:id,version:undoVersion-1});
     if(!prior?.screenshot)throw new Problem(409,'Previous screenshot unavailable');
-    image={hasScreenshot:true,screenshot:prior.screenshot,screenshotSource:prior.screenshotSource??null,
+    image={hasScreenshot:true,screenshot:await readAsset(prior.screenshot),screenshotSource:prior.screenshotSource??null,
      screenshotPin:prior.screenshotPin??null,viewport:prior.viewport??null};
    }
    const previous=report.screenshot ? currentScreenshot(report) : null;
@@ -2404,7 +2409,7 @@ export class Store {
    const update={
     ...image,screenshotExternalId:externalId??null,screenshotVersion:version,screenshotCreatedAt:createdAt,screenshotAuthorId:authorId
    };
-   const result=await withStorage(this,image.screenshot?.length()??0,async()=>{
+   const result=await this.withScreenshot(image.screenshot,async screenshot=>{
     if(previous){
      const key={...this.scope,reportId:id,version:previous.version};
      await retryUpsert(()=>history.updateOne(key,{$setOnInsert:{
@@ -2412,13 +2417,17 @@ export class Store {
      }},{upsert:true}));
     }
     const updated=await reports.updateOne({...filter,screenshotVersion:report.screenshotVersion??null},
-     {$set:update,$max:{updatedAt:createdAt}});
+     {$set:{...update,screenshot},$max:{updatedAt:createdAt}});
     return updated.matchedCount?updated:null;
    });
    if(!result)continue;
    await this.db.collection('reportActivity').insertOne({...this.scope,reportId:id,kind:'screenshot',version,authorId,createdAt,...(source==='mcp'?{apiSubmitted:true}:{})});
    return currentScreenshot(update);
   }
+ }
+ private withScreenshot<T>(bytes:Buffer|undefined,save:(asset?:Asset)=>Promise<T>){
+  if(!bytes)return save();
+  return withStorage(this,bytes.length,()=>withAsset(this.organizationId+'/screenshots','image/png',bytes,save));
  }
  async screenshotHistory(report:Record<string,any>) {
   if(!report.hasScreenshot)return [];
@@ -2437,7 +2446,7 @@ export class Store {
   if(version!==undefined&&version>current)return null;
   const shot=version===undefined||version===current?report:
    await this.db.collection('screenshotHistory').findOne({...this.scope,reportId:id,version},{projection:{screenshot:1}});
-  return shot?.screenshot?{bytes:Buffer.from(shot.screenshot.buffer),type:'image/png'}:null;
+  return shot?.screenshot?{bytes:await readAsset(shot.screenshot),type:'image/png'}:null;
  }
  async getBranding():Promise<PublicBranding> {
   const doc=await this.db.collection<{_id:string;[key:string]:any}>('settings').findOne({_id:this.brandingId},{projection:{'logo.bytes':0,'favicon.bytes':0}});
@@ -2491,30 +2500,36 @@ export class Store {
   requireAdmin(user);
   const type=validateBrandAsset(kind,bytes);
   const version=randomBytes(8).toString('hex');
-  await retryUpsert(()=>this.db.collection<{_id:string;[key:string]:any}>('settings').updateOne(
-   {_id:this.brandingId},
-   {$set:{[kind]:{bytes:new Binary(bytes),type,size:bytes.length,version},updatedAt:new Date(),updatedBy:String(user._id)}},
-   {upsert:true}
-  ));
+  const previous=await withAsset(this.organizationId+'/'+kind,type,bytes,async asset=>{
+   const old=await retryUpsert(()=>this.db.collection<{_id:string;[key:string]:any}>('settings').findOneAndUpdate(
+    {_id:this.brandingId},
+    {$set:{[kind]:{bytes:asset,type,size:bytes.length,version},updatedAt:new Date(),updatedBy:String(user._id)}},
+    {upsert:true,returnDocument:'before'}
+   ));
+   return old?.[kind]?.bytes;
+  });
+  await discardAsset(previous);
   return this.getBranding();
  }
  async deleteBrandingAsset(user:User,kind:BrandAssetKind):Promise<PublicBranding> {
   requireAdmin(user);
-  await this.db.collection<{_id:string;[key:string]:any}>('settings').updateOne(
+  const old=await this.db.collection<{_id:string;[key:string]:any}>('settings').findOneAndUpdate(
    {_id:this.brandingId},
    {$unset:{[kind]:''},$set:{updatedAt:new Date(),updatedBy:String(user._id)}}
   );
+  await discardAsset(old?.[kind]?.bytes);
   return this.getBranding();
  }
  async getBrandingAsset(kind:BrandAssetKind):Promise<{bytes:Buffer;type:string;version:string}|null> {
   const doc=await this.db.collection<{_id:string;[key:string]:any}>('settings').findOne({_id:this.brandingId},{projection:{[kind]:1}});
   const asset=doc?.[kind];
   if(!asset?.bytes||typeof asset.type!=='string'||typeof asset.version!=='string')return null;
-  return {bytes:Buffer.from(asset.bytes.buffer),type:asset.type,version:asset.version};
+  return {bytes:await readAsset(asset.bytes),type:asset.type,version:asset.version};
  }
  async resetBranding(user:User):Promise<PublicBranding> {
   requireAdmin(user);
-  await this.db.collection<{_id:string}>('settings').deleteOne({_id:this.brandingId});
+  const old=await this.db.collection<{_id:string;[key:string]:any}>('settings').findOneAndDelete({_id:this.brandingId});
+  await Promise.all([discardAsset(old?.logo?.bytes),discardAsset(old?.favicon?.bytes)]);
   return this.getBranding();
  }
  hasVisualFeedback(input:any){

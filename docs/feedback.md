@@ -15,6 +15,10 @@ To rename your organization, open **Organization settings → General**. **White
 
 Save the full page URL on the report. pindrop ignores the fragment after `#` when matching pages, but keeps query strings and their order. Check URLs and screenshots for private information before submitting.
 
+## Check storage
+
+Open the profile menu and select **Storage** to see usage for the whole organization at `/storage`. Files, comment images and every saved screenshot version count toward the shared allowance. Linking an existing upload again adds no file bytes. Issues, proofs, comments, activity, projects, member avatars and branding appear separately. Record sizes are estimates of uncompressed content and exclude database indexes, backups and system data.
+
 ## Install the website widget
 
 1. In **Projects**, open the setting in the **Visitor feedback** column. Turn on **Allow feedback from anyone**.
@@ -40,7 +44,7 @@ Admins can select **Request review** from **All feedback** or a project's action
 
 Each emailed link includes the recipient's email to prefill the form. When visitor feedback is enabled for the project, website links in review emails, review guides, proofs, and inbox reports also include the reviewer's or signed-in member's email in the URL fragment so the widget can prefill it. **Copy review link** includes the address for a single reviewer and omits it for multiple reviewers. Anyone who receives a working link can view the uploaded files and submit feedback. For PDFs, include the page number in the note.
 
-Revoke a link under **Organization settings → Review guides**. Removing a teammate does not revoke a shared link. Removing an upload from a draft or letting a guide expire leaves the stored file in MongoDB.
+Revoke a link under **Organization settings → Review guides**. Removing a teammate does not revoke a shared link. Removing an upload from a draft or letting a guide expire leaves the file in storage.
 
 ## Add a file revision
 

@@ -172,15 +172,15 @@
  </div>
 
  {#if expanded}
-  <div class="usage">
+  <a class="usage" href="/storage" role="menuitem" aria-current={pathname === '/storage' ? 'page' : undefined}>
    {#if storage === undefined}
     Checking storage…
    {:else if storage}
     <StorageIndicator {storage} compact />
    {:else}
-    Storage unavailable
+    View storage
    {/if}
-  </div>
+  </a>
  {/if}
 
  <hr />
@@ -327,7 +327,8 @@
   font-size: 11px !important;
  }
 
- .usage {padding:2px 10px 10px;color:var(--fn-muted);font-size:12px}
+ .usage {display:block;padding:8px 10px;border-radius:7px;color:var(--fn-muted);font-size:12px;text-decoration:none}
+ .usage:hover, .usage[aria-current] {background:var(--fn-soft)}
  hr {margin:4px 0}
 
  .profile-group {

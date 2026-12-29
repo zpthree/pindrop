@@ -1,6 +1,7 @@
 import { GridFSBucket } from 'mongodb';
 import { Readable } from 'node:stream';
 import { error } from '@sveltejs/kit';
+import { openAsset } from '#lib/server/r2.ts';
 import { readUpload, UPLOAD_BUCKET } from '#lib/server/uploads.ts';
 import type { RequestHandler } from './$types';
 
@@ -70,6 +71,14 @@ export const GET: RequestHandler = async (event) => {
  }
 
  if (!file.bytes) error(404, 'File not found');
+ if (file.bytes.r2Key) {
+  try {
+   const stream = await openAsset(file.bytes, range);
+   return new Response(stream.transformToWebStream(), { status, headers });
+  } catch {
+   error(503, 'File storage is unavailable');
+  }
+ }
  const raw = new Uint8Array(file.bytes.buffer, file.bytes.buffer.byteOffset, file.bytes.length());
  const body = range ? raw.subarray(range.start, range.end + 1) : raw;
  return new Response(body, { status, headers });

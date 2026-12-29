@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { MongoError, type Db } from 'mongodb';
+import { MongoError, type Db, type Document } from 'mongodb';
+import type { Store } from './store.js';
 import type { StorageUsage } from '../billing.js';
 import { loadBillingAdapter } from './billing-adapter.js';
 import { isDuplicateKey, retryUpsert } from './mongo.js';
@@ -19,25 +20,80 @@ function counters(db: Db) {
  return db.collection<Counter>('organizationStorage');
 }
 
-// Count the bytes kept in Mongo, including versions that are no longer current.
-// References to existing uploads add no bytes.
-async function measure({ db, organizationId }: Workspace) {
- async function sum(collection: string, field: string) {
-  const total = await db.collection(collection).aggregate<{ bytes: number }>([
-   { $match: { organizationId, [field]: { $type: 'binData' } } },
-   { $group: { _id: null, bytes: { $sum: { $binarySize: '$' + field } } } }
-  ]).next();
-  return total?.bytes ?? 0;
- }
- const gridfs = db.collection('uploadFiles.files').aggregate<{ bytes: number }>([
-  { $match: { 'metadata.organizationId': organizationId, length: { $type: 'number' } } },
-  { $group: { _id: null, bytes: { $sum: '$length' } } }
- ]).next().then(total => total?.bytes ?? 0);
- const sizes = await Promise.all([
-  sum('uploads', 'bytes'), gridfs, sum('commentImages', 'bytes'),
-  sum('reports', 'screenshot'), sum('screenshotHistory', 'screenshot')
+type Amount = { count: number; bytes: number };
+const empty = (): Amount => ({ count: 0, bytes: 0 });
+function sum(...items: Amount[]) {
+ return items.reduce((total, item) => ({ count: total.count + item.count, bytes: total.bytes + item.bytes }), empty());
+}
+
+// Count each stored version once, regardless of how many places reference it.
+// No object listing or remote reads are needed to measure R2 assets.
+function assetBytes(field: string) {
+ return { $cond: [
+  { $eq: [{ $type: '$' + field }, 'binData'] },
+  { $binarySize: '$' + field }, { $ifNull: ['$' + field + '.size', 0] }
+ ] };
+}
+
+async function aggregate(db: Db, collection: string, match: Document, bytes: Document, exclude?: string): Promise<Amount> {
+ const result = await db.collection(collection).aggregate<Amount>([
+  { $match: match },
+  ...(exclude ? [{ $unset: exclude }] : []),
+  { $group: { _id: null, count: { $sum: 1 }, bytes: { $sum: bytes } } },
+  { $unset: '_id' }
+ ]).next();
+ return result ?? empty();
+}
+
+async function assets({ db, organizationId }: Workspace) {
+ const binary = (collection: string, field: string) => aggregate(db, collection,
+  { organizationId, [field]: { $type: ['binData', 'object'] } }, assetBytes(field));
+ const [files, large, comments, screenshots, history] = await Promise.all([
+  db.collection('uploads').aggregate<Amount & { _id: string }>([
+   { $match: { organizationId, bytes: { $type: ['binData', 'object'] } } },
+   { $group: { _id: '$type', count: { $sum: 1 }, bytes: { $sum: assetBytes('bytes') } } }
+  ]).toArray(),
+  db.collection('uploadFiles.files').aggregate<Amount & { _id: string }>([
+   { $match: { 'metadata.organizationId': organizationId, length: { $type: 'number' } } },
+   { $lookup: { from: 'uploads', localField: '_id', foreignField: '_id', as: 'upload',
+    pipeline: [{ $match: { organizationId } }, { $project: { type: 1 } }] } },
+   { $group: { _id: { $first: '$upload.type' }, count: { $sum: 1 }, bytes: { $sum: '$length' } } }
+  ]).toArray(),
+  binary('commentImages', 'bytes'), binary('reports', 'screenshot'), binary('screenshotHistory', 'screenshot')
  ]);
- return sizes.reduce((a, b) => a + b, 0);
+ const uploads = { images: empty(), pdfs: empty(), other: empty() };
+ for (const file of [...files, ...large]) {
+  const group = file._id === 'application/pdf' ? 'pdfs' : file._id?.startsWith('image/') ? 'images' : 'other';
+  uploads[group] = sum(uploads[group], file);
+ }
+ return { ...uploads, comments, screenshots, history };
+}
+
+async function measure(workspace: Workspace) {
+ return sum(...Object.values(await assets(workspace))).bytes;
+}
+
+export async function storageBreakdown(store: Store) {
+ const { db, scope } = store;
+ const records = (collection: string, exclude?: string) => aggregate(db, collection, scope, { $bsonSize: '$$ROOT' }, exclude);
+ const avatars = async () => {
+  const emails = await store.memberEmails();
+  const ids = await db.collection('users').distinct('_id', { email: { $in: emails }, guest: { $ne: true } });
+  return aggregate(db, 'avatars', { _id: { $in: ids } }, assetBytes('bytes'));
+ };
+ const branding = (kind: string) => aggregate(db, 'settings',
+  { _id: store.brandingId, [kind + '.bytes']: { $exists: true } }, assetBytes(kind + '.bytes'));
+ const [quota, media, issues, proofs, projects, comments, proofComments, events, proofEvents, pictures, logo, favicon] =
+  await Promise.all([
+   storageUsage(store), assets(store), records('reports', 'screenshot'), records('proofs'), records('projects'),
+   records('comments'), records('proofComments'), records('reportActivity'), records('proofActivity'),
+   avatars(), branding('logo'), branding('favicon')
+  ]);
+ const content = { issues, proofs, projects, comments: sum(comments, proofComments), activity: sum(events, proofEvents),
+  avatars: pictures, branding: sum(logo, favicon) };
+ const mediaBytes = sum(...Object.values(media)).bytes;
+ const contentBytes = sum(...Object.values(content)).bytes;
+ return { quota, media, content, mediaBytes, contentBytes, totalBytes: mediaBytes + contentBytes };
 }
 
 async function counter(workspace: Workspace): Promise<Counter> {

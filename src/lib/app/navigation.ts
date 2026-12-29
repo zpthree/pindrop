@@ -56,6 +56,7 @@ const sections: Record<string, PageHeader> = {
   subtitle: 'Create a proof for pages or files, then request reviews and track linked issues.'
  },
  notifications: { title: 'Notifications', subtitle: 'Mentions, assignments, and new issues.' },
+ storage: { title: 'Storage', subtitle: 'See how much space your organization uses across all projects.' },
  projects: { title: 'Projects', subtitle: 'Manage project members and visitor feedback.' },
  users: { title: 'User profile', subtitle: 'Projects and feedback this person participates in.' }
 };
