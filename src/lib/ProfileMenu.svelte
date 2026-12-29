@@ -171,17 +171,15 @@
   </div>
  </div>
 
- {#if expanded}
-  <a class="usage" href="/storage" role="menuitem" aria-current={pathname === '/storage' ? 'page' : undefined}>
-   {#if storage === undefined}
-    Checking storage…
-   {:else if storage}
-    <StorageIndicator {storage} compact />
-   {:else}
-    View storage
-   {/if}
-  </a>
- {/if}
+ <a class="usage" href="/storage" role="menuitem" aria-current={pathname === '/storage' ? 'page' : undefined}>
+  {#if !expanded || storage === undefined}
+   Checking storage…
+  {:else if storage}
+   <StorageIndicator {storage} compact />
+  {:else}
+   View storage
+  {/if}
+ </a>
 
  <hr />
 
@@ -328,7 +326,7 @@
  }
 
  .usage {display:block;padding:8px 10px;border-radius:7px;color:var(--fn-muted);font-size:12px;text-decoration:none}
- .usage:hover, .usage[aria-current] {background:var(--fn-soft)}
+ .usage:hover, .usage:focus-visible, .usage[aria-current] {background:var(--fn-soft)}
  hr {margin:4px 0}
 
  .profile-group {
@@ -368,6 +366,7 @@
   font-weight: 600;
  }
 
+ .usage:focus-visible,
  .profile-item:focus-visible {
   outline: 2px solid var(--fn-focus);
   outline-offset: -2px;
