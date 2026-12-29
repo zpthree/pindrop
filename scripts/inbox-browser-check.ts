@@ -55,8 +55,8 @@ try {
  const pageOverflow = () => page.evaluate(() => getComputedStyle(document.documentElement).overflowY);
  const initialOverflow = await pageOverflow();
  assert.notEqual(initialOverflow, 'hidden');
- await page.getByRole('button', {name:'New feedback', exact:true}).click();
- const dialog = page.getByRole('dialog', {name:'New feedback'});
+ await page.getByRole('button', {name:'New issue', exact:true}).click();
+ const dialog = page.getByRole('dialog', {name:'New issue'});
  await dialog.waitFor();
  assert.equal(await pageOverflow(), 'hidden');
  await dialog.getByRole('combobox', {name:'Project', exact:true}).click();
@@ -64,14 +64,14 @@ try {
  assert.ok(await dialog.isVisible(),'first backdrop press only closes the menu');
  await page.keyboard.press('Escape');
  await dialog.waitFor({state:'detached'});
- assert.equal(await page.evaluate(()=>document.activeElement?.textContent?.trim()),'New feedback');
- await page.getByRole('button', {name:'New feedback', exact:true}).click();
+ assert.equal(await page.evaluate(()=>document.activeElement?.textContent?.trim()),'New issue');
+ await page.getByRole('button', {name:'New issue', exact:true}).click();
  await dialog.getByRole('combobox', {name:'Project', exact:true}).click();
  await page.getByRole('option', {name:'Beta', exact:true}).click();
  assert.equal(await dialog.locator('select').inputValue(), String(other._id));
  await dialog.getByLabel('Title', {exact:true}).fill('New report');
  await dialog.getByLabel('Page or file URL').fill('https://example.test');
- const submit = dialog.getByRole('button', {name:'Create feedback'});
+ const submit = dialog.getByRole('button', {name:'Create issue'});
  // Hold the response so we can verify pending and failure states independently.
  let release!: () => void;
  const pending = new Promise<void>(resolve => { release = resolve; });
@@ -121,7 +121,7 @@ try {
  assert.equal(await page.evaluate(() => window.scrollY), scrollY);
  await page.setViewportSize(viewport);
  await review.getByLabel('Pages to review').fill('/shared/catalog.pdf');
- assert.doesNotMatch(await review.innerText(),/enable visitor feedback/i);
+ assert.doesNotMatch(await review.innerText(),/enable visitor issues/i);
  assert.doesNotMatch(await review.innerText(),/extension/i);
  await review.getByRole('combobox',{name:'Project',exact:true}).click();
  await page.getByRole('option',{name:'Beta',exact:true}).click();
@@ -191,7 +191,7 @@ try {
  const expanded=page.getByRole('dialog',{name:'Screenshot'});
  await expanded.getByRole('button',{name:'Full size'}).click();
  assert.equal(await expanded.locator('.modal-frame').evaluate((node:HTMLElement)=>node.offsetWidth),320);
- const marker=expanded.getByRole('button',{name:'Feedback pin'});
+ const marker=expanded.getByRole('button',{name:'Issue pin'});
  await marker.focus();
  await marker.evaluate((node:HTMLElement)=>node.getAnimations({subtree:true}).forEach(animation=>animation.finish()));
  await marker.press('Enter');
@@ -259,7 +259,7 @@ try {
  await slider.waitFor();
  assert.equal(await slider.inputValue(),'50');
  assert.equal(await page.getByAltText('Before',{exact:true}).first().evaluate((img:HTMLImageElement)=>getComputedStyle(img).objectFit),'contain');
- assert.equal(await page.getByRole('button',{name:'Feedback pin'}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Issue pin'}).count(),0);
  const box=(await slider.boundingBox())!;
  await page.mouse.move(box.x+box.width/2,box.y+box.height/2);
  await page.mouse.down();
@@ -277,7 +277,7 @@ try {
  assert.equal(await slider.inputValue(),'0');
  await page.getByRole('button',{name:'Done',exact:true}).click();
  await page.getByRole('button',{name:'Older screenshot'}).click();
- await page.getByRole('button',{name:'Feedback pin'}).waitFor();
+ await page.getByRole('button',{name:'Issue pin'}).waitFor();
  assert.match(await history.innerText(),/Version 1.*Original/);
  assert.match(await screenshot.getAttribute('src'),/version=1$/);
  await page.getByRole('button',{name:'View version 2'}).click();
@@ -378,7 +378,7 @@ try {
  const site=await browser.newPage();
  await site.goto(siteUrl+'/first');
  await site.addScriptTag({url:origin+'/widget/'+other._id});
- const launcher=site.getByRole('button',{name:'Leave feedback'});
+ const launcher=site.getByRole('button',{name:'Report an issue'});
  await launcher.waitFor();
  await site.evaluate(()=>document.dispatchEvent(new Event('fieldnotes-extension-ready')));
  assert.equal(await launcher.isVisible(),false);
@@ -395,7 +395,7 @@ try {
  await site.waitForURL(siteUrl+'/first');
  await site.evaluate(()=>location.hash='details');
  await form.locator('button[type=submit]').first().click();
- await form.getByText('Thanks for your feedback!').waitFor({timeout:6000});
+ await form.getByText('Thank you!').waitFor({timeout:6000});
  console.log('PASS: widget blocks wrong page and preserves feedback draft');
  // Verify Show/Hide pins, clickable pins opening the issue thread, and threaded replies in the widget.
  const pinnedHeading=await store.createReport(auth.user,{
@@ -418,7 +418,7 @@ try {
  const pagePin=site.locator('.page-pin').first();
  await pagePin.waitFor({timeout:6000});
  // Close the drawer, then click the pin on the page to open the issue thread directly.
- await form.getByRole('button',{name:'Close feedback'}).click();
+ await form.getByRole('button',{name:'Close issues'}).click();
  assert.equal(await launcher.getAttribute('aria-expanded'),'false');
  await pagePin.click();
  assert.equal(await launcher.getAttribute('aria-expanded'),'true');

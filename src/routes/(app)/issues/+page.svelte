@@ -51,7 +51,7 @@
  const resetFilters=()=>persistView(defaultFilters);
 </script>
 <form class="filters" onsubmit={(e) => { e.preventDefault(); saveFilters(); }}>
- <input aria-label="Search titles" placeholder="Search feedback" maxlength="200" bind:value={query} />
+ <input aria-label="Search titles" placeholder="Search issues" maxlength="200" bind:value={query} />
  <ProjectSelect {projects} label="Project filter" hideLabel bind:value={projectId} placeholder="All projects" />
  <select use:searchSelect={status} aria-label="Status filter" bind:value={status}>
   <option value="">Unresolved</option>
@@ -75,16 +75,16 @@
 {:else}
  <EmptyState
   title="A clear starting point"
-  body={projects.length ? 'No feedback matches this view. Capture your first observation.' : 'Create a project to start collecting feedback.'}
+  body={projects.length ? 'No issues match this view.' : 'Create a project to start tracking issues.'}
   showGlyph={!data.branding?.logoUrl}
  >
   {#if projects.length}
-   <button onclick={() => showNew = true}>New feedback</button>
+   <button onclick={() => showNew = true}>New issue</button>
    {#if !data.filters.status}<a class="secondary" href={issuesUrl('', resolvedSearch)}>Show done</a>{/if}
   {:else}
    <button onclick={() => goto('/projects')}>View projects</button>
   {/if}
  </EmptyState>
 {/if}
-<Pagination label="Feedback pages" current={data.pageNumber} total={data.total} pageSize={data.limit} />
+<Pagination label="Issue pages" current={data.pageNumber} total={data.total} pageSize={data.limit} />
 {#if showNew}<NewFeedback {projects} initialProject={projectId} search={$pageUrl.search} onClose={()=>showNew=false}/>{/if}

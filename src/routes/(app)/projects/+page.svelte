@@ -32,7 +32,7 @@
 <TableRegion label="Projects">
  <table class="data-table">
   <thead>
-   <tr><th scope="col">Project</th><th scope="col">Visitor feedback</th><th scope="col">Actions</th></tr>
+   <tr><th scope="col">Project</th><th scope="col">Visitor issues</th><th scope="col">Actions</th></tr>
   </thead>
   <tbody>
    {#each projects as project (project._id)}
@@ -42,7 +42,7 @@
      <th scope="row">{project.name}</th>
      <td>
       {#if admin}
-       <ProjectPopover id={'visitor-' + id} label={'Visitor feedback · ' + project.name} text={visitorStatus}>
+       <ProjectPopover id={'visitor-' + id} label={'Visitor issues · ' + project.name} text={visitorStatus}>
         <div class="visitor-settings">
          <label class="visitor-toggle">
           <input type="checkbox" checked={project.visitorFeedback === true} disabled={$action.busy}
@@ -51,9 +51,9 @@
             event.currentTarget.checked = project.visitorFeedback === true;
             action.run(() => updateProject(id, { visitorFeedback }));
            }} />
-          Allow feedback from anyone
+          Allow anyone to report issues
          </label>
-         <small>Anyone can submit feedback, view open widget issue threads and post replies. Summaries, details, comments and page paths are public while open.</small>
+         <small>Anyone can report issues, view open widget issue threads and post replies. Summaries, details, comments and page paths are public while open.</small>
          <label class="visitor-toggle">
           <input type="checkbox" checked={project.shareWebsiteIssues === true} disabled={$action.busy}
            onchange={event => {
@@ -70,13 +70,13 @@
             event.currentTarget.checked = project.requireVisitorEmail === true;
             action.run(() => updateProject(id, { requireVisitorEmail }));
            }} />
-          Require email in the feedback widget
+          Require email in the issue widget
          </label>
          {#if project.visitorFeedback}
           {@const embedCode = '<script data-fieldnotes-widget src="' + page.url.origin + '/widget/' + id + '?environment=production" defer></' + 'script>'}
           <label>Website embed code<textarea readonly rows="3" value={embedCode}></textarea></label>
           <button class="secondary" onclick={() => action.copy(embedCode, 'Embed code copied.')}>Copy embed code</button>
-          <small>Add this script to your website to show its feedback button. Change the <code>environment</code> query parameter for staging or preview deployments (defaults to <code>production</code> if omitted).</small>
+          <small>Add this script to your website to show the Issues button. Change the <code>environment</code> query parameter for staging or preview deployments (defaults to <code>production</code> if omitted).</small>
          {/if}
         </div>
        </ProjectPopover>
@@ -86,7 +86,7 @@
      </td>
      <td>
       <div class="project-actions">
-       <a class="secondary" href={issuesUrl('', new URLSearchParams({ projectId: id }).toString())}>View feedback</a>
+       <a class="secondary" href={issuesUrl('', new URLSearchParams({ projectId: id }).toString())}>View issues</a>
        {#if admin}
         <button class="secondary" disabled={$action.busy} onclick={() => memberProject = id}>Manage members</button>
         <button class="secondary" onclick={() => reviewProject = id}>Request review</button>

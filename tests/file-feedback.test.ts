@@ -217,7 +217,7 @@ test('HTTP and SSR routes serve uploaded file viewer, spatial pins, revisions, a
   assert.ok(uploadViewerHtml.includes('Check estimate date'));
   assert.ok(uploadViewerHtml.includes(`/proofs/${uploadProof._id}`));
   assert.ok(uploadViewerHtml.includes(`/files/${uploadedPdf.id}/content`));
-  assert.ok(uploadViewerHtml.includes('Feedback tools'));
+  assert.ok(uploadViewerHtml.includes('Issue tools'));
   assert.ok(uploadViewerHtml.includes('Drop pin'));
   assert.ok(uploadViewerHtml.includes('Hide comments'));
   assert.ok(uploadViewerHtml.includes('Light mode'));
@@ -251,7 +251,7 @@ test('HTTP and SSR routes serve uploaded file viewer, spatial pins, revisions, a
   assert.doesNotMatch(reviewerHtml, /Jackhammer/);
   const reviewedContent = await fetch(uploadedPdf.page + '/content?review=' + reviewToken);
   assert.equal(reviewedContent.headers.get('content-disposition'), "inline; filename*=UTF-8''Sump%20Estimate%20PDF");
-  assert.ok(reviewerHtml.includes('Leave feedback'));
+  assert.ok(reviewerHtml.includes('Report an issue'));
   assert.ok(!reviewerHtml.includes('Check estimate date'));
 
   // External reviewer submitting a dropped pin creates a linked issue on the proof (not a flat comment)

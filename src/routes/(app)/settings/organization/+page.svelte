@@ -81,7 +81,7 @@
 
 <section class="settings-section">
  <h1>General</h1>
- <p class="section-lead">Manage the organization that owns your team’s projects and feedback.</p>
+ <p class="section-lead">Manage the organization that owns your team’s projects and issues.</p>
  <form class="settings-form" onsubmit={event => { event.preventDefault(); save(); }}>
   <label>Organization name<input required maxlength="80" bind:value={name} /></label>
   <button disabled={$action.busy || !name.trim() || name.trim() === data.organization.name}>Save name</button>

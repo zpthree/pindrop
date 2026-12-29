@@ -69,10 +69,10 @@
    return { title: 'All caught up', body: 'You have no unread notifications right now.' };
   }
   if (currentFilter === 'mention') {
-   return { title: 'No mentions yet', body: 'When someone mentions you in a feedback comment, it will show up here.' };
+   return { title: 'No mentions yet', body: 'When someone mentions you in an issue comment, it will show up here.' };
   }
   if (currentFilter === 'assignment') {
-   return { title: 'No assignments yet', body: 'When a piece of feedback is assigned to you, it will show up here.' };
+   return { title: 'No assignments yet', body: 'When an issue is assigned to you, it will show up here.' };
   }
   if (currentFilter === 'newIssue') {
    return { title: 'No new issues yet', body: 'Turn on New issues under Account settings → Email notifications to follow all projects.' };
@@ -230,7 +230,7 @@
   {#if filter !== 'all'}
    <a class="secondary" href="/notifications">View all notifications</a>
   {:else}
-   <a class="secondary" href="/issues">Browse feedback</a>
+   <a class="secondary" href="/issues">Browse issues</a>
   {/if}
  </EmptyState>
 {/if}

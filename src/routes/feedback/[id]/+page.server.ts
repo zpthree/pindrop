@@ -32,6 +32,6 @@ export const load:PageServerLoad=async({params,url,setHeaders,depends,getClientA
   return {issueGroups,activeProof,branding,review,projectId:params.id,projectName:project.name,page,parentOrigin,embedded,environment,reviewerEmail:reviewEmailHint(url),requireEmail:review!==null||project.requireVisitorEmail===true,captureSupported:url.searchParams.get('capture')==='1'};
  }catch(cause){
   if(cause instanceof Problem)error(cause.status,cause.message);
-  error(503,'Feedback is temporarily unavailable. Please try again later.');
+  error(503,'Issue reporting is temporarily unavailable. Please try again later.');
  }
 }

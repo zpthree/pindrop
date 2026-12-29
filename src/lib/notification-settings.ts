@@ -5,7 +5,7 @@ export const labels: Record<Frequency, string> = {
 };
 export const events = [
  { kind: 'mention', label: 'Mentions', description: 'When someone tags you in a comment.' },
- { kind: 'assignment', label: 'Assignments', description: 'When someone assigns feedback to you.' }
+ { kind: 'assignment', label: 'Assignments', description: 'When someone assigns an issue to you.' }
 ] as const;
 export const personalEvents = [
  ...events,

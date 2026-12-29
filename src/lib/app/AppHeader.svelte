@@ -5,9 +5,9 @@
  export let branding = DEFAULT_BRANDING;
  export let onboarding = false;
  export let view = '';
- export let isFeedbackList = false;
+ export let isIssueList = false;
  export let isProofsList = false;
- export let feedbackTotal = 0;
+ export let issueTotal = 0;
  export let proofsTotal = 0;
 </script>
 
@@ -21,9 +21,9 @@
 
   {#if !onboarding}
    <nav class="primary-nav" aria-label="Primary navigation">
-    <a href="/issues" class:active={view === 'feedback'} aria-current={isFeedbackList ? 'page' : undefined}>
-     <span>All feedback</span>
-     <b class="nav-count">{feedbackTotal}</b>
+    <a href="/issues" class:active={view === 'issues'} aria-current={isIssueList ? 'page' : undefined}>
+     <span>Issues</span>
+     <b class="nav-count">{issueTotal}</b>
     </a>
     <a href="/proofs" class:active={view === 'proofs'} aria-current={isProofsList ? 'page' : undefined}>
      <span>Proofs</span>

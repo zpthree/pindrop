@@ -15,14 +15,14 @@ export function reviewPageHref(page: string, email?: string, visitorFeedback = f
 
 export function reviewInstructions(review: ReviewEmail) {
  const localFiles = review.pages.some(page => page.startsWith('file:'))
-  ? 'Local files: copy the file URL into your browser’s address bar. You need access to the same drive or shared folder. Use Leave feedback in the review guide to comment on files.' : '';
+  ? 'Local files: copy the file URL into your browser’s address bar. You need access to the same drive or shared folder. Use the review guide to report issues on files.' : '';
  const uploadedFiles = review.uploadedFiles
-  ? 'Select a file name in the review guide to open an image or PDF and leave feedback without signing in. Files are available while the guide is active.' : '';
+  ? 'Select a file name in the review guide to open an image or PDF and report issues without signing in. Files are available while the guide is active.' : '';
  const steps = review.filesOnly
-  ? ['Open each file in the guide, enter a summary and details, and send your feedback.']
+  ? ['Open each file in the guide, enter a summary and details, and submit your issue.']
   : [
    'Open a page or file from the list and review it.',
-   'Leave feedback directly on the page or file.',
+   'Report issues directly on the page or file.',
    'Add a short summary and any details, then send. No account is required.'
   ];
  return {localFiles, uploadedFiles, steps};
@@ -41,7 +41,7 @@ export function reviewEmailText(review: ReviewEmail) {
   numbered(items),
   localFiles,
   review.notes && `What to review\n${review.notes}`,
-  `How to leave feedback\nOpen the review guide:\n${review.reviewUrl}`,
+  `How to report an issue\nOpen the review guide:\n${review.reviewUrl}`,
   uploadedFiles,
   steps.length === 1 ? steps[0] : numbered(steps),
   `The review guide is available until ${review.expiresAt ?? 'revoked'}.`,

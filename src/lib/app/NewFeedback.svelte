@@ -35,7 +35,7 @@
  }
 </script>
 
-<FeedbackDialog title={proofId ? 'Add issue to proof' : 'New feedback'} {onClose} lockClose={$action.busy}>
+<FeedbackDialog title={proofId ? 'Add issue to proof' : 'New issue'} {onClose} lockClose={$action.busy}>
  {#if proofId && proofTitle}
   <p class="info">This issue will be linked to proof <strong>{proofTitle}</strong>.</p>
  {/if}
@@ -53,6 +53,6 @@
    </label>
   {/if}
   <FormMessages error={$action.error} />
-  <button disabled={$action.busy || !projects.length}>{proofId ? 'Add issue to proof' : 'Create feedback'}</button>
+  <button disabled={$action.busy || !projects.length}>{proofId ? 'Add issue to proof' : 'Create issue'}</button>
  </form>
 </FeedbackDialog>

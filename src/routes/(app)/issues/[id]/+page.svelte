@@ -253,7 +253,7 @@
 </svelte:head>
 
 {#key selected._id}
- <article id="feedback-detail" class="feedback-detail-page" aria-label="Feedback detail">
+ <article id="feedback-detail" class="feedback-detail-page" aria-label="Issue detail">
   <div class="detail-grid">
    <header class="detail-header">
     <div class="detail-header-row">
@@ -294,7 +294,7 @@
      <p class="description">No description provided.</p>
     {/if}
 
-    <section class="detail-summary" aria-label="Feedback summary">
+    <section class="detail-summary" aria-label="Issue summary">
      {#if fileFeedback}
       <div class="folder-file-context">
        <div class="folder-file-row">
@@ -513,7 +513,7 @@
     </section>
    </div>
 
-   <aside class="detail-sidebar detail-card" aria-label="Feedback properties">
+   <aside class="detail-sidebar detail-card" aria-label="Issue properties">
     <div class="sidebar-project">
      <strong>{projectName(projects, selected.projectId)}</strong>
      <span class="badge environment">{selected.environment}</span>

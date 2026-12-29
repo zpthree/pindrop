@@ -74,7 +74,7 @@
   void goto(issuesUrl(id,search));
  }
 </script>
- <TableRegion label="Feedback">
+ <TableRegion label="Issues">
   <table class="feedback-table data-table">
    <thead>
     <tr>

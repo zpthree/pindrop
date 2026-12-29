@@ -728,7 +728,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   await approveCreator(store, 'other@example.test');
   const separate = store.forOrganization(await store.organizations.create('other@example.test', 'Other team'));
   const outside = await separate.db.collection('reports').insertOne({ ...separate.scope, title: 'Private issue' });
-  await denied(all, 'update_issue_screenshot', { issue: String(outside.insertedId), screenshot: png }, 'Report not found');
+  await denied(all, 'update_issue_screenshot', { issue: String(outside.insertedId), screenshot: png }, 'Issue not found');
   assert.deepEqual(await separate.listMcpKeys(member.user), []);
   await assert.rejects(separate.createApiKey(member.user, { name: 'Outside team' }, 'personal'), /membership required/);
   await assert.rejects(separate.revokeMcpKey(member.user, key._id), /not found/);

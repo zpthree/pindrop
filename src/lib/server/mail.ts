@@ -95,7 +95,7 @@ export async function sendNotificationEmail(email:string, appName:string, freque
  const origin = new URL(process.env.APP_ORIGIN || 'http://localhost:5173').origin;
  const brand = cleanAppName(appName);
  const entries = items.map(item => ({
-  label: item.kind === 'mention' ? 'You were mentioned in a comment' : item.kind === 'newIssue' ? 'New issue' : 'You were assigned feedback',
+  label: item.kind === 'mention' ? 'You were mentioned in a comment' : item.kind === 'newIssue' ? 'New issue' : 'You were assigned an issue',
   title: item.reportTitle,
   link: origin + '/issues/' + encodeURIComponent(item.reportId) + (item.commentId ? '?comment=' + encodeURIComponent(item.commentId) + '#comment-' + encodeURIComponent(item.commentId) : '')
  }));

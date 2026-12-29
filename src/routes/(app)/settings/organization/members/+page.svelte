@@ -44,7 +44,7 @@
 
 <section class="settings-section">
  <h1>Members &amp; invitations</h1>
- <p class="section-lead">Everyone in {data.organization.name} can see and update its feedback. Admins also manage members, projects, branding and API keys.</p>
+ <p class="section-lead">Everyone in {data.organization.name} can see and update its issues. Admins also manage members, projects, branding and API keys.</p>
  <h2>Invite a teammate</h2>
  <form onsubmit={event => { event.preventDefault(); invite(); }}>
   <label>Email address<input required type="email" bind:value={email} placeholder="teammate@example.org" /></label>

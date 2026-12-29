@@ -10,7 +10,7 @@
   <div class="landscape"><MountainLandscape /></div>
   <div class="controls">
    <h1 id="heading">Connect <span class="highlight">Chrome</span></h1>
-   <p>Feedback you send from the pindrop extension will go to this workspace.</p>
+   <p>Issues you report from the pindrop extension will go to this workspace.</p>
    <dl>
     <div>
      <dt>Account</dt>

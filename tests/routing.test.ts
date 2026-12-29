@@ -64,7 +64,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
  const app=spawn(process.execPath,['node_modules/vite/bin/vite.js','dev','--mode','test','--host','127.0.0.1','--port','5182','--strictPort'],{env:{...process.env,APP_ENV:'development',NODE_ENV:'development',AUTH_CODE_SECRET:pepper,APP_ORIGIN:origin,SITE_ORIGIN:siteOrigin,MONGODB_URI:mongo.getUri(),MONGODB_DATABASE:'routing',ALLOWED_EMAIL_DOMAINS:'example.test'},stdio:'ignore'});
  const headers={Cookie:'feedback_session='+auth.token};
  const memberHeaders={Cookie:'feedback_session='+memberAuth.token};
- const headerTotal=(html:string)=>html.match(/All feedback<\/span>\s*<b[^>]*\bnav-count\b[^>]*>(\d+)<\/b>/)?.[1];
+ const headerTotal=(html:string)=>html.match(/Issues<\/span>\s*<b[^>]*\bnav-count\b[^>]*>(\d+)<\/b>/)?.[1];
  try{
   let ready=false;for(let i=0;i<150;i++){try{ready=(await fetch(origin+'/api/me')).status===401;}catch{}if(ready)break;await new Promise(resolve=>setTimeout(resolve,100));}assert.ok(ready);
   let response=await fetch(origin+'/',{redirect:'manual'});
@@ -209,14 +209,14 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    if(path==='/projects'){
     assert.match(html,/<header[^>]*class="[^"]*app-topbar[^>]*>[\s\S]*?>New project<\/button>/);
     const table=html.match(/<table\b[\s\S]*?<\/table>/)?.[0]??'';
-    assert.match(table,/<a [^>]*>View feedback<\/a>/);
+    assert.match(table,/<a [^>]*>View issues<\/a>/);
     assert.match(table,/<button [^>]*>Manage members<\/button>/);
     assert.match(table,/<button [^>]*>Request review<\/button>/);
     assert.doesNotMatch(table,/role="menuitem"|popovertarget="actions-/);
     assert.doesNotMatch(html,/Marketing website/,'creation form starts closed');
    }
    if(path==='/issues'){
-    assert.match(html,/<header[^>]*class="[^"]*\bpage-header\b[\s\S]*?<h1>All feedback<\/h1>[\s\S]*?<form[^>]*class="[^"]*\bfilters\b[\s\S]*?<table[^>]*class="[^"]*\bfeedback-table\b/,'page title precedes filters which precede the feedback table');
+    assert.match(html,/<header[^>]*class="[^"]*\bpage-header\b[\s\S]*?<h1>Issues<\/h1>[\s\S]*?<form[^>]*class="[^"]*\bfilters\b[\s\S]*?<table[^>]*class="[^"]*\bfeedback-table\b/,'page title precedes filters which precede the feedback table');
     assert.match(html,/<th[^>]*>Title<\/th>[\s\S]*?<th[^>]*>Date<\/th>[\s\S]*?<th[^>]*>Project<\/th>[\s\S]*?<th[^>]*>Status<\/th>[\s\S]*?<th[^>]*>Reported by<\/th>[\s\S]*?<th[^>]*>Assignees<\/th>/,'feedback table has expected columns in order');
     assert.doesNotMatch(html,/aria-label="Environment filter"/,'inbox omits the environment filter');
     assert.ok(userWithAvatar.avatarUrl,'avatarUrl created');
@@ -234,8 +234,8 @@ test('dashboard routes render directly, preserve login destinations, and leave p
     assert.match(html,/id="feedback-detail"[\s\S]*?<h1[^>]*>A linked observation<\/h1>/,'detail route renders feedback in its own page heading');
     assert.ok(!/<table[^>]*class="[^"]*\bfeedback-table\b/.test(html),'detail route does not render the full feedback table');
     assert.ok(!/<form[^>]*class="[^"]*\bfilters\b/.test(html),'detail route does not render the feedback list filters');
-    assert.ok(!/<h1[^>]*>All feedback<\/h1>/.test(html),'detail route does not render the All feedback page header');
-    assert.ok(!html.includes('Back to feedback'));
+    assert.ok(!/<h1[^>]*>Issues<\/h1>/.test(html),'detail route does not render the Issues page header');
+    assert.ok(!html.includes('Back to issues'));
     const conversation=html.split('id="conversation"')[1].split('</section>')[0];
     assert.match(conversation.replace(/<[^>]*>/g,''),/Assigned to[\s\S]*Sam Lee[\s\S]*Thread starter[\s\S]*Changed status from Open to In progress/);
     assert.ok(conversation.includes('<strong>First response</strong>'));
@@ -349,7 +349,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   response=await fetch(origin+'/api-access',{headers,redirect:'manual'});assert.equal(response.status,303);assert.equal(response.headers.get('location'),'/settings/api-access');
   assert.equal((await fetch(origin+'/api/users/'+auth.user._id)).status,401);
   assert.equal((await fetch(origin+'/users/000000000000000000000000',{headers})).status,404);
-  response=await fetch(origin+'/issues/000000000000000000000000',{headers});assert.equal(response.status,404);assert.match(await response.text(),/Feedback not found/);
+  response=await fetch(origin+'/issues/000000000000000000000000',{headers});assert.equal(response.status,404);assert.match(await response.text(),/Issue not found/);
   for(const page of ['file:///Users/test/Local%20review.pdf',origin+'/files/'+'a'.repeat(24)]){
    const fileIssue=await store.createReport(auth.user,{projectId:String(project._id),page,title:'Review file',environment:'review'});
    const fileResponse=await fetch(origin+'/issues/'+fileIssue._id,{headers:memberHeaders});

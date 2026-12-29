@@ -49,14 +49,14 @@ try{
   throw Error('Local sign-in mail missing');
  }
  phase='Portal magic link and fresh code sign-in';
- const inbox=page.getByRole('heading',{name:'All feedback',exact:true});
+ const issuesHeading=page.getByRole('heading',{name:'Issues',exact:true});
  await page.goto((await requestMail()).link);
- await inbox.waitFor();
+ await issuesHeading.waitFor();
  await browser.clearCookies();
  const mail=await requestMail();
  await page.getByLabel('Email code').fill(mail.code);
  await button('Sign in').click();
- await inbox.waitFor();
+ await issuesHeading.waitFor();
  await checkpoint(phase,'passed');
  phase='Project, routed issue, comment and responsive layout';
  await page.goto(origin+'/projects',{waitUntil:'networkidle'});
@@ -65,11 +65,11 @@ try{
  await button('Create project').click();
  await page.getByText('Browser QA synthetic',{exact:true}).first().waitFor();
  await page.goto(origin+'/issues',{waitUntil:'networkidle'});
- await page.getByRole('banner').getByRole('button',{name:'New feedback'}).click();
- const dialog=page.getByRole('dialog',{name:'New feedback'});
+ await page.getByRole('banner').getByRole('button',{name:'New issue'}).click();
+ const dialog=page.getByRole('dialog',{name:'New issue'});
  await dialog.getByLabel('Title',{exact:true}).fill('Browser QA report');
  await dialog.getByLabel('Page or file URL').fill(fixtureOrigin+'/settings');
- await button('Create feedback').click();
+ await button('Create issue').click();
  await page.waitForURL(/\/issues\/[a-f0-9]{24}/);
  await page.getByLabel('Add a comment').fill('**Browser QA comment**');
  await button('Comment').click();

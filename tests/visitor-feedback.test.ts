@@ -269,7 +269,7 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.ok(!detailJson.includes(String(admin.user._id)));
   assert.doesNotMatch(detailJson,/bob\+tag|alice@|675f1234567890abcdef1234/);
   assert.ok(detail.comments.some((c:any)=>c.body.includes('Plain @Guest **@Guest** (@Team member)')));
-  assert.ok(detail.comments.some((c:any)=>c.body.includes('*[Image attached — view in inbox]*')&&c.body.includes('@Team member')));
+  assert.ok(detail.comments.some((c:any)=>c.body.includes('*[Image attached — view on issue]*')&&c.body.includes('@Team member')));
   assert.equal((await fetch(origin+'/api/'+issuePath(resolvedReport._id))).status,404);
   assert.equal((await fetch(origin+'/api/'+issuePath(privateReview._id))).status,404);
   assert.equal((await fetch(origin+'/api/'+issuePath(differentProjectReport._id))).status,404);
@@ -561,7 +561,7 @@ test('admins can name guests and the name persists across feedback and pages',()
  const adminCookie={Cookie:'feedback_session='+admin.token};
  const memberCookie={Cookie:'feedback_session='+member.token};
 
-  // Visitor submits feedback without a name -> defaults to Guest.
+  // Visitor submits issues without a name -> defaults to Guest.
   assert.equal((await post('visitor-feedback/'+projectId,{
    title:'Logo looks blurry',description:'On retina screens.',page:'https://client.test/home',email:'client@external.test',name:''
   })).status,201);

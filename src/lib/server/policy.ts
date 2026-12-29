@@ -62,7 +62,7 @@ export function isStatus(value:unknown):value is IssueStatus{return typeof value
 export type FeedbackView={projectId:string;status:string;assigneeId:string;q:string};
 export function feedbackViewInput(value:unknown):FeedbackView|null{
  if(value===undefined||value===null)return null;
- if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Invalid feedback view');
+ if(typeof value!=='object'||Array.isArray(value))throw new Problem(400,'Invalid issue view');
  const input=value as Record<string,unknown>;
  const optionalField=(raw:unknown,name:string,max:number)=>{
   if(raw===undefined||raw===null||raw==='')return '';

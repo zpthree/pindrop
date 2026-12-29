@@ -2,7 +2,7 @@
 
 [Back to the README](../README.md)
 
-Use the [Issues API](#issues-api) to send reports from a script or support desk. Use [MCP](#connect-a-chat-app) to let a chat app read issues or post on your behalf.
+Use the [Issues API](#issues-api) to create issues from a script or support desk. Use [MCP](#connect-a-chat-app) to let a chat app read issues or post on your behalf.
 
 ## Issues API
 
@@ -10,7 +10,7 @@ Admins can create a key in **Account settings → API access**. Choose a project
 
 ### Send your first issue
 
-Create a project-scoped key with write access. Set `PINDROP_URL` to the origin of your instance, without a trailing slash, and supply `PINDROP_KEY` through your secret manager. The first request checks the key. The second creates a report with its own issue URL as the page when you omit `page`.
+Create a project-scoped key with write access. Set `PINDROP_URL` to the origin of your instance, without a trailing slash, and supply `PINDROP_KEY` through your secret manager. The first request checks the key. The second creates an issue with its own URL as the page when you omit `page`.
 
 ```sh
 curl --fail-with-body "$PINDROP_URL/api/v1/me" \

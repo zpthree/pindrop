@@ -3,8 +3,8 @@
  import { issuesUrl } from '#lib/app/api.ts';
 </script>
 
-<section class="panel detail" aria-label="Feedback error">
- <h1>{page.status === 404 ? 'Feedback not found' : 'Could not load feedback'}</h1>
+<section class="panel detail" aria-label="Issue error">
+ <h1>{page.status === 404 ? 'Issue not found' : 'Could not load issue'}</h1>
  <p role="alert">{page.error?.message || 'Please try again.'}</p>
- <a class="secondary" href={issuesUrl('', page.url.search)}>Back to feedback</a>
+ <a class="secondary" href={issuesUrl('', page.url.search)}>Back to issues</a>
 </section>

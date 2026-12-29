@@ -7,7 +7,7 @@ export type CaptureMode='pin'|'visible'|'full';
 
 export async function captureViewport(anchor:Element|null,pin:PinPosition|null,host:HTMLElement,isCurrentPage:()=>boolean,encode:typeof feedbackPng,project:typeof viewportPin,scroll:typeof scrollToPin,measure:typeof pinBounds,mode:CaptureMode='pin',signal?:AbortSignal){
  const devices=navigator.mediaDevices as CaptureDevices|undefined;
- if(window!==window.top||!devices?.getDisplayMedia||!devices.setCaptureHandleConfig)throw new Error('Tab capture is unavailable here. You can send feedback without a screenshot.');
+ if(window!==window.top||!devices?.getDisplayMedia||!devices.setCaptureHandleConfig)throw new Error('Tab capture is unavailable here. You can submit the issue without a screenshot.');
  const handle=crypto.randomUUID();
  const video=document.createElement('video');
  video.muted=true;video.playsInline=true;

@@ -199,7 +199,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
   info:{
    title:`${appName} Issues API`,
    version:'1.0.0',
-   description:`Bring external feedback into your ${appName} portal as issues, read issue status, and post updates using scoped API keys.`
+   description:`Create issues in your ${appName} portal, read issue status, and post updates using scoped API keys.`
   },
   servers:[{url:`${portal}/api/v1`}],
   security:[{BearerAuth:[]},{ApiKeyHeader:[]}],
@@ -232,7 +232,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
      properties:{
       projectId:{type:'string',description:'24-character project ID. Optional when the API key is scoped to a single project.'},
       title:{type:'string',minLength:1,maxLength:200,description:'Short issue summary.'},
-      description:{type:'string',maxLength:10000,description:'Detailed feedback description.'},
+      description:{type:'string',maxLength:10000,description:'Detailed issue description.'},
       page:{type:'string',maxLength:2048,description:'Page or file URL (alias: url). Defaults to the issue URL.'},
       url:{type:'string',maxLength:2048,description:'Alias for page.'},
       environment:{type:'string',maxLength:80,default:'api',description:'Environment label (e.g. production, staging, ios, api).'},
@@ -359,7 +359,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
      }
     },
     post:{
-     summary:'Create an issue from external feedback (requires issues:write)',
+     summary:'Create an issue (requires issues:write)',
      parameters:[
       {name:'Idempotency-Key',in:'header',required:false,schema:{type:'string',maxLength:200},description:'Optional deduplication key per project (used as externalId when body.externalId is omitted).'}
      ],

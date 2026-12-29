@@ -440,7 +440,7 @@ try {
  await page.waitForURL(origin+'/settings/profile');
  assert.equal(await page.locator('nav.settings-nav a[href="/settings/white-labeling"], nav.settings-nav a[href^="/settings/organization"]').count(),0);
  await fits();
- await page.getByRole('link',{name:'All feedback 0',exact:true}).click();
+ await page.getByRole('link',{name:'Issues 0',exact:true}).click();
  await page.waitForURL(origin+'/issues');
  await page.getByRole('link',{name:'Projects',exact:true}).click();
  await page.getByText('Sunday website',{exact:true}).waitFor();

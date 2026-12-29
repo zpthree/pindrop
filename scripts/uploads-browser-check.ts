@@ -89,7 +89,7 @@ endobj
  await reviewPage.goto(origin+imageLink);await reviewPage.getByRole('heading',{name:'Homepage concept',level:1}).waitFor();await reviewPage.locator('.image-sheet img').waitFor();assert.ok(await reviewPage.locator('.image-sheet img').evaluate((img:HTMLImageElement)=>img.complete&&img.naturalWidth>0));
  assert.equal(await reviewPage.getByLabel('Email',{exact:true}).inputValue(),'reviewer@example.test');await reviewPage.getByLabel('Add as a separate issue').check();await reviewPage.getByLabel('Summary',{exact:true}).fill('Image browser review');await reviewPage.getByLabel('Details',{exact:true}).fill('Please update the heading');await reviewPage.waitForLoadState('networkidle');
  await reviewPage.locator('form').evaluate((form:HTMLFormElement)=>{form.requestSubmit();form.requestSubmit();});
- await reviewPage.getByText('Your feedback has been sent to the team.',{exact:true}).waitFor();
+ await reviewPage.getByText('Your issue has been sent to the team.',{exact:true}).waitFor();
  assert.equal(await store.db.collection('reports').countDocuments({title:'Image browser review'}),1);
  await reviewPage.goto(origin+pdfLink);await reviewPage.getByLabel('Page number',{exact:true}).waitFor();
  await reviewPage.getByText('Loading page 1…',{exact:true}).waitFor({state:'hidden'});
@@ -97,7 +97,7 @@ endobj
  assert.ok(red>240&&green<15&&blue<15,'JPEG 2000 image rendered in the uploaded PDF');
  const source=new URL(await reviewPage.getByRole('link',{name:'Open original file'}).getAttribute('href'),origin).pathname+new URL(reviewPage.url()).search;const response=await reviewer.request.get(origin+source);assert.equal(response.status(),200);assert.equal(response.headers()['content-type'],'application/pdf');assert.deepEqual(await response.body(),pdf);
 
- assert.equal(await reviewPage.getByLabel('Email',{exact:true}).inputValue(),'reviewer@example.test');await reviewPage.getByLabel('Add as a separate issue').check();await reviewPage.getByLabel('Summary',{exact:true}).fill('PDF browser review');await reviewPage.getByRole('button',{name:'Send feedback',exact:true}).click();await reviewPage.getByText('Your feedback has been sent to the team.',{exact:true}).waitFor();
+ assert.equal(await reviewPage.getByLabel('Email',{exact:true}).inputValue(),'reviewer@example.test');await reviewPage.getByLabel('Add as a separate issue').check();await reviewPage.getByLabel('Summary',{exact:true}).fill('PDF browser review');await reviewPage.getByRole('button',{name:'Submit issue',exact:true}).click();await reviewPage.getByText('Your issue has been sent to the team.',{exact:true}).waitFor();
  await page.goto(origin+'/issues');await page.getByText('Image browser review',{exact:true}).waitFor();await page.getByText('PDF browser review',{exact:true}).waitFor();
  await page.goto(origin+'/settings/reviews',{waitUntil:'networkidle'});
  const guideRow=page.locator('.settings-list-row').filter({hasText:'Brochure.pdf'});
@@ -165,10 +165,10 @@ trailer<</Root 1 0 R>>
  await viewer.getByRole('button',{name:'View screenshot history'}).click();
  const history=viewer.getByRole('dialog');
  await history.getByText('Revision 3 · Page 42',{exact:true}).waitFor();
- assert.equal(await history.getByLabel('Feedback pin').count(),0);
+ assert.equal(await history.getByLabel('Issue pin').count(),0);
  await history.getByRole('button',{name:'Older screenshot'}).click();
  await history.getByText('Revision 1 · Page 1',{exact:true}).waitFor();
- await history.getByLabel('Feedback pin').waitFor();
+ await history.getByLabel('Issue pin').waitFor();
  await history.getByRole('button',{name:'Close screenshot'}).click();
  await viewer.getByRole('button',{name:'Undo',exact:true}).click();
  await viewer.getByText('Previous screenshot restored.').waitFor();

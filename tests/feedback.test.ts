@@ -57,7 +57,7 @@ test('real Mongo: scoped revocable devices, reports, combined filters, screensho
  const detail=await store.detail(String(report._id));assert.equal(detail.comments.length,1);assert.equal(detail.report.reporterId,String(member._id));
  assert.deepEqual(detail.report.screenshotPin,{x:.75,y:.25});
  const originalScreenshot=(await store.screenshot(String(report._id)))!.bytes;assert.equal(originalScreenshot.length,68);
- await assert.rejects(()=>store.updateReport(admin,String(report._id),{screenshotPin:{x:.1,y:.9}}),/set when feedback is captured/);
+ await assert.rejects(()=>store.updateReport(admin,String(report._id),{screenshotPin:{x:.1,y:.9}}),/set when the issue is created/);
  assert.deepEqual((await store.detail(String(report._id))).report.screenshotPin,{x:.75,y:.25});
  assert.deepEqual((await store.screenshot(String(report._id)))!.bytes,originalScreenshot,'rejected pin edits preserve image bytes');
  for(const screenshotPin of [{x:-.1,y:.5},{x:.2,y:1.1},{x:NaN,y:.5},{x:'0.2',y:.5},null])await assert.rejects(()=>store.updateReport(admin,String(report._id),{screenshotPin}));
@@ -67,7 +67,7 @@ test('real Mongo: scoped revocable devices, reports, combined filters, screensho
  const pdf=await store.createReport(member,{projectId:String(project._id),title:'PDF issue',page:'file:///D:/Shared/Book.pdf',environment:'staging',pdfPin,screenshot});
  assert.deepEqual((await store.detail(String(pdf._id))).report.pdfPin,pdfPin);
  assert.deepEqual((await store.detail(String(pdf._id))).report.screenshotPin,{x:.3,y:.7,width:.2,height:.1});
- await assert.rejects(()=>store.updateReport(admin,String(pdf._id),{pdfPin:{...pdfPin,pageNumber:3}}),/set when feedback/);
+ await assert.rejects(()=>store.updateReport(admin,String(pdf._id),{pdfPin:{...pdfPin,pageNumber:3}}),/set when the issue is created/);
  await assert.rejects(()=>store.createReport(member,{projectId:String(project._id),title:'Bad PDF',page:'file:///D:/Shared/Book.pdf',environment:'staging',pdfPin}),/screenshot/);
 
  await assert.rejects(()=>store.updateReport(admin,String(report._id),{}),/Provide status, proof, or assignees/);
