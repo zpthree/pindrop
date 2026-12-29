@@ -99,6 +99,19 @@ test('R2 preserves private assets, version history and quota across migration an
  assert.equal(await migrateR2(db, true), 0);
  assert.equal(objects.size, 8);
  assert.equal(await db.collection('uploadFiles.chunks').countDocuments(), 0);
+ // Simulate a stop after publishing the pointer and before retiring its GridFS copy.
+ const leftover = bucket.openUploadStreamWithId(stream.id, 'test.pdf', { metadata: store.scope });
+ leftover.end(pdf);
+ await finished(leftover);
+ await db.collection('uploads').updateOne({ _id: stream.id }, { $set: { retiredGridfsId: stream.id } });
+ assert.equal(await migrateR2(db, false), 1);
+ corruptRead = true;
+ await assert.rejects(migrateR2(db, true), /verification failed/);
+ assert.equal(await db.collection('uploadFiles.chunks').countDocuments(), 1);
+ corruptRead = false;
+ assert.equal(await migrateR2(db, true), 1);
+ assert.equal(await db.collection('uploadFiles.chunks').countDocuments(), 0);
+ assert.equal(objects.size, 8);
  await db.collection('organizationStorage').deleteMany({});
  assert.deepEqual(await storageBreakdown(store), before);
  assert.deepEqual((await store.screenshot(id, 1))?.bytes, png);

@@ -24,9 +24,10 @@ export async function migrateR2(db: Db, apply: boolean) {
    continue;
   }
   for await (const doc of collection.find(query)) {
-   const original: Binary = field.split('.').reduce((value, key) => value[key], doc as any);
+   const owner = name === 'settings' ? doc[field.split('.')[0]] : doc;
+   const original: Binary = field === 'screenshot' ? doc.screenshot : owner.bytes;
    const body = Buffer.from(original.value());
-   const type = field === 'screenshot' ? 'image/png' : name === 'settings' ? doc[field.split('.')[0]].type : doc.type;
+   const type = field === 'screenshot' ? 'image/png' : owner.type;
    const prefix = name === 'avatars' ? 'avatars/' + doc._id : name === 'settings' ? 'branding/' + doc._id : doc.organizationId + '/' + name;
    await withAsset(prefix, type, body, async asset => {
     if (!(await readAsset(asset)).equals(body)) throw new Error('R2 verification failed');
@@ -38,29 +39,36 @@ export async function migrateR2(db: Db, apply: boolean) {
  }
 
  const files = db.collection('uploadFiles.files');
- const legacy = { gridfsId: { $exists: true } };
+ const legacy = { $or: [{ gridfsId: { $exists: true } }, { retiredGridfsId: { $exists: true } }] };
  if (!apply) return count + await uploads.countDocuments(legacy);
  for await (const file of uploads.find(legacy)) {
-  const gridfsId = file.gridfsId;
-  const source = await files.findOne({ _id: gridfsId, 'metadata.organizationId': file.organizationId });
-  if (!source || source.length !== file.size) throw new Error('Missing or inconsistent GridFS file ' + file._id);
-  const body = await buffer(bucket.openDownloadStream(gridfsId));
-  if (body.length !== file.size) throw new Error('Incomplete GridFS file ' + file._id);
-  await withAsset(file.organizationId + '/uploads', file.type, body, async asset => {
-   if (!(await readAsset(asset)).equals(body)) throw new Error('R2 verification failed');
-   const result = await uploads.updateOne({ _id: file._id, gridfsId }, {
-    $set: { bytes: asset, retiredGridfsId: gridfsId }, $unset: { gridfsId: '' }
+  const gridfsId = file.gridfsId ?? file.retiredGridfsId;
+  const source = await files.findOne({ _id: gridfsId });
+  if (source && (source.metadata?.organizationId !== file.organizationId || source.length !== file.size)) {
+   throw new Error('Inconsistent GridFS file ' + file._id);
+  }
+  const body = source ? await buffer(bucket.openDownloadStream(gridfsId)) : null;
+  if (body && body.length !== file.size) throw new Error('Incomplete GridFS file ' + file._id);
+  if (file.retiredGridfsId) {
+   // A previous run published the reference. Recheck it before deleting any
+   // remaining data, in case this run is pointing to a different bucket.
+   const saved = await readAsset(file.bytes);
+   if (saved.length !== file.size || (body && !saved.equals(body))) throw new Error('R2 verification failed');
+  } else {
+   if (!body) throw new Error('Missing GridFS file ' + file._id);
+   await withAsset(file.organizationId + '/uploads', file.type, body, async asset => {
+    if (!(await readAsset(asset)).equals(body)) throw new Error('R2 verification failed');
+    const result = await uploads.updateOne({ _id: file._id, gridfsId }, {
+     $set: { bytes: asset, retiredGridfsId: gridfsId }, $unset: { gridfsId: '' }
+    });
+    if (!result.matchedCount) throw new Error('File changed during migration. Stop all writers and retry.');
    });
-   if (!result.matchedCount) throw new Error('File changed during migration. Stop all writers and retry.');
-  });
+  }
+  // Delete the header first. Any remaining header always has complete chunks.
+  await files.deleteOne({ _id: gridfsId, 'metadata.organizationId': file.organizationId });
+  await db.collection('uploadFiles.chunks').deleteMany({ files_id: gridfsId });
+  await uploads.updateOne({ _id: file._id, retiredGridfsId: gridfsId }, { $unset: { retiredGridfsId: '' } });
   count++;
- }
- // Keep a cleanup marker until both deletions finish so a restart can resume.
- for await (const file of uploads.find({ retiredGridfsId: { $exists: true }, 'bytes.r2Key': { $exists: true } })) {
-  const _id = file.retiredGridfsId;
-  await db.collection('uploadFiles.chunks').deleteMany({ files_id: _id });
-  await files.deleteOne({ _id, 'metadata.organizationId': file.organizationId });
-  await uploads.updateOne({ _id: file._id, retiredGridfsId: _id }, { $unset: { retiredGridfsId: '' } });
  }
  return count;
 }
@@ -73,7 +81,8 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
  try {
   const db = client.db(process.env.MONGODB_DATABASE || 'internal_feedback');
   const count = await migrateR2(db, apply);
-  console.log(apply ? `Moved and verified ${count} assets.` : `Found ${count} assets to migrate. No writes made.`);
+  const label = count === 1 ? 'asset' : 'assets';
+  console.log(apply ? `Moved and verified ${count} ${label}.` : `Found ${count} ${label} to migrate. No writes made.`);
  } finally {
   await client.close();
   r2()?.client.destroy();
