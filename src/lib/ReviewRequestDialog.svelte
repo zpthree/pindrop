@@ -86,7 +86,7 @@
   {#if proof}
    <p>Send reviewers a review guide for <strong>{proof.title}</strong> ({itemCount} {itemCount === 1 ? 'item' : 'items'} in {project?.name || 'this project'}).</p>
   {:else}
-   <p>Upload images or PDFs, or send reviewers a list of pages. A proof will be created automatically to track feedback and sign-off.</p>
+   <p>Upload images or PDFs, or send reviewers a list of pages. A proof will be created automatically to track issues and sign-off.</p>
   {/if}
   <form onsubmit={(event)=>{event.preventDefault();send();}}>
    {#if !proof}
@@ -100,7 +100,7 @@
    <small>Up to 20 recipients, separated by commas or new lines.</small>
    <label>Review notes (optional)<textarea bind:value={notes} rows="3" maxlength="2000" disabled={busy} placeholder="What should reviewers focus on?"></textarea></label>
    <AccessDuration label="Review guide availability" bind:hours disabled={busy} />
-   {#if hours === 'until-revoked'}<small>Anyone with the link can leave feedback and view any uploaded files until you revoke it in Organization settings → Review guides.</small>{/if}
+   {#if hours === 'until-revoked'}<small>Anyone with the link can report issues and view any uploaded files until you revoke it in Organization settings → Review guides.</small>{/if}
    {#if reviewUrls.length}<p class="info">Reviewers can use the guide without signing in. No website script is needed.</p>{/if}
    <details bind:open={showPreview}>
     <summary>Preview review email</summary>

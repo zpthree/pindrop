@@ -12,7 +12,7 @@ export const load: PageServerLoad = async ({ cookies, setHeaders }) => {
  if (session) {
   const identity = await (await getStore()).identity(session);
   if (identity) {
-   workspaceHref = identity.active ? '/inbox' : '/organizations';
+   workspaceHref = identity.active ? '/issues' : '/organizations';
   }
  }
  return { changelog, workspaceHref };

@@ -1,9 +1,9 @@
 <script lang="ts">
  import TableRegion from './TableRegion.svelte';
  import StatusBadge from './StatusBadge.svelte';
- import { assigneeIds, formatDate, projectName, reportApprovals, requiredApproverIds, type Project } from './feedback.ts';
+ import { assigneeIds, formatDate, formatDueDate, projectName, reportApprovals, requiredApproverIds, type Project } from './feedback.ts';
  import {goto} from '$app/navigation';
- import {inboxUrl} from './api.ts';
+ import {issuesUrl} from './api.ts';
  import UserAvatar from '#lib/UserAvatar.svelte';
 
  export let reports:Record<string,any>[];
@@ -71,10 +71,10 @@
  function openReport(event:MouseEvent,id:string){
   if(event.defaultPrevented||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey||event.button!==0)return;
   if((event.target as HTMLElement|null)?.closest('a,button,input,select,textarea,[role=tooltip]'))return;
-  void goto(inboxUrl(id,search));
+  void goto(issuesUrl(id,search));
  }
 </script>
- <TableRegion label="Feedback">
+ <TableRegion label="Issues">
   <table class="feedback-table data-table">
    <thead>
     <tr>
@@ -97,7 +97,7 @@
      {@const path=pagePath(report.page)}
      <tr class="report-row" onclick={(e)=>openReport(e,report._id)}>
       <th scope="row" class="report-title-cell">
-       <a href={inboxUrl(report._id,search)} class="report-link" aria-describedby={path ? `url-${report._id}` : undefined}>
+       <a href={issuesUrl(report._id,search)} class="report-link" aria-describedby={path ? `url-${report._id}` : undefined}>
         <b>{report.title}</b>
        </a>
        {#if report.source || path}
@@ -105,6 +105,9 @@
        {/if}
        {#if path}
         <span use:urlTooltip id={`url-${report._id}`} class="url-tooltip" role="tooltip" popover="manual">{report.page}</span>
+       {/if}
+       {#if report.dueDate}
+        <small class="due">Due <time datetime={report.dueDate}>{formatDueDate(report.dueDate)}</time></small>
        {/if}
        {#if report.involvement}
         <small>{Object.entries(report.involvement).filter(([,included])=>included).map(([key])=>labels[key]).join(' · ')}{#if report.visitorSubmitted} · {reporter?.hasContactEmail === false ? 'No email provided' : 'Email unverified'}{/if}</small>
@@ -154,6 +157,7 @@
   </table>
  </TableRegion>
 <style>
+ .due { margin-top: 4px; font-weight: 600; }
  .url-tooltip {
   position:fixed;
   inset:auto;

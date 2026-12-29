@@ -353,7 +353,7 @@ test('HTTP API: portal session, extension device token, and SSR render thumbs-up
   assert.equal(extDetail.comments[0].reactions.thumbs_up.length, 2);
 
   // SSR of issue detail renders the thumbs-up reaction button and count.
-  const issueHtml = await (await fetch(`${origin}/inbox/${report._id}`, { headers: { Cookie: 'feedback_session=' + adminAuth.token } })).text();
+  const issueHtml = await (await fetch(`${origin}/issues/${report._id}`, { headers: { Cookie: 'feedback_session=' + adminAuth.token } })).text();
   assert.match(issueHtml, /aria-pressed="true" aria-label="Thumbs up"/);
   assert.match(issueHtml, /class="reaction-count[^"]*">2<\/span>/);
 

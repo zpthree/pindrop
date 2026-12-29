@@ -23,6 +23,6 @@ export const GET:RequestHandler=async({params,url,getClientAddress})=>{
    borderColor
   }),{headers});
  }catch(error){
-  return new Response('/* Website feedback is unavailable. */',{status:error instanceof Problem?error.status:503,headers});
+  return new Response('/* Reporting website issues is unavailable. */',{status:error instanceof Problem?error.status:503,headers});
  }
 };

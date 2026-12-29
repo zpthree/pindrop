@@ -19,7 +19,7 @@
  let interval: BillingInterval = 'month';
  $: selectedPlan = data.plans.find(plan => plan.id === selectedPlanId) ?? data.plans[0] ?? null;
  $: currentPlan = data.plans.find(plan => plan.id === data.billing.planId) ?? null;
- $: refreshUrl = '/billing?refresh=1' + (next && next !== '/inbox' ? '&next=' + encodeURIComponent(next) : '');
+ $: refreshUrl = '/billing?refresh=1' + (next && next !== '/issues' ? '&next=' + encodeURIComponent(next) : '');
  $: billing = data.billing;
  $: admin = data.organization.role === 'admin';
  $: choosing = admin && billing.configured && billing.canCheckout && !billing.hasAccess && !!selectedPlan;

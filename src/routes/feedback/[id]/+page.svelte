@@ -373,7 +373,7 @@
   }
   if(!capturing||event.data?.id!==captureId)return;
   if(event.data.type==='fieldnotes-capture-started'){
-   waitForCapture(60000,captureIntent==='attach'?'Capture timed out. Try again.':'Capture timed out. Try again or send feedback without a screenshot.');
+   waitForCapture(60000,captureIntent==='attach'?'Capture timed out. Try again.':'Capture timed out. Try again or submit the issue without a screenshot.');
   }
   if(event.data.type==='fieldnotes-capture-result'){
    window.clearTimeout(captureTimer);
@@ -430,7 +430,7 @@
     window.clearTimeout(timeout);
     window.removeEventListener('message',receive);
     if(current)resolve();
-    else reject(new Error('The website changed or stopped responding. Reopen feedback on the current page.'));
+    else reject(new Error('The website changed or stopped responding. Reopen the issue form on the current page.'));
    }
    function receive(event:MessageEvent){
     if(event.source===window.parent&&event.origin===data.parentOrigin&&event.data?.type==='fieldnotes-page-result'&&event.data.id===id)
@@ -448,7 +448,7 @@
    const response=await fetch((data.review?'/api/review-feedback/':'/api/visitor-feedback/')+data.projectId,{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({widgetPublic:!!data.issueGroups,review:data.review,page:data.page,environment:data.environment,email,title,description,pin,separateIssue,requireChanges:isProofCommentMode&&requireChanges,...image})});
    const result=await response.json().catch(()=>null);
    if(!response.ok){
-    throw new Error(result?.error||(response.status===413?'The server rejected the screenshot size. Remove the screenshot, then try capturing with a smaller browser window.':'Could not send feedback. Try again.'));
+    throw new Error(result?.error||(response.status===413?'The server rejected the screenshot size. Remove the screenshot, then try capturing with a smaller browser window.':'Could not report an issue. Try again.'));
    }
    sentAsProofComment=result?.kind==='proof_comment';
    sentWithScreenshot=!!image;sent=true;title='';description='';showDetails=false;separateIssue=false;requireChanges=false;attachment=undefined;attachmentMode=null;clearPin();
@@ -461,7 +461,7 @@
   }catch(error){message=(error as Error).message;}finally{busy=false;}
  }
 </script>
-<svelte:head><title>Feedback · {data.projectName}</title><meta name="robots" content="noindex,nofollow"/><meta name="referrer" content="no-referrer"/></svelte:head>
+<svelte:head><title>Issues · {data.projectName}</title><meta name="robots" content="noindex,nofollow"/><meta name="referrer" content="no-referrer"/></svelte:head>
 <svelte:window onkeydown={(event)=>{if(event.key==='Escape'){if(shotMenuOpen){event.preventDefault();shotMenuOpen=false;shotToggle?.focus();}else if(replyingTo){event.preventDefault();replyingTo=null;}else close();}}} onblur={()=>{shotMenuOpen=false;}} onpointerdown={closeShotMenuOutside} onfocusin={closeShotMenuOutside} onmessage={receiveWidgetMessage}/>
 <div class="standalone" class:visitor-sidebar={data.embedded}>
 <main>
@@ -491,7 +491,7 @@
     {/if}
    {/if}
    {#if canPin}
-    <button type="button" class="icon-btn close-btn" aria-label="Close feedback" disabled={busy||commentBusy} onclick={close}>
+    <button type="button" class="icon-btn close-btn" aria-label="Close issues" disabled={busy||commentBusy} onclick={close}>
      <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18 18 6M6 6l12 12"/></svg>
     </button>
    {/if}
@@ -625,8 +625,8 @@
  {/if}
  <div hidden={showingIssues}>
  {#if sent}
-  <h1>Thanks for your feedback!</h1><p role="status">{sentAsProofComment?'Your comment has been added to the proof.':sentWithScreenshot?'Your feedback and screenshot have been sent to the team.':'Your feedback has been sent to the team.'}</p>
-  <button type="button" onclick={()=>sent=false}>Leave more feedback</button>
+  <h1>Thank you!</h1><p role="status">{sentAsProofComment?'Your comment has been added to the proof.':sentWithScreenshot?'Your issue and screenshot have been sent to the team.':'Your issue has been sent to the team.'}</p>
+  <button type="button" onclick={()=>sent=false}>Submit another</button>
  {:else}
   {#if data.review}
    <h1>What stood out?</h1>
@@ -641,7 +641,7 @@
   <form onsubmit={requestCapture}>
    {#if canPin}
     <div class="capture-row">
-     <button type="button" class="outline-btn" aria-pressed={Boolean(pin)} onclick={startPin} disabled={busy||picking||capturing}>{pin?'Move pin':'Pin feedback'}</button>
+     <button type="button" class="outline-btn" aria-pressed={Boolean(pin)} onclick={startPin} disabled={busy||picking||capturing}>{pin?'Move pin':'Pin issue'}</button>
      {#if canCapture}
       <span class="capture-or">or</span>
       <div class="split" bind:this={shotSplit}>
@@ -688,9 +688,9 @@
       {#if separateIssue}
        — This will be created as a separate issue outside this proof.
       {:else if pin || attachment}
-       — {pin?'Pinned feedback':'Feedback with a screenshot'} will be linked as an issue on this proof.
+       — This {pin?'pin':'screenshot'} will create a linked issue on the proof.
       {:else}
-       — Feedback without a pin or screenshot will be added as a comment on this proof.
+       — Without a pin or screenshot, this will add a comment to the proof.
       {/if}
      </p>
      {#if isProofCommentMode}
@@ -733,9 +733,9 @@
     <input id="visitor-email" bind:this={emailInput} type="email" bind:value={email} required={data.requireEmail} maxlength="254" autocomplete="email" placeholder="you@example.com" aria-describedby={!data.requireEmail?'visitor-email-hint':undefined} oninvalid={()=>{emailCollapsed=false;}} oninput={(event)=>{clearEmailValidity();rememberContact(event.currentTarget.value);}}/>
     {#if !data.requireEmail}<small id="visitor-email-hint" class="field-hint">Add your email if you’d like us to follow up with you.</small>{/if}
    </div>
-   {#if !data.review}<small class="page-path">Feedback for {new URL(data.page).pathname}</small>{/if}
+   {#if !data.review}<small class="page-path">Issue for {new URL(data.page).pathname}</small>{/if}
    {#if message}<p class="error" role="alert">{message}</p>{/if}
-   <button type="submit" disabled={busy||picking||capturing||!ready}>{capturing&&captureIntent==='submit'?'Waiting for tab capture…':busy?'Sending…':attachment?'Send with screenshot':pin&&canCapture?'Capture & submit':'Send feedback'}</button>
+   <button type="submit" disabled={busy||picking||capturing||!ready}>{capturing&&captureIntent==='submit'?'Waiting for tab capture…':busy?'Sending…':attachment?'Send with screenshot':pin&&canCapture?'Capture & submit':isProofCommentMode?'Add comment':'Submit issue'}</button>
    {#if pin&&canCapture&&!attachment}{#if !(capturing&&captureIntent==='attach')}<small class="capture-help">Choose this tab when Chrome asks what to share.</small>{/if}<button class="without-screenshot" type="submit" value="without-screenshot" disabled={busy||picking||(capturing&&captureIntent==='attach')}>Send without screenshot</button>{/if}
   </form>
  {/if}

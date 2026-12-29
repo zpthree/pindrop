@@ -1,7 +1,8 @@
 <script lang="ts">
  import { useConfirmation } from '#lib/app/ConfirmationDialog.svelte';
- import { type CommentAction, assigneeIds, formatDate, guestRenameLabel, pendingApproverIds, projectName, reportApprovals, requiredApproverIds, resolveBlockReason as resolveBlocker, statusLabels } from '#lib/app/feedback.ts';
+ import { type CommentAction, assigneeIds, formatDate, formatDueDate, guestRenameLabel, pendingApproverIds, projectName, reportApprovals, requiredApproverIds, resolveBlockReason as resolveBlocker, statusLabels } from '#lib/app/feedback.ts';
  import { createFormAction } from '#lib/app/action.ts';
+ import AgentInstructions from '#lib/app/AgentInstructions.svelte';
  import CommentComposer from '#lib/app/CommentComposer.svelte';
  import GuestNameForm from '#lib/app/GuestNameForm.svelte';
  import FormMessages from '#lib/app/FormMessages.svelte';
@@ -20,7 +21,7 @@
  import { searchSelect } from '#lib/search-select.ts';
  import ScreenshotPreview from '#lib/ScreenshotPreview.svelte';
  import { proofUploadId } from '#lib/app/proof-pages.ts';
- import { api, inboxUrl, threadSearch } from '#lib/app/api.ts';
+ import { api, issuesUrl, threadSearch } from '#lib/app/api.ts';
  import { fileViewerUrl, formatTimestamp } from '#lib/file-feedback.ts';
 
  const ask = useConfirmation();
@@ -46,6 +47,10 @@
  const action = createFormAction();
 
  $: selected = data.detail.report;
+ $: profileBase = data.detail.profileBase;
+ $: canonicalOrigin = typeof profileBase === 'string' && /^https?:\/\//i.test(profileBase) && URL.canParse(profileBase)
+  ? new URL(profileBase).origin
+  : $pageUrl.origin;
  $: parentProof = data.detail.parentProof || null;
  $: fileFeedback = selected.fileFeedback || null;
  $: uploadId = fileFeedback?.source === 'upload' ? fileFeedback.fileId : proofUploadId(selected.page, $pageUrl.origin);
@@ -134,6 +139,22 @@
   });
  }
 
+ function changeDueDate(input: HTMLInputElement) {
+  const previous = selected.dueDate ?? '';
+  if ($action.busy) {
+   input.value = previous;
+   return;
+  }
+  if (input.value === previous || !input.validity.valid) return;
+  void action.run(async () => {
+   try { await update({ dueDate: input.value || null }); }
+   catch (cause) {
+    input.value = previous;
+    throw cause;
+   }
+  });
+ }
+
  function changeStatus(select: HTMLSelectElement) {
   if ($action.busy) return;
   const previous = selected.status;
@@ -188,7 +209,7 @@
   const posted = await api('reports/' + id + '/comments', 'POST', { body, replyToId, action: commentAction });
   if (id !== selected._id) return;
   if (offset > 0 && !replyToId) {
-   await goto(inboxUrl(id, threadSearch($pageUrl.search)) + '#conversation', { invalidate: ['app:detail'] });
+   await goto(issuesUrl(id, threadSearch($pageUrl.search)) + '#conversation', { invalidate: ['app:detail'] });
   } else {
    await invalidate('app:detail');
   }
@@ -253,7 +274,7 @@
 </svelte:head>
 
 {#key selected._id}
- <article id="feedback-detail" class="feedback-detail-page" aria-label="Feedback detail">
+ <article id="feedback-detail" class="feedback-detail-page" aria-label="Issue detail">
   <div class="detail-grid">
    <header class="detail-header">
     <div class="detail-header-row">
@@ -294,7 +315,7 @@
      <p class="description">No description provided.</p>
     {/if}
 
-    <section class="detail-summary" aria-label="Feedback summary">
+    <section class="detail-summary" aria-label="Issue summary">
      {#if fileFeedback}
       <div class="folder-file-context">
        <div class="folder-file-row">
@@ -369,151 +390,9 @@
      {/if}
      <hr class="summary-divider" />
     </section>
-
-    <section id="conversation" aria-labelledby="activity-heading">
-     <h2 class="section-heading" id="activity-heading">Issue activity</h2>
-     {#if data.detail.hasOlderActivity}
-      <a href={inboxUrl(selected._id,threadSearch($pageUrl.search,offset+limit))+'#conversation'}>Older activity</a>
-     {:else if data.detail.activityTruncated}
-      <p>Older activity is outside the display limit for this issue.</p>
-     {/if}
-     {#snippet message(c: Item)}
-      <article class="message" class:mine={c.authorId === data.user._id} id={'comment-' + c._id}>
-       {#if c.kind}
-        <span class="activity-icon" aria-hidden="true">
-         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          {#if c.kind === 'status'}
-           <path d="M4 12h16m-6-6 6 6-6 6" />
-          {:else if c.kind === 'screenshot'}
-           <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m21 15-5-5L5 21"/>
-          {:else if c.kind === 'approval'}
-           {#if c.approved}
-            <circle cx="12" cy="12" r="9" /><path d="m8.5 12.5 2.5 2.5 4.5-5" />
-           {:else}
-            <circle cx="12" cy="12" r="9" /><path d="m9 9 6 6m0-6-6 6" />
-           {/if}
-          {:else if c.kind === 'approval_requirement'}
-           <path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6l-7-3Z" /><path d="m9 12 2 2 4-4" />
-          {:else}
-           <circle cx="9" cy="7" r="4" />
-           <path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2m0-11 2 2 4-4" />
-          {/if}
-         </svg>
-        </span>
-       {:else}
-        <UserAvatar user={userById(c.authorId)} size={32} />
-       {/if}
-       <div>
-        <div class="message-heading">
-         <a class="person-chip" href={'/users/' + c.authorId}>
-          <strong>{person(c.authorId)}</strong>
-         </a>
-         {#if c.replyToId && c.replyToId !== c.parentId && authors.has(c.replyToId)}
-          <a class="muted" href={'#comment-' + c.replyToId}>to {person(authors.get(c.replyToId)!)}</a>
-         {/if}
-         <small>{#if c.apiSubmitted}Via API · {/if}{#if c.unverifiedAuthor}{userById(c.authorId)?.hasContactEmail === false ? 'No email provided' : 'Email unverified'} · {/if}<time datetime={c.createdAt}>{formatDate(c.createdAt)}</time>{#if c.editedAt} · edited{/if}</small>
-         {#if !c.kind}
-          <div class="comment-actions">
-           <CommentReactions
-            inline
-            disabled={Boolean(reactionBusy[c._id])}
-            reactions={reactionOverrides[c._id] ?? c.reactions}
-            currentUserId={data.user._id}
-            {person}
-            onToggle={(reaction, active) => toggleReaction(c, reaction, active)}
-           />
-           <button type="button" class="reply" title="Reply" aria-label={'Reply to ' + person(c.authorId)} aria-expanded={replyingTo?._id === c._id}
-            onclick={() => replyingTo = replyingTo?._id === c._id ? null : c}>
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-             stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-             <path d="m9 5-7 7 7 7M2 12h11a8 8 0 0 1 8 8" />
-            </svg>
-           </button>
-           {#if c.authorId === data.user._id && editingId !== c._id}
-            <button type="button" class="edit" aria-label="Edit comment" title="Edit comment"
-             disabled={$deletion.busy} onclick={() => { editingId = c._id; editingRevision = c.revision ?? 0; }}>
-             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="m15 5 4 4M3 21l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L4 16Z" />
-             </svg>
-            </button>
-            <button type="button" class="delete" aria-label="Delete comment" title="Delete comment"
-             disabled={$deletion.busy} onclick={() => removeComment(c._id)}>
-             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
-             </svg>
-            </button>
-           {/if}
-          </div>
-         {/if}
-        </div>
-        {#if c.kind === 'status'}
-         <div class="change">Changed status from <strong>{statusLabels[c.from]}</strong> to <strong>{statusLabels[c.to]}</strong></div>
-        {:else if c.kind === 'screenshot'}
-         <div class="change">
-          {c.version === 1 ? 'Added a screenshot.' : 'Updated the screenshot.'}
-          <button type="button" class="view-version" aria-haspopup="dialog" onclick={() => preview.showVersion(c.version)}>View version {c.version}</button>
-         </div>
-        {:else if c.kind === 'assignment'}
-         <div class="change">
-          {#if c.removed.length}Unassigned <strong>{c.removed.map(person).join(', ')}</strong>{/if}
-          {#if c.added.length}{c.removed.length ? ' and assigned ' : 'Assigned to '}<strong>{c.added.map(person).join(', ')}</strong>{/if}
-         </div>
-        {:else if c.kind === 'approval_requirement'}
-         <div class="change">
-          {#if c.removed.length}Removed approval requirement for <strong>{c.removed.map(person).join(', ')}</strong>{/if}
-          {#if c.added.length}{c.removed.length ? ' and required approval from ' : 'Required approval from '}<strong>{c.added.map(person).join(', ')}</strong>{/if}
-         </div>
-        {:else if c.kind === 'approval'}
-         <div class="change">
-          {c.approved ? 'Approved changes for resolution.' : 'Revoked approval.'}
-         </div>
-        {:else if editingId === c._id}
-         <CommentComposer {reportId} {mentionable} {editingId} initialBody={c.body} cancel={() => editingId = ''}
-          submit={(body) => saveComment(c._id, body)} />
-        {:else}
-         <div class="bubble"><CommentMarkdown linkImages={Boolean(c.unverifiedAuthor || c.apiSubmitted)} docId={c._id} body={c.body} mentions={c.mentions || []} /></div>
-        {/if}
-        {#if reactionErrors[c._id]}<FormMessages error={reactionErrors[c._id]} />{/if}
-        {#if deletingId === c._id}<FormMessages error={$deletion.error} />{/if}
-       </div>
-      </article>
-     {/snippet}
-     {#each threads as thread (thread.root._id)}
-      {@const active = replyingTo && (replyingTo.parentId ?? replyingTo._id) === thread.root._id}
-      <div class="thread">
-       {#if thread.root.deletedAt}
-        <small class="deleted">Comment deleted</small>
-       {:else}
-        {@render message(thread.root)}
-       {/if}
-       {#if thread.replies.length || active}
-        <div class="replies">
-         {#each thread.replies as reply (reply._id)}
-          {@render message(reply)}
-         {/each}
-         {#if active && replyingTo}
-          {@const target = replyingTo}
-          {#key target._id}
-           <CommentComposer {reportId} {mentionable} replyingTo={person(target.authorId)}
-            cancel={() => replyingTo = null} submit={(body) => postComment(body, target._id)} />
-          {/key}
-         {/if}
-        </div>
-       {/if}
-      </div>
-     {:else}
-      <p class="muted">Add the first comment to this issue.</p>
-     {/each}
-     {#if offset>0}
-      <a href={inboxUrl(selected._id,threadSearch($pageUrl.search,offset-limit))+'#conversation'}>Newer activity</a>
-     {/if}
-     <CommentComposer {reportId} {mentionable}
-      allowApproval={myApprovalRequired && !myApproval && selected.status !== 'resolved'}
-      submit={(body, action) => postComment(body, undefined, action)} />
-    </section>
    </div>
 
-   <aside class="detail-sidebar detail-card" aria-label="Feedback properties">
+   <aside class="detail-sidebar detail-card" aria-label="Issue properties">
     <div class="sidebar-project">
      <strong>{projectName(projects, selected.projectId)}</strong>
      <span class="badge environment">{selected.environment}</span>
@@ -533,6 +412,12 @@
         </option>
        {/each}
       </select>
+     </label>
+
+     <label>
+      Due date
+      <input type="date" min="0001-01-01" max="9999-12-31" value={selected.dueDate ?? ''}
+       disabled={$action.busy || data.detail.guest} onchange={(event) => changeDueDate(event.currentTarget)} />
      </label>
 
      {#if selectedRequiredIds.length}
@@ -629,6 +514,10 @@
      <FormMessages error={$action.error} />
     </div>
 
+    {#if !data.detail.guest}
+     <AgentInstructions issueUrl={canonicalOrigin + issuesUrl(selected._id)} />
+    {/if}
+
     {#if selected.externalUrl || selected.pdfPin || selected.pin || (selected.metadata && Object.keys(selected.metadata).length)}
      <div class="sidebar-extra">
       {#if selected.externalUrl}
@@ -659,6 +548,159 @@
      </div>
     {/if}
    </aside>
+
+   <section id="conversation" aria-labelledby="activity-heading">
+    <h2 class="section-heading" id="activity-heading">Issue activity</h2>
+    {#if data.detail.hasOlderActivity}
+     <a href={issuesUrl(selected._id,threadSearch($pageUrl.search,offset+limit))+'#conversation'}>Older activity</a>
+    {:else if data.detail.activityTruncated}
+     <p>Older activity is outside the display limit for this issue.</p>
+    {/if}
+    {#snippet message(c: Item)}
+     <article class="message" class:mine={c.authorId === data.user._id} id={'comment-' + c._id}>
+      {#if c.kind}
+       <span class="activity-icon" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+         {#if c.kind === 'status'}
+          <path d="M4 12h16m-6-6 6 6-6 6" />
+         {:else if c.kind === 'due_date'}
+          <rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18"/>
+         {:else if c.kind === 'screenshot'}
+          <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m21 15-5-5L5 21"/>
+         {:else if c.kind === 'approval'}
+          {#if c.approved}
+           <circle cx="12" cy="12" r="9" /><path d="m8.5 12.5 2.5 2.5 4.5-5" />
+          {:else}
+           <circle cx="12" cy="12" r="9" /><path d="m9 9 6 6m0-6-6 6" />
+          {/if}
+         {:else if c.kind === 'approval_requirement'}
+          <path d="M12 3 5 6v6c0 4.5 3 7.5 7 9 4-1.5 7-4.5 7-9V6l-7-3Z" /><path d="m9 12 2 2 4-4" />
+         {:else}
+          <circle cx="9" cy="7" r="4" />
+          <path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2m0-11 2 2 4-4" />
+         {/if}
+        </svg>
+       </span>
+      {:else}
+       <UserAvatar user={userById(c.authorId)} size={32} />
+      {/if}
+      <div>
+       <div class="message-heading">
+        <a class="person-chip" href={'/users/' + c.authorId}>
+         <strong>{person(c.authorId)}</strong>
+        </a>
+        {#if c.replyToId && c.replyToId !== c.parentId && authors.has(c.replyToId)}
+         <a class="muted" href={'#comment-' + c.replyToId}>to {person(authors.get(c.replyToId)!)}</a>
+        {/if}
+        <small>{#if c.apiSubmitted}Via API · {/if}{#if c.unverifiedAuthor}{userById(c.authorId)?.hasContactEmail === false ? 'No email provided' : 'Email unverified'} · {/if}<time datetime={c.createdAt}>{formatDate(c.createdAt)}</time>{#if c.editedAt} · edited{/if}</small>
+        {#if !c.kind}
+         <div class="comment-actions">
+          <CommentReactions
+           inline
+           disabled={Boolean(reactionBusy[c._id])}
+           reactions={reactionOverrides[c._id] ?? c.reactions}
+           currentUserId={data.user._id}
+           {person}
+           onToggle={(reaction, active) => toggleReaction(c, reaction, active)}
+          />
+          <button type="button" class="reply" title="Reply" aria-label={'Reply to ' + person(c.authorId)} aria-expanded={replyingTo?._id === c._id}
+           onclick={() => replyingTo = replyingTo?._id === c._id ? null : c}>
+           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m9 5-7 7 7 7M2 12h11a8 8 0 0 1 8 8" />
+           </svg>
+          </button>
+          {#if c.authorId === data.user._id && editingId !== c._id}
+           <button type="button" class="edit" aria-label="Edit comment" title="Edit comment"
+            disabled={$deletion.busy} onclick={() => { editingId = c._id; editingRevision = c.revision ?? 0; }}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+             <path d="m15 5 4 4M3 21l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L4 16Z" />
+            </svg>
+           </button>
+           <button type="button" class="delete" aria-label="Delete comment" title="Delete comment"
+            disabled={$deletion.busy} onclick={() => removeComment(c._id)}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+             <path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7" />
+            </svg>
+           </button>
+          {/if}
+         </div>
+        {/if}
+       </div>
+       {#if c.kind === 'status'}
+        <div class="change">Changed status from <strong>{statusLabels[c.from]}</strong> to <strong>{statusLabels[c.to]}</strong></div>
+       {:else if c.kind === 'due_date'}
+        <div class="change">
+         {#if !c.to}
+          Cleared the due date of <time datetime={c.from}>{formatDueDate(c.from)}</time>.
+         {:else}
+          {#if c.from}Changed the due date from <time datetime={c.from}>{formatDueDate(c.from)}</time>{:else}Set the due date{/if}
+          to <time datetime={c.to}>{formatDueDate(c.to)}</time>.
+         {/if}
+        </div>
+       {:else if c.kind === 'screenshot'}
+        <div class="change">
+         {c.version === 1 ? 'Added a screenshot.' : 'Updated the screenshot.'}
+         <button type="button" class="view-version" aria-haspopup="dialog" onclick={() => preview.showVersion(c.version)}>View version {c.version}</button>
+        </div>
+       {:else if c.kind === 'assignment'}
+        <div class="change">
+         {#if c.removed.length}Unassigned <strong>{c.removed.map(person).join(', ')}</strong>{/if}
+         {#if c.added.length}{c.removed.length ? ' and assigned ' : 'Assigned to '}<strong>{c.added.map(person).join(', ')}</strong>{/if}
+        </div>
+       {:else if c.kind === 'approval_requirement'}
+        <div class="change">
+         {#if c.removed.length}Removed approval requirement for <strong>{c.removed.map(person).join(', ')}</strong>{/if}
+         {#if c.added.length}{c.removed.length ? ' and required approval from ' : 'Required approval from '}<strong>{c.added.map(person).join(', ')}</strong>{/if}
+        </div>
+       {:else if c.kind === 'approval'}
+        <div class="change">
+         {c.approved ? 'Approved changes for resolution.' : 'Revoked approval.'}
+        </div>
+       {:else if editingId === c._id}
+        <CommentComposer {reportId} {mentionable} {editingId} initialBody={c.body} cancel={() => editingId = ''}
+         submit={(body) => saveComment(c._id, body)} />
+       {:else}
+        <div class="bubble"><CommentMarkdown linkImages={Boolean(c.unverifiedAuthor || c.apiSubmitted)} docId={c._id} body={c.body} mentions={c.mentions || []} /></div>
+       {/if}
+       {#if reactionErrors[c._id]}<FormMessages error={reactionErrors[c._id]} />{/if}
+       {#if deletingId === c._id}<FormMessages error={$deletion.error} />{/if}
+      </div>
+     </article>
+    {/snippet}
+    {#each threads as thread (thread.root._id)}
+     {@const active = replyingTo && (replyingTo.parentId ?? replyingTo._id) === thread.root._id}
+     <div class="thread">
+      {#if thread.root.deletedAt}
+       <small class="deleted">Comment deleted</small>
+      {:else}
+       {@render message(thread.root)}
+      {/if}
+      {#if thread.replies.length || active}
+       <div class="replies">
+        {#each thread.replies as reply (reply._id)}
+         {@render message(reply)}
+        {/each}
+        {#if active && replyingTo}
+         {@const target = replyingTo}
+         {#key target._id}
+          <CommentComposer {reportId} {mentionable} replyingTo={person(target.authorId)}
+           cancel={() => replyingTo = null} submit={(body) => postComment(body, target._id)} />
+         {/key}
+        {/if}
+       </div>
+      {/if}
+     </div>
+    {:else}
+     <p class="muted">Add the first comment to this issue.</p>
+    {/each}
+    {#if offset>0}
+     <a href={issuesUrl(selected._id,threadSearch($pageUrl.search,offset-limit))+'#conversation'}>Newer activity</a>
+    {/if}
+    <CommentComposer {reportId} {mentionable}
+     allowApproval={myApprovalRequired && !myApproval && selected.status !== 'resolved'}
+     submit={(body, action) => postComment(body, undefined, action)} />
+   </section>
   </div>
  </article>
 {/key}
@@ -716,6 +758,7 @@
  .detail-grid {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 324px;
+  grid-template-rows: auto auto 1fr;
   align-items: start;
  }
 
@@ -748,7 +791,7 @@
 
  .detail-sidebar {
   grid-column: 2;
-  grid-row: 2;
+  grid-row: 2 / span 2;
   position: sticky;
   top: 84px;
   padding: 0 24px;
@@ -965,7 +1008,9 @@
  }
 
  #conversation {
-  padding-top: 12px;
+  grid-column: 1;
+  min-width: 0;
+  padding-top: 32px;
   scroll-margin-top: 84px;
  }
 
@@ -1128,7 +1173,7 @@
  @media (max-width: 900px) {
   .detail-grid {
    grid-template-columns: minmax(0, 1fr);
-   grid-template-rows: auto;
+   grid-template-rows: none;
   }
 
   .detail-sidebar {
@@ -1136,6 +1181,7 @@
    grid-row: auto;
    margin-top: 18px;
    position: static;
+   padding: 0;
   }
  }
 
@@ -1148,13 +1194,6 @@
    font-size: 26px;
   }
 
-  .detail-card {
-   padding: 20px;
-  }
-
-  .detail-sidebar {
-   padding-block: 0;
-  }
  }
 
  .folder-file-context {

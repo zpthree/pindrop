@@ -160,22 +160,37 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const available=(await call(all,'list_projects')).projects;
  assert.ok(available.length>200&&available.some((p:any)=>p.id===projectId));
  await store.db.collection('projects').deleteMany({_id:{$in:Object.values(extraProjects.insertedIds)}});
- const summary = { title: 'Checkout fails', summary: 'Only mobile Safari. Can someone reproduce?', idempotencyKey: 'chat-1' };
+ const summary = { title: 'Checkout fails', summary: 'Only mobile Safari. Can someone reproduce?', idempotencyKey: 'chat-1', dueDate: '2028-02-29' };
  await denied(read, 'create_issue', summary);
  await denied(write, 'create_issue', { ...summary, projectId: other });
  await denied(write, 'create_issue', { ...summary, summary: ' ' });
+ for (const dueDate of ['2027-02-29', '0000-01-01']) {
+  await denied(write, 'create_issue', { ...summary, dueDate }, /dueDate/);
+ }
  await denied(all, 'create_issue', summary);
  const created = await call(write, 'create_issue', summary);
  const issue = created.url;
- assert.equal(issue, origin + '/inbox/' + created.id);
+ assert.equal(issue, origin + '/issues/' + created.id);
  assert.deepEqual(await call(write, 'create_issue', summary), { ...created, created: false });
  assert.equal(await store.reportCount(), 1);
  await denied(write, 'get_issue', { issue });
- const portal = await fetch(issue, { headers: session });
+ const alias = new URL(issue);
+ alias.hostname = 'localhost';
+ const portal = await fetch(alias, { headers: session });
  assert.equal(portal.status, 200);
  const html = await portal.text();
  assert.ok(html.includes(summary.summary));
- assert.doesNotMatch(html, /Copy AI review prompt|connected via MCP/);
+ assert.match(html, /Copy summary for agent/);
+ assert.match(html, /Preview summary/);
+ const prompt = html.match(/<textarea[^>]*id="agent-instructions"[^>]*>([\s\S]*?)<\/textarea>/)?.[1];
+ assert.ok(prompt, 'issue page renders the agent summary preview');
+ assert.ok(prompt.includes('get_issue with ' + JSON.stringify({ issue })), 'agent summary uses APP_ORIGIN on an alias');
+ assert.ok(prompt.includes('get_issue_screenshot'));
+ assert.doesNotMatch(prompt, /investigate and fix|verify the fix/i, 'agent summary stays informative without prescribing a task');
+ assert.ok(!prompt.includes(alias.href));
+ assert.ok(html.includes('href="/settings/mcp-access"'));
+ const legacy = await call(read, 'get_issue', { issue: origin + '/inbox/' + created.id });
+ assert.equal(legacy.issue.url, issue);
  const accessPage = async (kind: 'api' | 'mcp', headers = session) => {
   const response = await fetch(origin + '/settings/' + kind + '-access', { headers });
   assert.equal(response.status, 200);
@@ -203,12 +218,13 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const beta = await call(all, 'create_issue', { ...summary, projectId: other });
  for (const tool of ['get_issue', 'get_issue_screenshot']) await denied(read, tool, { issue: beta.url });
  await denied(write, 'add_comment', { issue: beta.id, body: 'Wrong project' });
- await denied(read, 'get_issue', { issue: 'https://other.test/inbox/' + created.id });
+ await denied(read, 'get_issue', { issue: 'https://other.test/issues/' + created.id });
  await denied(read, 'search_issues', { projectId: other });
  assert.deepEqual((await call(read,'search_issues',{query:'x'.repeat(200)})).issues,[]);
  const results = await call(read, 'search_issues', { query: 'check', status: 'open' });
  assert.equal(results.total, 1);
  assert.equal(results.issues[0].url, issue);
+ assert.equal(results.issues[0].dueDate, summary.dueDate);
  await store.updateReport(member.user, created.id, { status: 'changes_required' });
  for (const status of ['changes_required', 'unresolved']) {
   const matches = await call(read, 'search_issues', { query: 'check', status });
@@ -222,6 +238,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.equal(comment.issueId, created.id);
  const detail = await call(read, 'get_issue', { issue, commentLimit: 1 });
  assert.equal(detail.issue.description, summary.summary);
+ assert.equal(detail.issue.dueDate, summary.dueDate);
  assert.equal(detail.issue.source, 'MCP');
  assert.equal(detail.comments[0].body, 'I found a workaround.');
  assert.equal(detail.nextCommentOffset, 1);
@@ -472,7 +489,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   await denied(write, 'update_issue_screenshot', { ...update, screenshot: 'AAAA' }, 'Invalid PNG');
   await denied(write, 'update_issue_screenshot', { ...update, screenshotPin: { x: 0.8, y: 0, width: 0.3, height: 0.1 } }, /within screenshot bounds/);
   await denied(write, 'update_issue_screenshot', { ...update, viewport: { width: 800, height: 600, scrollY: 1 } }, /both scrollX and scrollY/);
-  await denied(write, 'update_issue_screenshot', { ...update, issue: 'https://other.test/inbox/' + pinOnly.id }, /Provide a pindrop issue ID/);
+  await denied(write, 'update_issue_screenshot', { ...update, issue: 'https://other.test/issues/' + pinOnly.id }, /Provide a pindrop issue ID/);
   const file = await store.db.collection('reports').insertOne({
    ...store.scope, projectId, fileFeedback: { fileId: '0123456789abcdef01234567' }, title: 'File feedback'
   });
@@ -726,7 +743,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   await approveCreator(store, 'other@example.test');
   const separate = store.forOrganization(await store.organizations.create('other@example.test', 'Other team'));
   const outside = await separate.db.collection('reports').insertOne({ ...separate.scope, title: 'Private issue' });
-  await denied(all, 'update_issue_screenshot', { issue: String(outside.insertedId), screenshot: png }, 'Report not found');
+  await denied(all, 'update_issue_screenshot', { issue: String(outside.insertedId), screenshot: png }, 'Issue not found');
   assert.deepEqual(await separate.listMcpKeys(member.user), []);
   await assert.rejects(separate.createApiKey(member.user, { name: 'Outside team' }, 'personal'), /membership required/);
   await assert.rejects(separate.revokeMcpKey(member.user, key._id), /not found/);
@@ -765,7 +782,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   assert.equal(issued.headers.get('mcp-session-id'), null);
   const result = (await issued.json()).result;
   const created = JSON.parse(result.content[0].text);
-  assert.equal(created.appUrl, origin + '/inbox/' + created.id);
+  assert.equal(created.appUrl, origin + '/issues/' + created.id);
   assert.equal((await store.report(created.id)).reporterId, String(member.user._id));
   const personal = await connect(token);
   await denied(personal, 'get_issue', { issue: beta.id });

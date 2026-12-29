@@ -11,6 +11,10 @@ export function formatDate(value: string) {
  return new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
+export function formatDueDate(value: string) {
+ return new Date(value).toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: 'UTC' });
+}
+
 export type Project = { _id: string; name: string };
 
 export function projectName(projects: Project[], id: string) {

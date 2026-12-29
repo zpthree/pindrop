@@ -19,8 +19,8 @@ async function isolated(env:Record<string,string>,run:()=>Promise<void>){
 test('staging always captures sign-in mail in Mailpit, even in a production Node build',async()=>{
  await isolated({...production,APP_ENV:'staging',MAILPIT_API_URL:'http://mailpit:8025',DEV_FILE_MAIL:'true'},async()=>{
   let payload:any;let target='';globalThis.fetch=async(input:any,init:any)=>{target=String(input);payload=JSON.parse(init.body);assert.equal(init.redirect,'error');assert.ok(!new Headers(init.headers).has('X-Postmark-Server-Token'));return Response.json({ID:'capture-id'});};
-  await sendLogin('member@example.test','nonfunctional-test-token','https://staging.example.test','012345',undefined,'/inbox?projectId=abc');
-  assert.ok(payload.HTML.includes('href="https://staging.example.test/?login=nonfunctional-test-token&amp;next=%2Finbox%3FprojectId%3Dabc"'));
+  await sendLogin('member@example.test','nonfunctional-test-token','https://staging.example.test','012345',undefined,'/issues?projectId=abc');
+  assert.ok(payload.HTML.includes('href="https://staging.example.test/?login=nonfunctional-test-token&amp;next=%2Fissues%3FprojectId%3Dabc"'));
   assert.match(payload.HTML,/>Sign in to pindrop<\/a>/);
   assert.match(payload.HTML,/>012345</);
   assert.match(payload.HTML,/15 minutes/);
@@ -212,6 +212,6 @@ test('Postmark rejects control characters and notification links encode each ID'
   let text='';
   globalThis.fetch=async(_,init)=>{text=JSON.parse(String(init?.body)).TextBody;return Response.json({ErrorCode:0,MessageID:'ok'});};
   await sendNotificationEmail(email,'Studio','live',[{kind:'mention',reportId:'a/b',commentId:'c#d',reportTitle:'Title'}],1);
-  assert.ok(text.includes('/inbox/a%2Fb?comment=c%23d#comment-c%23d'));
+  assert.ok(text.includes('/issues/a%2Fb?comment=c%23d#comment-c%23d'));
  });
 });

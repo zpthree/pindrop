@@ -31,8 +31,8 @@ export const load: LayoutServerLoad = async ({ depends, route, cookies, url }) =
    depends('app:proofs');
    depends('app:workspace');
    const store = root.forOrganization(identity.active.id);
-   const [branding, feedbackTotal, proofsTotal] = await Promise.all([store.getBranding(), store.reportCount(), store.activeProofCount()]);
-   return { signup, siteOrigin, branding, feedbackTotal, proofsTotal };
+   const [branding, issueTotal, proofsTotal] = await Promise.all([store.getBranding(), store.reportCount(), store.activeProofCount()]);
+   return { signup, siteOrigin, branding, issueTotal, proofsTotal };
   }
  }
  return { signup, siteOrigin, branding: { ...DEFAULT_BRANDING } };

@@ -38,12 +38,12 @@
   unreadNotifications = loadedCount.unreadCount;
  }
  $: pathname = $pageUrl.pathname;
- $: view = pathname.startsWith('/inbox') ? 'feedback' : pathname.split('/')[1];
- $: isFeedbackDetail = view === 'feedback' && Boolean($reportId);
- $: isFeedbackList = view === 'feedback' && !isFeedbackDetail;
+ $: view = pathname.split('/')[1];
+ $: isIssueDetail = view === 'issues' && Boolean($reportId);
+ $: isIssueList = view === 'issues' && !isIssueDetail;
  $: isProofDetail = view === 'proofs' && Boolean($reportId);
  $: isProofsList = view === 'proofs' && !isProofDetail;
- $: projectId = $pageUrl.searchParams.get('projectId') || (isFeedbackList ? user?.feedbackView?.projectId || '' : '');
+ $: projectId = $pageUrl.searchParams.get('projectId') || (isIssueList ? user?.feedbackView?.projectId || '' : '');
  $: header = pageHeader(view, pathname);
 
  afterNavigate(() => {
@@ -96,7 +96,7 @@
 <div class="dashboard">
  <ConfirmationDialog bind:this={confirmation} />
  <div class="app">
-  <AppHeader {branding} {view} {isFeedbackList} {isProofsList} feedbackTotal={data.feedbackTotal} proofsTotal={data.proofsTotal ?? 0}>
+  <AppHeader {branding} {view} {isIssueList} {isProofsList} issueTotal={data.issueTotal} proofsTotal={data.proofsTotal ?? 0}>
    <svelte:fragment slot="actions">
     {#if view === 'projects' && user.role === 'admin'}
      <button onclick={() => showNewProject = true}>New project</button>
@@ -108,7 +108,7 @@
        showNewProof = true;
       }}
      >New proof</button>
-    {:else if view === 'feedback'}
+    {:else if view === 'issues'}
      {#if user.role === 'admin'}
       <button
        class="secondary"
@@ -119,15 +119,15 @@
        }}
       >Request review</button>
      {/if}
-     <button onclick={() => { showNew = true; }}>New feedback</button>
+     <button onclick={() => { showNew = true; }}>New issue</button>
     {/if}
    </svelte:fragment>
    <NotificationBell unreadCount={unreadNotifications} active={view === 'notifications'} />
    <ProfileMenu {user} showBilling={data.showBilling} siteOwner={data.siteOwner} active={view === 'settings'} />
   </AppHeader>
 
-  <main class="content" class:list-content={isFeedbackList || isProofsList || view === 'projects'} class:settings-content={view === 'settings'}>
-   {#if view !== 'settings' && !isFeedbackDetail && !isProofDetail}
+  <main class="content" class:list-content={isIssueList || isProofsList || view === 'projects'} class:settings-content={view === 'settings'}>
+   {#if view !== 'settings' && !isIssueDetail && !isProofDetail}
     <header class="page-header">
      <div>
       <h1>{header.heading ?? header.title}</h1>

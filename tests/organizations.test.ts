@@ -214,7 +214,7 @@ test('church team only sees its website, including direct URLs, API keys and fil
   return response.json();
  }
  async function login(email: string, byCode = false) {
-  const next = '/inbox?status=all';
+  const next = '/issues?status=all';
   await api({}, 'auth/request', 'POST', { email, next });
   const message = mail.at(-1);
   assert.equal(message.To[0].Email, email);
@@ -254,7 +254,7 @@ test('church team only sees its website, including direct URLs, API keys and fil
   assert.equal(guestHome.headers.get('location'), '/login');
   const ownerHome = await request(owner, '/');
   assert.equal(ownerHome.status, 303);
-  assert.equal(ownerHome.headers.get('location'), '/inbox');
+  assert.equal(ownerHome.headers.get('location'), '/issues');
   const accessPage = await request({}, '/request-access');
   assert.equal(accessPage.status, 200);
   const accessHtml = await accessPage.text();
@@ -293,7 +293,7 @@ test('church team only sees its website, including direct URLs, API keys and fil
   assert.equal(resume.status, 303);
   assert.equal(resume.headers.get('location'), '/organizations?next=%2Fprojects');
   const chooser = await request(pastor, '/organizations');
-  assert.doesNotMatch(await chooser.text(), /href="\/(inbox|projects)"/);
+  assert.doesNotMatch(await chooser.text(), /href="\/(issues|inbox|projects)"/);
   await denied(pastor, '/api/projects');
   await denied(pastor, '/api/organizations/'+office+'/select','POST',{});
   const { id: church } = await api(pastor, 'organizations', 'POST', { name: 'Grace Church' });
@@ -369,10 +369,10 @@ test('church team only sees its website, including direct URLs, API keys and fil
   assert.deepEqual((await api(team,'projects')).map((p:any)=>p.name), ['Church website']);
   assert.ok(!(await api(team,'users')).some((u:any)=>u._id===ownerId));
   assert.equal((await api(team,'branding')).appName,'pindrop');
-  const inbox = await (await request(team,'/inbox')).text();
+  const inbox = await (await request(team,'/issues')).text();
   assert.match(inbox,/Sunday service time/);
   assert.doesNotMatch(inbox,/Office secrets|Confidential issue|Private Office Brand/);
-  for (const path of ['/inbox/'+issue._id, '/users/'+ownerId, '/api/users/'+ownerId, '/api/users/'+ownerId+'/avatar',
+  for (const path of ['/issues/'+issue._id, '/users/'+ownerId, '/api/users/'+ownerId, '/api/users/'+ownerId+'/avatar',
     '/api/reports/'+issue._id, '/api/reports/'+issue._id+'/screenshot', '/files/'+file.id, '/files/'+file.id+'/content']) await denied(team,path);
   await denied(team,'/api/reports/'+issue._id+'/screenshot?version=1');
   await denied(pastor,'/api/reports/'+issue._id+'/screenshot','POST',progress);

@@ -141,7 +141,7 @@ export function reviewEmailHtml(review: ReviewEmail, preview = false) {
     <h2 style="${heading}">${review.filesOnly ? 'Files to review' : 'Pages and files'}</h2>
     ${pages ? `<ol style="${small};padding-left:22px">${pages}</ol>` : ''}
     ${localFiles ? `<p style="${small};margin-top:12px">${escape(localFiles)}</p>` : ''}
-    <h2 style="${heading}">How to leave feedback</h2>
+    <h2 style="${heading}">How to report an issue</h2>
     ${uploadedFiles ? `<p style="${small};margin-bottom:12px">${escape(uploadedFiles)}</p>` : ''}
     <ol style="${small};padding-left:22px">${instructions}</ol>
    </div>`,

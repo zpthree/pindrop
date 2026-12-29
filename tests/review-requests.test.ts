@@ -48,7 +48,7 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.ok(!mail[0].Text.includes('sam@external.test'));
   const token=new URL(result.url).pathname.split('/').at(-1)!;
   const stored=await store.db.collection('invitations').findOne({hash:hash(token)});assert.ok(stored);assert.ok(!JSON.stringify(stored).includes(token));
-  const guide=await fetch(result.url);assert.equal(guide.status,200);const html=await guide.text();assert.match(html,/Pages to review/);assert.match(html,/Leave feedback/);assert.ok(!html.includes('alex@external.test'));
+  const guide=await fetch(result.url);assert.equal(guide.status,200);const html=await guide.text();assert.match(html,/Pages to review/);assert.match(html,/Report issues directly/);assert.ok(!html.includes('alex@external.test'));
   assert.equal(new URL(result.url).searchParams.has('email'),false);
   for(const [index,email] of payload.recipients.entries()){
    const personalized=links(mail[index].HTML,origin).find(url=>url.pathname==='/join/'+token)!;
@@ -88,13 +88,13 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.ok(!html.includes('file:///D:/Shared/'));
   await store.setVisitorFeedback(admin.user,id,false);
   const disabled=await (await fetch(result.url)).text();
-  assert.match(disabled,/Leave feedback/);
+  assert.match(disabled,/Report issues directly/);
   const disabledPersonalized=await (await fetch(result.url+'?email='+encodeURIComponent(payload.recipients[0]))).text();
   assert.deepEqual(links(disabledPersonalized,origin).filter(url=>url.origin==='https://website.test').map(url=>url.href),payload.pages);
   const legacyVisitor=await store.createReviewRequest(admin.user,payload);
   await store.db.collection('invitations').updateOne({hash:hash(legacyVisitor.token)},{$set:{reviewMode:'visitor'}});
   const legacyVisitorGuide=await (await fetch(origin+'/join/'+legacyVisitor.token)).text();
-  assert.doesNotMatch(legacyVisitorGuide,/Leave feedback/);
+  assert.doesNotMatch(legacyVisitorGuide,/Report issues directly/);
   await assert.rejects(store.submitReviewFeedback(id,{page:payload.pages[0],review:legacyVisitor.token,email:payload.recipients[0],title:'Disabled'}),/no longer available/);
   await store.setVisitorFeedback(admin.user,id,true);
   assert.ok(await store.reviewProject(id,payload.pages[0],legacyVisitor.token));
@@ -199,7 +199,7 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.equal((await fetch(fileUrl)).status,200);
   const uploadHtml=await (await fetch(uploadGuide.url)).text();
   assert.match(uploadHtml,/Header &amp; &lt;logo(?:&gt;|>)<\/a>/);
-  assert.doesNotMatch(uploadHtml,/Open file and leave feedback/);
+  assert.doesNotMatch(uploadHtml,/Open file and report issues/);
   const fileLinks=links(uploadHtml,origin).filter(url=>url.pathname==='/files/'+uploaded.id);
   assert.equal(fileLinks.length,1);
   assert.ok(fileLinks.every(url=>url.searchParams.get('review')===uploadToken&&url.searchParams.get('email')===fileEmail));

@@ -169,7 +169,7 @@
        ></button>
       {/each}
      </div>
-     <small>Used for buttons, links, active states, and the website feedback widget. Light and dark surfaces adapt automatically.</small>
+     <small>Used for buttons, links, active states, and the website issue widget. Light and dark surfaces adapt automatically.</small>
     </div>
 
     <label class="visitor-toggle brand-checkbox">

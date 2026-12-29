@@ -290,11 +290,11 @@ export default {
   assert.match(loginHtmlRes, /href="\/signup"/);
 
   const owner = await login(ownerEmail);
-  assert.equal((await req(owner.cookie, '/inbox')).status, 200);
+  assert.equal((await req(owner.cookie, '/issues')).status, 200);
   assert.equal((await req(owner.cookie, '/billing')).status, 303);
   const ownerSignup = await req(owner.cookie, '/signup');
   assert.equal(ownerSignup.status, 303);
-  assert.equal(ownerSignup.headers.get('location'), '/inbox');
+  assert.equal(ownerSignup.headers.get('location'), '/issues');
 
   const founder = await login(founderEmail);
   const founderSignupBeforeOrg = await req(founder.cookie, '/signup');
@@ -316,7 +316,7 @@ export default {
   assert.equal(resume.headers.get('location'), '/billing?next=%2Fproofs');
 
   assert.equal((await req(founder.cookie, '/api/projects')).status, 402);
-  assert.equal((await req(founder.cookie, '/inbox')).status, 303);
+  assert.equal((await req(founder.cookie, '/issues')).status, 303);
   const billingHtml = await (await req(founder.cookie, '/billing')).text();
   assert.match(billingHtml, /aria-label="Setup steps"/);
   assert.match(billingHtml, /Continue to MockPay/);
@@ -350,7 +350,7 @@ export default {
    body: JSON.stringify({ organizationId: orgId, status: 'active' })
   });
   assert.equal(goodWebhook.status, 200);
-  assert.equal((await req(founder.cookie, '/inbox')).status, 200);
+  assert.equal((await req(founder.cookie, '/issues')).status, 200);
   assert.deepEqual(await (await req(founder.cookie, '/api/storage')).json(), { usedBytes: 0, limitBytes: 1000, planName: 'Starter' });
  } finally {
   if (app.exitCode === null && app.signalCode === null) {

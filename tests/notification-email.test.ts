@@ -56,7 +56,7 @@ test('delivery uses organization defaults, member overrides and persistent recip
   assert.equal(message.to,sam.email);
   assert.match(message.subject,/Daily digest \(2\)/);
   assert.match(message.html,/&lt;Layout&gt; &amp; nav/);
-  assert.ok(message.text.includes('https://portal.example.test/inbox/'+id+'?comment='+first._id));
+  assert.ok(message.text.includes('https://portal.example.test/issues/'+id+'?comment='+first._id));
   assert.ok(message.html.includes('/settings/email-notifications'));
   assert.ok(message.html.includes('src="https://portal.example.test/email/pindrop.png"'));
   assert.ok(message.html.includes('src="https://portal.example.test/email/landscape.png"'));
@@ -263,7 +263,7 @@ test('new issues are opt-in across projects and independent of assignments', asy
   const message = JSON.parse(await readFile(join(mail,(await readdir(mail))[0]),'utf8'));
   assert.equal(message.to,sam.email);
   assert.match(message.subject,/New issue/);
-  assert.ok(message.text.includes('/inbox/'+report._id));
+  assert.ok(message.text.includes('/issues/'+report._id));
   await store.organizations.saveNotificationSettings(store.organizationId,sam.email,'personal',
    {mention:'inherit',assignment:'hourly',newIssue:'daily'});
   await store.createReport(sam,{...input,projectId:String(second._id)});

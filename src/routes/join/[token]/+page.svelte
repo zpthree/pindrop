@@ -35,20 +35,20 @@
   {:else}
    <p>There are no items available to review.</p>
   {/if}
-  {#if hasUploads}<section><h2>Review uploaded files</h2><p>Select a file name above to view the image or PDF and send feedback. Anyone with an active review link can access these files.</p></section>{/if}
+  {#if hasUploads}<section><h2>Review uploaded files</h2><p>Select a file name above to view the image or PDF and report an issue. Anyone with an active review link can access these files.</p></section>{/if}
   {#if hasPages}
    {#if data.canReviewPages}
     <section>
-     <h2>How to leave feedback</h2>
+     <h2>How to report an issue</h2>
      <ol>
       <li>Open a page above and review it.</li>
-      <li>Leave feedback directly on the page or file.</li>
+      <li>Report issues directly on the page or file.</li>
       <li>Write a summary, add any useful details, and send it to the team.</li>
      </ol>
      <p>No account is required.</p>
     </section>
    {:else}
-    <p>Website feedback is unavailable for this guide. Ask the project owner for a new link.</p>
+    <p>Reporting website issues is unavailable for this guide. Ask the project owner for a new link.</p>
    {/if}
   {/if}
   <div class="appearance"><ThemeSwitcher/></div>
