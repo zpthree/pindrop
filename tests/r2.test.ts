@@ -19,6 +19,7 @@ const screenshot = 'data:image/png;base64,' + png.toString('base64');
 test('R2 preserves private assets, version history and quota across migration and new writes', async t => {
  const objects = new Map<string, Buffer>();
  let failPut = false, corruptRead = false, reads = 0;
+ let pauseDelete: (() => Promise<void>) | undefined;
  const s3 = createServer(async (req, res) => {
   const key = req.url!.split('?')[0];
   if (!req.headers.authorization?.startsWith('AWS4-HMAC-SHA256 ') || !key.startsWith('/private/')) {
@@ -32,6 +33,7 @@ test('R2 preserves private assets, version history and quota across migration an
    return res.writeHead(200).end();
   }
   if (req.method === 'DELETE') {
+   await pauseDelete?.();
    objects.delete(key);
    return res.writeHead(204).end();
   }
@@ -127,6 +129,22 @@ test('R2 preserves private assets, version history and quota across migration an
  assert.equal(objects.size, 8);
  await store.deleteBrandingAsset(user, 'favicon');
  await store.resetBranding(user);
+ // A slow remote delete must not clear a newer profile picture.
+ const deleting = Promise.withResolvers<void>();
+ const resume = Promise.withResolvers<void>();
+ pauseDelete = () => { deleting.resolve(); return resume.promise; };
+ const removing = store.deleteUserAvatar(user);
+ await Promise.race([deleting.promise, removing.then(() => assert.fail('Expected an R2 delete'))]);
+ pauseDelete = undefined;
+ try {
+  await store.setUserAvatar(user, png);
+ } finally {
+  resume.resolve();
+  await removing;
+ }
+ const currentAvatar = await store.getUserAvatar(String(user._id));
+ assert.ok(currentAvatar);
+ assert.equal((await db.collection('users').findOne({ _id: user._id }))?.avatarVersion, currentAvatar.version);
  await store.deleteUserAvatar(user);
  assert.equal(objects.size, 5);
  await withAsset('lost', 'image/png', png, async () => null);

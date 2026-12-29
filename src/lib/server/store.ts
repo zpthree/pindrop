@@ -303,26 +303,31 @@ export class Store {
    ));
    return old?.bytes;
   });
-  await discardAsset(previous);
-  const updated=await this.db.collection<User>('users').findOneAndUpdate(
-   {_id:user._id},
-   {$set:{avatarVersion:version}},
-   {returnDocument:'after'}
-  );
-  if(!updated)throw new Problem(404,'User not found');
-  return presentUser({...updated,role:user.role});
+  return this.finishAvatarChange(user,previous,version);
  }
  async deleteUserAvatar(user:User){
   if(user.guest)throw new Problem(403,'A member account is required');
   const old=await this.db.collection('avatars').findOneAndDelete({_id:user._id});
-  await discardAsset(old?.bytes);
-  const updated=await this.db.collection<User>('users').findOneAndUpdate(
-   {_id:user._id},
-   {$unset:{avatarVersion:''}},
-   {returnDocument:'after'}
-  );
-  if(!updated)throw new Problem(404,'User not found');
-  return presentUser({...updated,role:user.role});
+  return this.finishAvatarChange(user,old?.bytes);
+ }
+ private async finishAvatarChange(user:User,previous:Asset|undefined,version?:string){
+  // Publish the profile change before waiting on remote cleanup. The avatar
+  // and user are separate documents, so recheck if another writer raced us.
+  try{
+   for(;;){
+    const updated=await this.db.collection<User>('users').findOneAndUpdate(
+     {_id:user._id},
+     version?{$set:{avatarVersion:version}}:{$unset:{avatarVersion:''}},
+     {returnDocument:'after'}
+    );
+    if(!updated)throw new Problem(404,'User not found');
+    const current=await this.db.collection('avatars').findOne({_id:user._id},{projection:{version:1}});
+    if(current?.version===version)return presentUser({...updated,role:user.role});
+    version=current?.version;
+   }
+  }finally{
+   await discardAsset(previous);
+  }
  }
  async getUserAvatar(id:string):Promise<{bytes:Buffer;type:string;version:string}|null>{
   const targetId=oid(id);
