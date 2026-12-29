@@ -47,7 +47,7 @@ The code expires after 15 minutes. If you request another one, use the newest fi
 
 1. Go to **Projects → New project**. Name it `Storefront`. Select **Create project**.
 2. Go to **Issues → New issue**. Choose **Storefront**, enter `Checkout button overlaps the total` as the title, and use `https://example.com/checkout` as the page URL.
-3. Select **Create issue**. On the issue page, try adding a comment or assigning it to yourself.
+3. Select **Create issue**. On the issue page, try adding a comment, assigning it to yourself, or setting a due date.
 
 Press Ctrl+C to stop. Run `npm run preview:setup` again to pick up where you left off. Your local database lives in `.data/mongo/`.
 

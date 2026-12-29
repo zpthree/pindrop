@@ -4,7 +4,7 @@
  import FormMessages from './FormMessages.svelte';
  import StatusBadge from './StatusBadge.svelte';
  import { issuesUrl } from './api.ts';
- import { assigneeIds, formatDate, pendingApproverIds } from './feedback.ts';
+ import { assigneeIds, formatDate, formatDueDate, pendingApproverIds } from './feedback.ts';
 
  type Item = Record<string, any>;
 
@@ -138,6 +138,10 @@
        <div class="li-meta">
         {#if target}
          <span class="li-target">{target}</span>
+         <span>·</span>
+        {/if}
+        {#if issue.dueDate}
+         <time datetime={issue.dueDate}>Due {formatDueDate(issue.dueDate)}</time>
          <span>·</span>
         {/if}
         <time datetime={issue.createdAt}>{formatDate(issue.createdAt)}</time>

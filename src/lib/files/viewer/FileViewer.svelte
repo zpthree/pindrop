@@ -50,6 +50,7 @@
  import {
   assigneeIds,
   formatDate,
+  formatDueDate,
   reportApprovals,
   requiredApproverIds,
   statusLabels
@@ -153,6 +154,7 @@
  let draft: FilePin | null = null;
  let title = '';
  let description = '';
+ let dueDate = '';
  let busy = false;
  let error = '';
  let notice = '';
@@ -903,6 +905,7 @@
    title: title.trim(),
    description: description.trim(),
    environment: 'files',
+   ...(dueDate ? { dueDate } : {}),
    clientMutationId,
    ...(screenshot ? { screenshot, screenshotPin } : {}),
    fileFeedback
@@ -913,6 +916,7 @@
    draft = null;
    title = '';
    description = '';
+   dueDate = '';
    commentsVisible = true;
    await refreshViewer();
    if (destroyed || file._id !== startedFileId) return;
@@ -1753,6 +1757,7 @@
        Details
        <textarea bind:value={description} rows="4" maxlength="10000" disabled={busy}></textarea>
       </label>
+      <label>Due date (optional)<input type="date" max="9999-12-31" bind:value={dueDate} disabled={busy} /></label>
       <div class="form-actions">
        <button type="submit" disabled={busy || !title.trim()}>{busy ? 'Saving…' : 'Save issue'}</button>
        <button type="button" class="secondary" disabled={busy} onclick={() => (draft = null)}>Cancel</button>
@@ -1901,6 +1906,9 @@
        >
         <div class="crop" class:ready={readyOverflowId === report._id || showAssigneesForId === report._id}>
          <div class="pane">
+          {#if rec.dueDate}
+           <small>Due <time datetime={rec.dueDate}>{formatDueDate(rec.dueDate)}</time></small>
+          {/if}
           {#if isExpanded && revision && !onCurrentFile}
            <a
             class="see-revision"

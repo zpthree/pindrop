@@ -58,7 +58,7 @@ try{
  await button('Sign in').click();
  await issuesHeading.waitFor();
  await checkpoint(phase,'passed');
- phase='Project, routed issue, comment and responsive layout';
+ phase='Issue creation, due dates, comments and responsive layout';
  await page.goto(origin+'/projects',{waitUntil:'networkidle'});
  await button('New project').click();
  await page.getByLabel('Project name').fill('Browser QA synthetic');
@@ -69,8 +69,17 @@ try{
  const dialog=page.getByRole('dialog',{name:'New issue'});
  await dialog.getByLabel('Title',{exact:true}).fill('Browser QA report');
  await dialog.getByLabel('Page or file URL').fill(fixtureOrigin+'/settings');
+ await dialog.getByLabel('Due date (optional)').fill('2028-02-29');
  await button('Create issue').click();
  await page.waitForURL(/\/issues\/[a-f0-9]{24}/);
+ const dueDate=page.getByLabel('Due date',{exact:true});
+ assert.equal(await dueDate.inputValue(),'2028-02-29');
+ await dueDate.fill('2028-03-01');
+ await page.locator('.change time[datetime="2028-03-01"]').waitFor();
+ await page.reload({waitUntil:'networkidle'});
+ assert.equal(await dueDate.inputValue(),'2028-03-01');
+ await dueDate.fill('');
+ await page.getByText(/Cleared the due date of/).waitFor();
  await page.getByLabel('Add a comment').fill('**Browser QA comment**');
  await button('Comment').click();
  await page.locator('#conversation strong').filter({hasText:'Browser QA comment'}).waitFor();

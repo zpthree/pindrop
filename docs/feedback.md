@@ -67,6 +67,8 @@ The comment and pin stay on the original revision. Select **Current screenshot**
 
 The **Issues** page shows unresolved issues by default. Filter by project, status, assignee, or title. Open an issue to comment, assign it, or change its status. Use **All statuses** to find a resolved issue.
 
+Choose **Due date** when creating an issue or change it on the issue page. Clear the date to remove the deadline. Dates appear in the issue list and on linked proofs. **Issue activity** records changes.
+
 Set your username in **Profile settings → Profile**. Type `@` in a comment and select a teammate to notify them. Existing mentions stay linked if someone changes their username.
 
 Website pins follow the page element when pindrop can still identify it. Changed or ambiguous elements can leave a pin without a target. Pins inside shadow DOM and cross-origin frames are unsupported.

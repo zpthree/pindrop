@@ -1,6 +1,6 @@
 <script lang="ts">
  import { useConfirmation } from '#lib/app/ConfirmationDialog.svelte';
- import { type CommentAction, assigneeIds, formatDate, guestRenameLabel, pendingApproverIds, projectName, reportApprovals, requiredApproverIds, resolveBlockReason as resolveBlocker, statusLabels } from '#lib/app/feedback.ts';
+ import { type CommentAction, assigneeIds, formatDate, formatDueDate, guestRenameLabel, pendingApproverIds, projectName, reportApprovals, requiredApproverIds, resolveBlockReason as resolveBlocker, statusLabels } from '#lib/app/feedback.ts';
  import { createFormAction } from '#lib/app/action.ts';
  import CommentComposer from '#lib/app/CommentComposer.svelte';
  import GuestNameForm from '#lib/app/GuestNameForm.svelte';
@@ -131,6 +131,18 @@
   return action.run(async () => {
    await api('reports/' + selected._id + '/approval', 'POST', { approved });
    await invalidate('app:detail');
+  });
+ }
+
+ function changeDueDate(input: HTMLInputElement) {
+  const previous = selected.dueDate ?? '';
+  if (input.value === previous || !input.validity.valid) return;
+  void action.run(async () => {
+   try { await update({ dueDate: input.value || null }); }
+   catch (cause) {
+    input.value = previous;
+    throw cause;
+   }
   });
  }
 
@@ -393,6 +405,12 @@
       </select>
      </label>
 
+     <label>
+      Due date
+      <input type="date" max="9999-12-31" value={selected.dueDate ?? ''}
+       disabled={$action.busy || data.detail.guest} onchange={(event) => changeDueDate(event.currentTarget)} />
+     </label>
+
      {#if selectedRequiredIds.length}
       <div class="approval-box">
        <div class="approval-box-header">
@@ -532,6 +550,8 @@
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
          {#if c.kind === 'status'}
           <path d="M4 12h16m-6-6 6 6-6 6" />
+         {:else if c.kind === 'due_date'}
+          <rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18"/>
          {:else if c.kind === 'screenshot'}
           <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8" cy="8" r="1.5"/><path d="m21 15-5-5L5 21"/>
          {:else if c.kind === 'approval'}
@@ -596,6 +616,15 @@
        </div>
        {#if c.kind === 'status'}
         <div class="change">Changed status from <strong>{statusLabels[c.from]}</strong> to <strong>{statusLabels[c.to]}</strong></div>
+       {:else if c.kind === 'due_date'}
+        <div class="change">
+         {#if !c.to}
+          Cleared the due date of <time datetime={c.from}>{formatDueDate(c.from)}</time>.
+         {:else}
+          {#if c.from}Changed the due date from <time datetime={c.from}>{formatDueDate(c.from)}</time>{:else}Set the due date{/if}
+          to <time datetime={c.to}>{formatDueDate(c.to)}</time>.
+         {/if}
+        </div>
        {:else if c.kind === 'screenshot'}
         <div class="change">
          {c.version === 1 ? 'Added a screenshot.' : 'Updated the screenshot.'}

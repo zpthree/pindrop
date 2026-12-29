@@ -55,7 +55,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
  const userWithAvatar=await store.setUserAvatar(auth.user,png);
  const project=await store.createProject(auth.user,{name:'Routing website'});
  await store.setVisitorFeedback(auth.user,String(project._id),true);
- const report=await store.createReport(auth.user,{projectId:String(project._id),title:'A linked observation',description:'Reproduce on mobile',screenshot:'data:image/png;base64,'+png.toString('base64'),page:'https://website.test/home',environment:'production'});
+ const report=await store.createReport(auth.user,{projectId:String(project._id),title:'A linked observation',dueDate:'2028-02-29',description:'Reproduce on mobile',screenshot:'data:image/png;base64,'+png.toString('base64'),page:'https://website.test/home',environment:'production'});
  await store.updateReport(auth.user,String(report._id),{assigneeIds:[String(auth.user._id),String(member._id)]});
  const resolvedReport=await store.createReport(auth.user,{projectId:String(project._id),title:'A resolved observation',page:'https://website.test/done',environment:'production'});
  await store.updateReport(auth.user,String(resolvedReport._id),{status:'resolved'});
@@ -195,6 +195,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
     assert.match(html,/<span [^>]*role="tooltip"[^>]*>https:\/\/website\.test\/home<\/span>/);
     assert.doesNotMatch(html,/<th[^>]*>Environment<\/th>/);
     assert.doesNotMatch(html,/report-environment-cell/);
+    assert.ok(html.includes('datetime="2028-02-29"'));
    }
    if(path===detail){
     assert.match(html,/<span [^>]*class="badge environment[^"]*">production<\/span>/,path+' shows the environment pill');
@@ -237,6 +238,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
     assert.ok(!/<h1[^>]*>Issues<\/h1>/.test(html),'detail route does not render the Issues page header');
     assert.ok(!html.includes('Back to issues'));
     assert.match(html,/<h1[^>]*>A linked observation<\/h1>[\s\S]*?Reproduce on mobile[\s\S]*?class="location-block[\s\S]*?alt="Captured viewport"[\s\S]*?Reported by/);
+    assert.match(html,/type="date"[^>]*value="2028-02-29"/);
     const conversation=html.split('id="conversation"')[1].split('</section>')[0];
     assert.match(conversation.replace(/<[^>]*>/g,''),/Assigned to[\s\S]*Sam Lee[\s\S]*Thread starter[\s\S]*Changed status from Open to In progress/);
     assert.ok(conversation.includes('<strong>First response</strong>'));

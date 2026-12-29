@@ -1,7 +1,7 @@
 <script lang="ts">
  import TableRegion from './TableRegion.svelte';
  import StatusBadge from './StatusBadge.svelte';
- import { assigneeIds, formatDate, projectName, reportApprovals, requiredApproverIds, type Project } from './feedback.ts';
+ import { assigneeIds, formatDate, formatDueDate, projectName, reportApprovals, requiredApproverIds, type Project } from './feedback.ts';
  import {goto} from '$app/navigation';
  import {issuesUrl} from './api.ts';
  import UserAvatar from '#lib/UserAvatar.svelte';
@@ -106,6 +106,9 @@
        {#if path}
         <span use:urlTooltip id={`url-${report._id}`} class="url-tooltip" role="tooltip" popover="manual">{report.page}</span>
        {/if}
+       {#if report.dueDate}
+        <small class="due">Due <time datetime={report.dueDate}>{formatDueDate(report.dueDate)}</time></small>
+       {/if}
        {#if report.involvement}
         <small>{Object.entries(report.involvement).filter(([,included])=>included).map(([key])=>labels[key]).join(' · ')}{#if report.visitorSubmitted} · {reporter?.hasContactEmail === false ? 'No email provided' : 'Email unverified'}{/if}</small>
        {/if}
@@ -154,6 +157,7 @@
   </table>
  </TableRegion>
 <style>
+ .due { margin-top: 4px; font-weight: 600; }
  .url-tooltip {
   position:fixed;
   inset:auto;

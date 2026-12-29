@@ -19,10 +19,12 @@
  const action = createFormAction();
  let projectId = initialProject || projects[0]?._id || '';
  let title = '', description = '', page = initialPage, environment = 'production';
+ let dueDate = '';
  let separateIssue = false;
 
  async function saveReport() {
   const payload: Record<string, unknown> = { projectId, title, description, page, environment };
+  if (dueDate) payload.dueDate = dueDate;
   if (proofId && !separateIssue) payload.proofId = proofId;
   else if (separateIssue) payload.separateIssue = true;
   const created = await api('reports', 'POST', payload);
@@ -46,6 +48,7 @@
   <small id="feedback-url-hint">Local files can use file:/// URLs.</small>
   <label>Environment<input bind:value={environment} required maxlength="80" /></label>
   <label>Description<textarea bind:value={description} maxlength="10000" placeholder="What happened? What did you expect?"></textarea></label>
+  <label>Due date (optional)<input type="date" max="9999-12-31" bind:value={dueDate} /></label>
   {#if !proofId}
    <label class="visitor-toggle">
     <input type="checkbox" bind:checked={separateIssue} />
