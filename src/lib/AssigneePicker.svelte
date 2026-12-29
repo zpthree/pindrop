@@ -407,7 +407,7 @@
  }
 
  .assignee-person:hover .assignee-name {
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
  }
 
  .assignee-name {

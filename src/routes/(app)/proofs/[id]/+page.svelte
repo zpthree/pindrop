@@ -935,7 +935,7 @@
   text-decoration: none;
  }
  .proof-breadcrumb a:hover {
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
  }
  .feedback-detail-page {
   min-width: 0;
@@ -1143,7 +1143,7 @@
   min-width: 0;
  }
  .page-target:hover {
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
  }
  .page-count-btn {
   background: transparent;
@@ -1167,7 +1167,7 @@
   background: transparent;
   border: 0;
   padding: 4px 8px;
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
   font-size: 13px;
   font-weight: 600;
  }

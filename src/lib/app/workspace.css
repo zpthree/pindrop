@@ -37,7 +37,7 @@
 .dashboard h2{font-size:22px;letter-spacing:-.5px}
 .dashboard p{color:var(--fn-muted)}
 .dashboard small{display:block;color:var(--fn-muted);font-size:12px}
-.dashboard a{color:var(--fn-accent-ink);overflow-wrap:anywhere}
+.dashboard a{color:var(--fn-link);overflow-wrap:anywhere}
 .dashboard code{font:12px ui-monospace,monospace;overflow-wrap:anywhere}
 .dashboard .eyebrow{font-size:10px;letter-spacing:1.8px;font-weight:700;color:var(--fn-muted)}
 

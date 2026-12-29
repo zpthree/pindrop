@@ -903,7 +903,7 @@
  }
 
  .parent-proof-link:hover {
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
  }
 
  .parent-proof-link:hover .parent-proof-title {
@@ -1053,7 +1053,7 @@
  .change .view-version {
   padding: 0;
   background: transparent;
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
   font-size: inherit;
  }
 

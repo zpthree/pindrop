@@ -396,4 +396,8 @@
   padding: 5px 9px;
   font-size: 12px;
  }
+ .suggestions button:hover {
+  background: var(--fn-soft);
+  filter: none;
+ }
 </style>

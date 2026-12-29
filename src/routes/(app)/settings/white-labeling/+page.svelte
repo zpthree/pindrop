@@ -114,7 +114,7 @@
     class="brand-preview"
     aria-label="Branding preview"
     style:--fn-accent={previewPalette['--fn-accent']}
-    style:--fn-accent-ink={previewPalette['--fn-accent-ink']}
+    style:--fn-link={previewPalette['--fn-link']}
     style:--fn-accent-contrast={previewPalette['--fn-accent-contrast']}
     style:--fn-ink={previewPalette['--fn-ink']}
     style:--fn-muted={previewPalette['--fn-muted']}
@@ -251,7 +251,7 @@
  .brand-preview-link {
   font-size: 13px;
   font-weight: 600;
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
   text-decoration: underline;
  }
 

@@ -169,7 +169,7 @@
  }
  .intro :global(a),
  .prose :global(a) {
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
   text-decoration: underline;
   text-underline-offset: 3px;
  }

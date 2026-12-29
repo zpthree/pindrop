@@ -172,7 +172,7 @@
  fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
  legend { font-size: 13px; font-weight: 500; padding: 0; }
  .settings-form fieldset label { margin: 9px 0; font-weight: 400; }
- button.existing { display: block; padding: 12px 0 2px; border: 0; background: transparent; color: var(--fn-accent-ink); font-weight: 500; font-size: 13px; }
+ button.existing { display: block; padding: 12px 0 2px; border: 0; background: transparent; color: var(--fn-link); font-weight: 500; font-size: 13px; }
  .existing:hover { text-decoration: underline; }
  [tabindex="-1"] { scroll-margin-top: 116px; outline: none; }
  .instructions { margin: 16px 0; padding: 16px; background: var(--fn-canvas); border-radius: var(--fn-radius); }

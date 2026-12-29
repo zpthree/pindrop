@@ -179,7 +179,7 @@
  }
 
  .settings-nav a.active svg {
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
  }
 
  .settings-nav a.active::before {
