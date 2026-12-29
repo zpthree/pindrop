@@ -47,7 +47,8 @@
   <label>Page or file URL<input type="url" bind:value={page} required placeholder="https://example.com/page" aria-describedby="feedback-url-hint" /></label>
   <small id="feedback-url-hint">Local files can use file:/// URLs.</small>
   <label>Environment<input bind:value={environment} required maxlength="80" /></label>
-  <label>Description<textarea bind:value={description} maxlength="10000" placeholder="What happened? What did you expect?"></textarea></label>
+  <label>Description<textarea bind:value={description} maxlength="10000" placeholder="What happened? What did you expect?" aria-describedby="feedback-description-hint"></textarea></label>
+  <small id="feedback-description-hint">Supports Markdown, including task lists (- [ ]) and links.</small>
   <label>Due date (optional)<input type="date" min="0001-01-01" max="9999-12-31" bind:value={dueDate} /></label>
   {#if !proofId}
    <label class="visitor-toggle">

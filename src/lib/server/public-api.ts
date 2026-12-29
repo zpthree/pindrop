@@ -234,7 +234,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
      properties:{
       projectId:{type:'string',description:'24-character project ID. Optional when the API key is scoped to a single project.'},
       title:{type:'string',minLength:1,maxLength:200,description:'Short issue summary.'},
-      description:{type:'string',maxLength:10000,description:'Detailed issue description.'},
+      description:{type:'string',maxLength:10000,description:'Detailed issue description formatted as Markdown (supports task lists and links).'},
       page:{type:'string',maxLength:2048,description:'Page or file URL (alias: url). Defaults to the issue URL.'},
       url:{type:'string',maxLength:2048,description:'Alias for page.'},
       environment:{type:'string',maxLength:80,default:'api',description:'Environment label (e.g. production, staging, ios, api).'},
@@ -406,7 +406,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
     post:{
      summary:'Add a comment to an issue (requires issues:write)',
      parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
-     requestBody:{required:true,content:{'application/json':{schema:{type:'object',required:['body'],properties:{body:{type:'string',minLength:1,maxLength:5000},author:{type:'object',required:['email'],properties:{email:{type:'string',format:'email'},name:{type:'string',maxLength:80}}}}}}}},
+     requestBody:{required:true,content:{'application/json':{schema:{type:'object',required:['body'],properties:{body:{type:'string',minLength:1,maxLength:5000,description:'Comment body formatted as Markdown (supports task lists and links).'},author:{type:'object',required:['email'],properties:{email:{type:'string',format:'email'},name:{type:'string',maxLength:80}}}}}}}},
      responses:{'201':{description:'Comment created. Only comment and issue IDs are returned without issues:read.'},'404':{description:'Issue not found'}}
     }
    },

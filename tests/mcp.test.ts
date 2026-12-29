@@ -142,7 +142,15 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.deepEqual(writeTools.map(x => x.name).sort(), ['add_comment', 'create_issue', 'update_issue_screenshot']);
  const createIssueTool = writeTools.find(x => x.name === 'create_issue')!;
  assert.ok(createIssueTool.inputSchema.required?.includes('page'), 'create_issue requires page URL');
+ const summarySchema = (createIssueTool.inputSchema.properties as Record<string, { description?: string }>)?.summary;
+ assert.match(summarySchema?.description ?? '', /Markdown/i);
+ assert.match(summarySchema?.description ?? '', /- \[ \]/);
+ assert.match(summarySchema?.description ?? '', /\[label\]\(url\)/);
+ const addCommentTool = writeTools.find(x => x.name === 'add_comment')!;
+ const commentBodySchema = (addCommentTool.inputSchema.properties as Record<string, { description?: string }>)?.body;
+ assert.match(commentBodySchema?.description ?? '', /Markdown/i);
  assert.match(write.getInstructions() ?? '', /page where the issue was found/i);
+ assert.match(write.getInstructions() ?? '', /Markdown/i);
  const call = async (client: Client, name: string, args: Record<string, unknown> = {}) => {
   const response = await client.callTool({ name, arguments: args });
   assert.ok(!response.isError, JSON.stringify(response.content));
@@ -301,9 +309,17 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
   await denied(write, 'create_issue', { title: 'Invalid page', summary: 'Bad link', page }, /Invalid page URL|Only HTTP\(S\) or file URLs allowed/);
  }
  const coderPage = 'https://5173--main--dev.coder.example.test/settings?tab=mcp';
+ const markdownSummary = [
+  '## Findings',
+  '',
+  'Observed in [Coder workspace](https://5173--main--dev.coder.example.test/settings?tab=mcp).',
+  '',
+  '- [x] Reproduced on [production](https://alpha.test/settings)',
+  '- [ ] Verify fix on mobile'
+ ].join('\n');
  const coderIssue = await call(write, 'create_issue', {
   title: 'Settings link overflow',
-  summary: 'Observed in Coder workspace.',
+  summary: markdownSummary,
   page: coderPage + '#section',
   environment: 'coder'
  });
@@ -311,6 +327,10 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  assert.equal((await store.report(coderIssue.id)).page, coderPage);
  const coderHtml = await (await fetch(coderIssue.url, { headers: session })).text();
  assert.ok(coderHtml.includes(`href="${coderPage}"`), 'issue page links to the Coder environment page where the issue was found');
+ assert.ok(coderHtml.includes('<h2>Findings</h2>'), 'issue details render Markdown headings');
+ assert.ok(coderHtml.includes('<li class="task-item"><input type="checkbox" disabled checked> Reproduced on <a href="https://alpha.test/settings" target="_blank" rel="noopener noreferrer nofollow ugc">production</a>'), 'issue details render checked Markdown checkboxes and links');
+ assert.ok(coderHtml.includes('<li class="task-item"><input type="checkbox" disabled> Verify fix on mobile'), 'issue details render unchecked Markdown checkboxes');
+ assert.ok(coderHtml.includes('<a href="https://5173--main--dev.coder.example.test/settings?tab=mcp" target="_blank" rel="noopener noreferrer nofollow ugc">Coder workspace</a>'), 'issue details render Markdown links');
  await store.updateProject(user, projectId, { visitorFeedback: true, shareWebsiteIssues: true });
  const [cart] = await store.widgetIssues(projectId, 'https://alpha.test/cart');
  assert.ok(!cart.issues.some(item => item.id === pinned.id));

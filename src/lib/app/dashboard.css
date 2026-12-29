@@ -73,7 +73,7 @@
 .dashboard .card{padding:24px;margin-bottom:18px;overflow-wrap:anywhere}
 .dashboard .card button{margin-top:14px}
 .dashboard .detail{min-width:0;padding:32px;overflow-wrap:anywhere}
-.dashboard .description{white-space:pre-wrap;color:var(--fn-ink)}
+.dashboard .description{color:var(--fn-ink)}
 @supports (color: contrast-color(red)){.dashboard .description{color:contrast-color(var(--fn-surface))}}
 .dashboard .muted{color:var(--fn-muted);font-size:12px}
 .dashboard .page-header>div{min-width:0}

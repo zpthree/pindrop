@@ -76,3 +76,16 @@ test('protocol-relative destinations and email image sources are rejected', () =
  assert.doesNotMatch(html, /<img|href="\/\//);
  assert.match(html, /href="mailto:y@example.test"/);
 });
+
+test('task list checkboxes combine cleanly with Markdown links and nested checklists', () => {
+ const html = renderComment([
+  '- [ ] [Verify production checkout](https://prod.example.test/checkout)',
+  '- [x] [Check Coder preview](https://5173--dev.coder.example.test/checkout)',
+  '- [ ]',
+  '  - [X] Nested checked item'
+ ].join('\n'), [], 'issue-md');
+ assert.ok(html.includes('<li class="task-item"><input type="checkbox" disabled> <a href="https://prod.example.test/checkout" target="_blank" rel="noopener noreferrer nofollow ugc">Verify production checkout</a>'));
+ assert.ok(html.includes('<li class="task-item"><input type="checkbox" disabled checked> <a href="https://5173--dev.coder.example.test/checkout" target="_blank" rel="noopener noreferrer nofollow ugc">Check Coder preview</a>'));
+ assert.equal(html.match(/<input type="checkbox" disabled>/g)?.length, 2);
+ assert.equal(html.match(/<input type="checkbox" disabled checked>/g)?.length, 2);
+});

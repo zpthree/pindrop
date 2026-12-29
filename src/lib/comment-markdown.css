@@ -28,9 +28,15 @@
 .comment-markdown li > :is(ul,ol) { margin-block: .2em; }
 .comment-markdown .task-item { list-style: none; }
 .comment-markdown .task-item input {
+ display: inline-block;
  width: 1em;
  height: 1em;
+ min-width: 0;
  margin: 0 .35em 0 -1.6em;
+ padding: 0;
+ border: 0;
+ border-radius: 0;
+ background: transparent;
  vertical-align: middle;
  accent-color: var(--fn-accent);
 }
@@ -57,6 +63,12 @@
 .comment-markdown th { background: var(--fn-markdown-surface, var(--fn-surface)); }
 .comment-markdown img { max-width: 100%; height: auto; border-radius: 6px; }
 .comment-markdown .footnotes { font-size: .9em; }
+.comment-markdown a {
+ color: var(--fn-accent-ink);
+ text-decoration: underline;
+ text-underline-offset: 2px;
+ overflow-wrap: anywhere;
+}
 .comment-markdown .mention {
  color: var(--fn-accent-ink);
  background: var(--fn-soft);
