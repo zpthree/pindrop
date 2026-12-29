@@ -11,7 +11,7 @@ import {requestGate} from '#lib/server/security.ts';
 import {sendAccessRequest,sendAccessApproval,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
 import {isSiteOwner,requiresSubscription} from '#lib/server/organizations.ts';
 import {asProblem,loadBillingAdapter} from '#lib/server/billing-adapter.ts';
-import {storageUsage} from '#lib/server/storage.ts';
+import {storageBreakdown,storageUsage} from '#lib/server/storage.ts';
 import {oid,presentUser,reviewUploadId} from '#lib/server/store.ts';
 import {reviewPageHref} from '#lib/review-email.ts';
 import {sessionCookieMaxAge} from '#lib/session-duration.ts';
@@ -209,6 +209,10 @@ const handler:RequestHandler=async(event)=>{
   if(queuedAccount&&queuedAccount!==user._id+':'+organization.id)throw new Problem(409,'Account changed. Refresh and try again.');
   store=root.forOrganization(organization.id);
   await store.rate(`user:${user._id}`,180);
+  if(path==='storage/breakdown'&&method==='GET'){
+   await store.rate('storage:'+user._id,12);
+   return reply(await storageBreakdown(store));
+  }
   if(path==='storage'&&method==='GET')return reply(await storageUsage(store));
   if(path==='me'&&method==='PATCH')return reply({user:{...await store.updateProfile(user,body),feedbackView:store.feedbackViewOf(user)}});
   if(path==='me/feedback-view'&&method==='PATCH')return reply({feedbackView:await store.updateFeedbackView(user,body)});

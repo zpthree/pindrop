@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite dev --host 0.0.0.0",
+    "migrate:r2": "node --experimental-strip-types src/lib/server/migrate-r2.ts",
     "preview:setup": "node scripts/preview.mjs",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "build": "vite build",
@@ -13,6 +14,7 @@
     "test:http": "node scripts/acceptance.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1198.0",
     "@fontsource-variable/dm-sans": "^5.3.1",
     "@fontsource-variable/rubik": "^5.3.1",
     "@fontsource/instrument-serif": "^5.2.8",

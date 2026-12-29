@@ -44,7 +44,7 @@ try {
    const style = getComputedStyle(element, rule ? null : '::after');
    return {
     width: Math.round(parseFloat(style.width)),
-    expectedWidth: rule ? element.parentElement.clientWidth : document.documentElement.clientWidth,
+    expectedWidth: rule ? element.parentElement.clientWidth : document.body.clientWidth,
     height: style.height,
     edge: element.tagName === 'HEADER' ? style.bottom : style.top,
     pattern: style.backgroundImage
@@ -79,7 +79,7 @@ try {
    document.body.appendChild(probe);
    const expected = probe.getBoundingClientRect().width;
    probe.remove();
-   return {viewport:document.documentElement.clientWidth, expected};
+   return {viewport:document.body.clientWidth, expected};
   });
   assert.ok(Math.abs(width - expected) < 1 && Math.abs(x - (viewport - expected) / 2) < 1);
   return {x, width};
@@ -175,6 +175,17 @@ try {
   await checkAppHeader();
   await fits();
  }
+ // The first item must be focusable immediately, before usage finishes loading.
+ const trigger = page.getByRole('button',{name:/Profile menu for/});
+ await trigger.press('ArrowDown');
+ const storage = page.locator('[role="menuitem"][href="/storage"]');
+ assert.ok(await storage.evaluate(link => link === document.activeElement && getComputedStyle(link).outlineStyle === 'solid'));
+ await page.keyboard.press('Enter');
+ await page.waitForURL(origin+'/storage');
+ await page.getByRole('heading',{name:'Storage',exact:true}).waitFor();
+ assert.ok(await trigger.evaluate(button => button.classList.contains('active')));
+ await page.setViewportSize({width:390,height:800});
+ await fits();
  // Use the real report-scoped guest search, including mobile edge clamping.
  const write = async (path,data,method='POST') => {
   const response=await page.request.fetch(origin+'/api/'+path,{method,headers:{Origin:origin},data});
