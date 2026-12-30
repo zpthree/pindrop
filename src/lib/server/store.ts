@@ -752,10 +752,23 @@ export class Store {
   if(invite.kind==='review'&&invite.proofId&&await this.forOrganization(invite.organizationId).isProofResolved(invite.proofId))return null;
   return invite;
  }
+ private async activeMemberByEmail(email:string):Promise<User|null>{
+  const role=await this.organizations.role(this.organizationId,email);
+  if(!role)return null;
+  const account=await this.db.collection<User>('users').findOne({
+   email,
+   guest:{$ne:true},
+   mergedInto:{$exists:false}
+  });
+  return account?{...account,role}:null;
+ }
  private async visitorUser(email:string,name:unknown){
   if(email.endsWith('@guest.invalid'))throw new Problem(400,'Invalid email');
   const label=textInput(name??'','name',80,0)||'Guest';
-  // Unverified input must never look up another team's account or contact.
+  // Match active members of this organization only; unverified input must never
+  // look up another team's account or contact.
+  const member=await this.activeMemberByEmail(email);
+  if(member)return member;
   const contact=await retryUpsert(()=>this.db.collection<User & {organizationId:string}>('contacts').findOneAndUpdate(
    {...this.scope,email},{$setOnInsert:{role:'member',guest:true,name:label,contactEmail:email}},
    {upsert:true,returnDocument:'after'}));
@@ -3067,7 +3080,7 @@ export class Store {
   }
   const user=typeof author==='function'?await author():author;
   if(action!==undefined){
-   if(user.guest&&!(allowGuestAction&&action==='require_changes'))throw new Problem(403,'Account required');
+   if((user.guest||options.unverifiedAuthor)&&!(allowGuestAction&&action==='require_changes'))throw new Problem(403,'Account required');
    if(action==='approve'&&!proof.requiredApproverIds.includes(String(user._id))){
     throw new Problem(403,'Only required approvers can approve this proof');
    }
@@ -3093,7 +3106,7 @@ export class Store {
    try{
     if(action==='approve')await this.setProofApproval(user,id,true);
     else await this.applyProofUpdate(user,id,{status:'changes_required'},{
-     requestChanges:true,revokeOwnApproval:true,allowGuestStatusChange:allowGuestAction&&action==='require_changes'
+     requestChanges:true,revokeOwnApproval:!options.unverifiedAuthor,allowGuestStatusChange:allowGuestAction&&action==='require_changes'
     });
    }catch(error){
     if(error instanceof Problem)await this.db.collection('proofComments').deleteOne({...this.scope,_id:comment._id});

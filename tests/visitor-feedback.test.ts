@@ -482,8 +482,14 @@ test('website visitors can submit only to enabled projects without access to pri
   const linkedWidgetReport=await store.db.collection('reports').findOne({title:'Linked widget screenshot'});
   assert.ok(linkedWidgetReport);
   assert.equal(linkedWidgetReport.proofId,String(proof._id));
+  assert.equal(linkedWidgetReport.reporterId,String(admin.user._id));
+  assert.equal(linkedWidgetReport.visitorSubmitted,true);
   assert.equal(linkedWidgetReport.privateReview,true);
   assert.notEqual(linkedWidgetReport.widgetPublic,true);
+  assert.equal(await store.db.collection('contacts').countDocuments({...store.scope,email:'admin@example.test'}),0);
+  const linkedIssueHtml=await (await fetch(origin+'/issues/'+linkedWidgetReport._id,{headers:cookie})).text();
+  assert.doesNotMatch(linkedIssueHtml,/Guest · Visitor/);
+  assert.doesNotMatch(linkedIssueHtml,/Set name/);
   assert.ok(!(await store.widgetIssues(id,proof.pages[0])).some(g=>g.issues.some(i=>i.title==='Linked widget screenshot')));
   // Unlinking a private widget proof issue while shareWebsiteIssues is enabled must NOT expose it publicly.
   const hadShareWebsiteIssues=(await store.project(id)).shareWebsiteIssues===true;
@@ -493,13 +499,45 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.equal((await fetch(origin+'/api/visitor-feedback/'+id+'/issues/'+linkedWidgetReport._id+'?origin='+encodeURIComponent(site))).status,404);
   await store.updateReport(admin.user,String(linkedWidgetReport._id),{proofId:String(proof._id)});
   await store.updateProject(admin.user,id,{shareWebsiteIssues:hadShareWebsiteIssues});
+  // Unverified widget require_changes using a member's email attributes the comment to the member without revoking their verified approval.
+  await store.updateProof(admin.user,String(proof._id),{assigneeIds:[String(admin.user._id)],requiredApproverIds:[String(admin.user._id)]});
+  await store.setProofApproval(admin.user,String(proof._id),true);
   const linkedWidgetComment=await post('proof-feedback/'+id,{
    title:'Widget proof comment',description:'Looks sharp',page:proof.pages[0],email:'admin@example.test',
-   proofToken:htmlProofToken
+   proofToken:htmlProofToken,requireChanges:true
   });
   assert.equal(linkedWidgetComment.status,201);
   assert.deepEqual(await linkedWidgetComment.json(),{ok:true,kind:'proof_comment'});
-  assert.equal(await store.db.collection('proofComments').countDocuments({proofId:String(proof._id)}),1);
+  const widgetProofComments=await store.db.collection('proofComments').find({proofId:String(proof._id)}).toArray();
+  assert.equal(widgetProofComments.length,1);
+  assert.equal(widgetProofComments[0].authorId,String(admin.user._id));
+  assert.equal(widgetProofComments[0].unverifiedAuthor,true);
+  const proofAfterWidgetChange=await store.proof(String(proof._id));
+  assert.equal(proofAfterWidgetChange.status,'changes_required');
+  assert.equal(proofAfterWidgetChange.approvals.some((a:any)=>a.userId===String(admin.user._id)),true);
+  // Pending (unaccepted) organization invitees are not active members and fall back to guest contacts.
+  await store.organizations.invite(store.organizationId,admin.user.email,'pending-member@example.test','member');
+  const pendingSubmission=await post('proof-feedback/'+id,{
+   title:'Pending invitee screenshot',page:proof.pages[0],email:'pending-member@example.test',
+   proofToken:htmlProofToken,pin
+  });
+  assert.equal(pendingSubmission.status,201);
+  const pendingReport=await store.db.collection('reports').findOne({title:'Pending invitee screenshot'});
+  assert.ok(pendingReport);
+  const pendingContact=await store.db.collection('contacts').findOne({...store.scope,email:'pending-member@example.test'});
+  assert.ok(pendingContact);
+  assert.equal(pendingReport.reporterId,String(pendingContact._id));
+  // Public widget submissions using a member email link internally to the member but still display as Guest publicly.
+  const memberPublicRes=await post('visitor-feedback/'+id,{
+   title:'Member public widget issue',page:submission.page,email:admin.user.email,widgetPublic:true
+  });
+  assert.equal(memberPublicRes.status,201);
+  const memberPublicReport=await store.db.collection('reports').findOne({title:'Member public widget issue'});
+  assert.ok(memberPublicReport);
+  assert.equal(memberPublicReport.reporterId,String(admin.user._id));
+  assert.equal(memberPublicReport.visitorSubmitted,true);
+  const publicWidgetDetail=await store.widgetIssueDetail(id,String(memberPublicReport._id),site);
+  assert.equal(publicWidgetDetail.authorName,'Guest');
   // Submitting with a purpose-limited review widget token attaches visual issues, while the raw guide token is rejected.
   const reviewGuide=await store.createReviewRequest(admin.user,{proofId:String(proof._id),recipients:['guest@outside.test']});
   assert.equal((await post('proof-feedback/'+id,{title:'Raw guide token rejected',page:proof.pages[0],email:'guest@outside.test',proofToken:reviewGuide.token,pin})).status,410);
@@ -512,6 +550,9 @@ test('website visitors can submit only to enabled projects without access to pri
   const reviewPinnedDoc=await store.db.collection('reports').findOne({title:'Review guide pinned issue'});
   assert.equal(reviewPinnedDoc?.proofId,String(proof._id));
   assert.equal(reviewPinnedDoc?.privateReview,true);
+  const outsideGuestContact=await store.db.collection('contacts').findOne({...store.scope,email:'guest@outside.test'});
+  assert.ok(outsideGuestContact);
+  assert.equal(reviewPinnedDoc?.reporterId,String(outsideGuestContact._id));
   // Wrong page, wrong origin, or tampered token is rejected on the proof-feedback endpoint.
   assert.equal((await post('proof-feedback/'+id,{title:'Wrong page',page:otherPage,proofToken:htmlProofToken,pin})).status,410);
   assert.equal((await post('proof-feedback/'+id,{title:'Bad token',page:proof.pages[0],proofToken:'p.'+proof._id+'.9999999999.'+'a'.repeat(43),pin})).status,410);
