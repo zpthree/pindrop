@@ -15,13 +15,13 @@ export const load: PageLoad = async ({ fetch, params, url, depends, parent }) =>
   parent(),
   loadApi(fetch, 'proofs/' + encodeURIComponent(params.id) + (qs ? '?' + qs : ''), url)
  ]);
- const { proof, linkedIssues = [], activity = [], requestedChanges = [] } = detail;
+ const { proof, linkedIssues = [], relatedIssues = [], activity = [], requestedChanges = [] } = detail;
  return { detail, users: await withPeople(fetch, url, users, [
   proof.createdBy,
   ...assigneeIds(proof),
   ...(proof.requiredApproverIds || []),
   ...(proof.approvals || []).map((approval: { userId: string }) => approval.userId),
-  ...linkedIssues.flatMap((issue: Record<string, any>) => [issue.reporterId, ...assigneeIds(issue)]),
+  ...[...linkedIssues, ...relatedIssues].flatMap((issue: Record<string, any>) => [issue.reporterId, ...assigneeIds(issue)]),
   ...[...activity, ...requestedChanges].flatMap(item => [
    item.authorId, item.changeResolvedBy, ...(item.added || []), ...(item.removed || []), ...allReactionUserIds(item.reactions)
   ])

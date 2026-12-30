@@ -1,12 +1,19 @@
 export type ReviewEmail={projectName:string;pages:string[];pageLabels?:string[];pageLinks?:(string|null)[];notes:string;reviewUrl:string;expiresAt:string|null;uploadedFiles?:boolean;filesOnly?:boolean;appName?:string};
 
-export function reviewPageHref(page: string, email?: string, visitorFeedback = false): string {
+export function reviewPageHref(page: string, email?: string, visitorFeedback = false, reviewToken?: string | null): string {
  const trimmed = email?.trim().toLowerCase();
- if (!trimmed || !visitorFeedback) return page;
+ const token = reviewToken?.trim();
+ if ((!trimmed && !token) || !visitorFeedback) return page;
  try {
   const target = new URL(page);
   if ((target.protocol === 'http:' || target.protocol === 'https:') && !target.hash) {
-   target.hash = 'fieldnotes-email=' + encodeURIComponent(trimmed);
+   if (trimmed && token) {
+    target.hash = 'fieldnotes-email=' + encodeURIComponent(trimmed) + '&review=' + encodeURIComponent(token);
+   } else if (trimmed) {
+    target.hash = 'fieldnotes-email=' + encodeURIComponent(trimmed);
+   } else if (token) {
+    target.hash = 'fieldnotes-review=' + encodeURIComponent(token);
+   }
    return target.href;
   }
  } catch {}

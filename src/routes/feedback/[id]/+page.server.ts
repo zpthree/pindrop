@@ -11,6 +11,7 @@ export const load:PageServerLoad=async({params,url,setHeaders,depends,getClientA
   const store=await getStore();
   await store.rate('feedback-page:'+getClientAddress(),120,60e3);
   const review=url.searchParams.get('review');
+  const rawProofToken=review===null?url.searchParams.get('proof'):null;
   const page=canonicalPage(url.searchParams.get('page'));
   if(review===null&&reviewUploadId(page))throw new Problem(400,'Invalid visitor page');
   const environment=review===null?visitorEnvironment(url.searchParams.get('environment')):'review';
@@ -26,10 +27,16 @@ export const load:PageServerLoad=async({params,url,setHeaders,depends,getClientA
   depends('widget:issues');
   const [issueGroups,foundProof]=await Promise.all([
    embedded&&!page.startsWith('file:')?store.widgetIssues(params.id,page):Promise.resolve(null),
-   review===null?null:scoped.findActiveProofForPage(params.id,page,review)
+   review!==null
+    ?scoped.findActiveProofForPage(params.id,page,review)
+    :rawProofToken
+    ?scoped.resolveWidgetProof(params.id,page,rawProofToken)
+    :Promise.resolve(null)
   ]);
   const activeProof=foundProof?{title:String(foundProof.title||'')}:null;
-  return {issueGroups,activeProof,branding,review,projectId:params.id,projectName:project.name,page,parentOrigin,embedded,environment,reviewerEmail:reviewEmailHint(url),requireEmail:review!==null||project.requireVisitorEmail===true,captureSupported:url.searchParams.get('capture')==='1'};
+  const proofToken=review===null&&foundProof?rawProofToken:null;
+  const proofState=foundProof?'active':(review===null&&rawProofToken?'unavailable':'none');
+  return {issueGroups,activeProof,proofToken,proofState,branding,review,projectId:params.id,projectName:project.name,page,parentOrigin,embedded,environment,reviewerEmail:reviewEmailHint(url),requireEmail:review!==null||project.requireVisitorEmail===true,captureSupported:url.searchParams.get('capture')==='1'};
  }catch(cause){
   if(cause instanceof Problem)error(cause.status,cause.message);
   error(503,'Issue reporting is temporarily unavailable. Please try again later.');

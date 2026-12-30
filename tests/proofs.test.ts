@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { MongoClient } from 'mongodb';
 import { Store, oid, uploadPageUrl } from '../src/lib/server/store.js';
+import { normalizeProofPage, proofPageMatches, proofPageVariants } from '../src/lib/app/proof-pages.js';
 import { storageUsage } from '../src/lib/server/storage.js';
 import { addTeammate } from './team-fixture.js';
 
@@ -599,6 +600,208 @@ test('proof comments, review guides and workflow invariants', async t => {
     assert.equal((await store.updateProof(admin, id, { status: 'resolved' })).status, 'resolved');
    }
    assert.deepEqual(await store.proof(resolved), history);
+  });
+
+  await t.test('related issues list unattached issues sharing proof URLs without blocking resolution and proof tokens respect boundaries', async () => {
+   await store.setVisitorFeedback(admin, projectId, true);
+   // Shared URL normalization handles trailing slashes both with and without query strings.
+   assert.equal(normalizeProofPage('https://guide.test/product/?color=blue&size=m'), 'https://guide.test/product?color=blue&size=m');
+   assert.equal(proofPageMatches('https://guide.test/product?color=blue', 'https://guide.test/product/?color=blue'), true);
+   assert.equal(proofPageMatches('https://guide.test/product?color=blue', 'https://guide.test/product?color=red'), false);
+   assert.equal(proofPageMatches('https://guide.test/product//', 'https://guide.test/product'), false);
+   assert.deepEqual(
+    proofPageVariants('https://guide.test/product?color=blue').sort(),
+    ['https://guide.test/product/?color=blue', 'https://guide.test/product?color=blue']
+   );
+   assert.ok(!proofPageVariants('https://guide.test/product?').some(v => v.includes('?/')));
+
+   const relatedPage = 'https://guide.test/related-trails?season=winter';
+   const otherOriginPage = 'https://other.test/shared';
+   const proofA = await store.createProof(admin, { projectId, pages: [relatedPage, otherOriginPage], title: 'Trail map A' });
+   const proofAId = String(proofA._id);
+   const proofB = await store.createProof(admin, { projectId, pages: [relatedPage], title: 'Second proof' });
+   const proofBId = String(proofB._id);
+   const otherProjectId = String((await store.createProject(admin, { name: 'Other project' }))._id);
+   await store.setVisitorFeedback(admin, otherProjectId, true);
+
+   // Standalone issues created outside the proof on exact URL and trailing-slash-with-query variant.
+   const standaloneExact = await store.submitVisitorFeedback(projectId, { page: relatedPage, title: 'Standalone exact', environment: 'production' });
+   const standaloneSlash = await store.submitVisitorFeedback(projectId, { page: 'https://guide.test/related-trails/?season=winter', title: 'Standalone slash', environment: 'production' });
+   const standaloneDone = await store.submitVisitorFeedback(projectId, { page: relatedPage, title: 'Standalone resolved', environment: 'production' });
+   await store.updateReport(admin, String((standaloneDone as any)._id), { status: 'resolved' });
+   // Unrelated URL, other proof, and other project must NOT appear in relatedIssues.
+   await store.submitVisitorFeedback(projectId, { page: 'https://guide.test/unrelated', title: 'Other URL', environment: 'production' });
+   await store.createReport(admin, { projectId, page: relatedPage, proofId: proofBId, title: 'On proof B', environment: 'review' });
+   await store.submitVisitorFeedback(otherProjectId, { page: relatedPage, title: 'Other project', environment: 'production' });
+
+   // Authenticated trailing-slash-with-query match attaches to active proof automatically.
+   const trailingMatch = await store.createReport(admin, { projectId, page: 'https://guide.test/related-trails/?season=winter', title: 'Trailing match', environment: 'production' });
+   assert.equal(trailingMatch.proofId, proofBId);
+   await store.updateReport(admin, String(trailingMatch._id), { status: 'resolved' });
+
+   const detail = await store.proofDetail(admin, proofAId);
+   assert.equal(detail.linkedIssues.length, 0);
+   assert.deepEqual(detail.relatedIssues.map((r: any) => r.title).sort(), ['Standalone exact', 'Standalone resolved', 'Standalone slash']);
+   // Open related issues are returned ahead of resolved ones with authoritative counts.
+   assert.equal(detail.relatedIssues[2].title, 'Standalone resolved');
+   assert.deepEqual(detail.relatedIssuesSummary, { total: 3, open: 2, truncated: false });
+   const guideToken = detail.proofLinkTokens['https://guide.test'];
+   const otherOriginToken = detail.proofLinkTokens['https://other.test'];
+   assert.ok(guideToken && otherOriginToken && guideToken !== otherOriginToken);
+
+   // Proof link token is origin-bound and validates only for matching org, project, active proof, and proof pages.
+   assert.equal(String((await store.resolveWidgetProof(projectId, relatedPage, guideToken))?._id), proofAId);
+   assert.equal(String((await store.resolveWidgetProof(projectId, 'https://guide.test/related-trails/?season=winter', guideToken))?._id), proofAId);
+   assert.equal(await store.resolveWidgetProof(projectId, otherOriginPage, guideToken), null);
+   assert.equal(String((await store.resolveWidgetProof(projectId, otherOriginPage, otherOriginToken))?._id), proofAId);
+   assert.equal(await store.resolveWidgetProof(projectId, 'https://guide.test/unrelated', guideToken), null);
+   assert.equal(await store.resolveWidgetProof(otherProjectId, relatedPage, guideToken), null);
+   const expiredToken = store.signProofLinkToken(projectId, proofAId, 'https://guide.test', -10)!;
+   assert.equal(await store.resolveWidgetProof(projectId, relatedPage, expiredToken), null);
+
+   // Review widget tokens are origin-bound and reject revoked invitations or pages removed from the live proof.
+   const guideReview = await store.createReviewRequest(admin, { proofId: proofAId, recipients });
+   const reviewWidgetToken = store.signReviewWidgetToken(projectId, guideReview.id, proofAId, relatedPage)!;
+   assert.equal(await store.resolveWidgetProof(projectId, relatedPage, guideReview.token), null);
+   assert.equal(String((await store.resolveWidgetProof(projectId, relatedPage, reviewWidgetToken))?._id), proofAId);
+   assert.equal(await store.resolveWidgetProof(projectId, otherOriginPage, reviewWidgetToken), null);
+   // Even if the invitation snapshot lags behind a proof page removal, the live proof page check blocks it.
+   await store.db.collection('proofs').updateOne({ _id: proofA._id }, { $set: { pages: [otherOriginPage] } });
+   assert.equal(await store.resolveWidgetProof(projectId, relatedPage, reviewWidgetToken), null);
+   await store.db.collection('proofs').updateOne({ _id: proofA._id }, { $set: { pages: [relatedPage, otherOriginPage] } });
+   await store.revokeInvitation(admin, guideReview.id);
+   assert.equal(await store.resolveWidgetProof(projectId, relatedPage, reviewWidgetToken), null);
+
+   // Related issues do NOT block resolving proofA.
+   await store.updateProof(admin, proofAId, { status: 'resolved' });
+   const resolvedDetail = await store.proofDetail(admin, proofAId);
+   assert.deepEqual(resolvedDetail.proofLinkTokens, {});
+   assert.equal(await store.resolveWidgetProof(projectId, relatedPage, guideToken), null);
+   await assert.rejects(
+    store.submitWidgetProofFeedback(projectId, { page: relatedPage, title: 'Late feedback', proofToken: guideToken }),
+    { status: 410 }
+   );
+
+   // Reopen proofA and test atomic attach-if-unlinked (`onlyIfUnlinked: true`).
+   await store.updateProof(admin, proofAId, { status: 'open' });
+   await store.updateReport(admin, String((standaloneExact as any)._id), { proofId: proofAId, onlyIfUnlinked: true });
+   // Stale second link attempt for another proof fails with 409 ISSUE_ALREADY_LINKED instead of overwriting.
+   await assert.rejects(
+    store.updateReport(admin, String((standaloneExact as any)._id), { proofId: proofBId, onlyIfUnlinked: true }),
+    { status: 409, code: 'ISSUE_ALREADY_LINKED' }
+   );
+   const afterLink = await store.proofDetail(admin, proofAId);
+   assert.deepEqual(afterLink.linkedIssues.map((r: any) => r.title), ['Standalone exact']);
+   assert.deepEqual(afterLink.relatedIssues.map((r: any) => r.title).sort(), ['Standalone resolved', 'Standalone slash']);
+   assert.equal((standaloneSlash as any).proofId, null);
+
+   // Removed file revision groups are excluded from relatedIssues.
+   const uploadFile = async (name: string) => String((await store.db.collection('uploads').insertOne({
+    ...store.scope, projectId, name, type: 'application/pdf', createdBy: String(admin._id), createdAt: new Date()
+   })).insertedId);
+   const rev1 = await uploadFile('rev1.pdf');
+   const rev2 = await uploadFile('rev2.pdf');
+   const fileProof = await store.createProof(admin, { projectId, pages: [relatedPage, uploadPageUrl(rev1)], title: 'File revisions proof' });
+   const fileProofId = String(fileProof._id);
+   await store.addProofFileRevision(admin, fileProofId, { currentFileId: rev1, fileId: rev2, source: 'upload' });
+   await store.createReport(admin, { projectId, page: uploadPageUrl(rev1), proofId: null, title: 'Standalone on rev1', environment: 'files' });
+   assert.ok((await store.proofDetail(admin, fileProofId)).relatedIssues.some((r: any) => r.title === 'Standalone on rev1'));
+   // Removing rev2 from the proof's pages excludes rev1/rev2 from relatedIssues.
+   await store.updateProof(admin, fileProofId, { pages: [relatedPage] });
+   assert.ok(!(await store.proofDetail(admin, fileProofId)).relatedIssues.some((r: any) => r.title === 'Standalone on rev1'));
+  });
+
+  await t.test('concurrent proof resolution or page removal rolls back plain widget comments and widget linked issues', async () => {
+   await store.setVisitorFeedback(admin, projectId, true);
+   const racePage = 'https://guide.test/race-page';
+   const proof1 = await store.createProof(admin, { projectId, pages: [racePage], title: 'Race comment proof' });
+   const proof1Id = String(proof1._id);
+   await assert.rejects(
+    store.addProofComment(async () => {
+     await store.updateProof(admin, proof1Id, { status: 'resolved' });
+     return admin;
+    }, proof1Id, 'Plain late widget comment', { requireActiveProof: true, requirePage: racePage }),
+    { status: 410, code: 'PROOF_RESOLVED' }
+   );
+   assert.equal(await store.db.collection('proofComments').countDocuments({ proofId: proof1Id }), 0);
+
+   const proof2 = await store.createProof(admin, { projectId, pages: [racePage, 'https://guide.test/keep'], title: 'Race page removal proof' });
+   const proof2Id = String(proof2._id);
+   await assert.rejects(
+    store.createReport(async () => {
+     await store.updateProof(admin, proof2Id, { pages: ['https://guide.test/keep'] });
+     return admin;
+    }, {
+     projectId, page: racePage, proofId: proof2Id, title: 'Late pinned widget issue',
+     environment: 'production'
+    }, { privateReview: true, requireProofPage: racePage }),
+    { status: 410, code: 'PROOF_RESOLVED' }
+   );
+   assert.equal(await store.db.collection('reports').countDocuments({ proofId: proof2Id }), 0);
+
+   // Concurrent invitation revocation + attempted edit/comment/screenshot on provisional report must reject mutations and roll back.
+   const proof3 = await store.createProof(admin, { projectId, pages: [racePage], title: 'Race revocation proof' });
+   const proof3Id = String(proof3._id);
+   const guide3 = await store.createReviewRequest(admin, { proofId: proof3Id, recipients });
+   const beforeStorage = await storageUsage(store);
+   const racing = new Store(store.db);
+   const origCheck = racing['isProofTargetActive'].bind(racing);
+   let concurrentEditStatus = 0;
+   let concurrentCommentStatus = 0;
+   let concurrentShotStatus = 0;
+   const screenshot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=';
+   racing['isProofTargetActive'] = async (...args) => {
+    const provisional = await store.db.collection('reports').findOne({ proofId: proof3Id, pendingValidation: true });
+    assert.ok(provisional);
+    await store.revokeInvitation(admin, guide3.id);
+    for (const [fn, setter] of [
+     [() => store.updateReport(admin, String(provisional._id), { status: 'resolved' }), (s: number) => { concurrentEditStatus = s; }],
+     [() => store.addComment(admin, String(provisional._id), 'Concurrent comment'), (s: number) => { concurrentCommentStatus = s; }],
+     [() => store.updateScreenshot(admin, String(provisional._id), { screenshot, viewport: { width: 100, height: 100 } }, 'extension'), (s: number) => { concurrentShotStatus = s; }]
+    ] as const) {
+     try { await fn(); } catch (err: any) { setter(err?.status ?? 0); }
+    }
+    return origCheck(...args);
+   };
+   await assert.rejects(
+    racing.createReport(admin, {
+     projectId, page: racePage, proofId: proof3Id, title: 'Revoked while provisional',
+     environment: 'production', screenshot
+    }, { privateReview: true, requireProofPage: racePage, requireInvitationId: guide3.id }),
+    { status: 410, code: 'PROOF_RESOLVED' }
+   );
+   assert.equal(concurrentEditStatus, 409);
+   assert.equal(concurrentCommentStatus, 409);
+   assert.equal(concurrentShotStatus, 409);
+   assert.equal(await store.db.collection('reports').countDocuments({ proofId: proof3Id }), 0);
+   assert.equal(await store.db.collection('comments').countDocuments({ body: 'Concurrent comment' }), 0);
+   assert.deepEqual(await storageUsage(store), beforeStorage);
+
+   // Exceptions thrown during post-insert validation still clean up provisional reports and proof comments, and external input fields are ignored.
+   const throwing = new Store(store.db);
+   throwing['isProofTargetActive'] = async () => { throw new Error('Simulated DB error'); };
+   await assert.rejects(
+    throwing.createReport(admin, {
+     projectId, page: racePage, proofId: proof3Id, title: 'Validation threw', environment: 'production'
+    }, { privateReview: true, requireProofPage: racePage }),
+    /Simulated DB error/
+   );
+   assert.equal(await store.db.collection('reports').countDocuments({ proofId: proof3Id }), 0);
+   await assert.rejects(
+    throwing.addProofComment(admin, proof3Id, 'Comment validation threw', {
+     action: 'require_changes', requireActiveProof: true, requirePage: racePage
+    }),
+    /Simulated DB error/
+   );
+   assert.equal(await store.db.collection('proofComments').countDocuments({ proofId: proof3Id }), 0);
+   assert.equal(await store.openProofChangeRequestCount(proof3Id), 0);
+   const untrusted = await store.createReport(admin, {
+    projectId, page: racePage, proofId: proof3Id, title: 'Untrusted fields ignored', environment: 'production',
+    requireProofPage: racePage, requireInvitationId: 'not-an-object-id', privateReview: true
+   });
+   assert.equal((untrusted as any).privateReview, undefined);
+   await store.updateReport(admin, String(untrusted._id), { status: 'resolved' });
+   assert.equal((await store.updateProof(admin, proof3Id, { status: 'resolved' })).status, 'resolved');
   });
  } finally {
   await client.close();
