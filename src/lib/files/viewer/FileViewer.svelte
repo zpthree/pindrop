@@ -39,6 +39,7 @@
  import ProfileMenu from '#lib/ProfileMenu.svelte';
  import UserAvatar from '#lib/UserAvatar.svelte';
  import CommentMarkdown from '#lib/CommentMarkdown.svelte';
+ import { toggleTaskCheckbox } from '#lib/comment-markdown.ts';
  import CommentReactions from '#lib/CommentReactions.svelte';
  import { toggleReactionLocally, type CommentReactionKey } from '#lib/reactions.ts';
  import PinRectangle from '#lib/PinRectangle.svelte';
@@ -185,6 +186,8 @@
  let highlightTimer: ReturnType<typeof setTimeout> | undefined;
  let replyingTo: { reportId: string; comment: Record<string, any> } | null = null;
  let reactionBusy: Record<string, boolean> = {};
+ let descriptionTaskBusy: Record<string, boolean> = {};
+ let commentTaskBusy: Record<string, boolean> = {};
 
  // Curved SVG pin connector
  let connector = '';
@@ -1061,6 +1064,118 @@
   }
  }
 
+ async function toggleReportDescriptionTask(report: Record<string, any>, index: number, checked: boolean) {
+  if (!user || !canEditReport || isReviewMode || descriptionTaskBusy[report._id]) return;
+  const reportId = report._id;
+  const prevDetail = detailsById[reportId];
+  const current = prevDetail?.report?.description ?? report.description ?? '';
+  const next = toggleTaskCheckbox(current, index, checked);
+  if (next === null || next === current) return;
+  const startedFileId = file._id;
+  descriptionTaskBusy = { ...descriptionTaskBusy, [reportId]: true };
+  error = '';
+  if (prevDetail?.report) {
+   detailsById = {
+    ...detailsById,
+    [reportId]: { ...prevDetail, report: { ...prevDetail.report, description: next } }
+   };
+  }
+  try {
+   const updated = await viewerApi('reports/' + encodeURIComponent(reportId), 'PATCH', { description: next });
+   if (destroyed || file._id !== startedFileId) return;
+   const latestDetail = detailsById[reportId];
+   if (latestDetail?.report) {
+    detailsById = {
+     ...detailsById,
+     [reportId]: {
+      ...latestDetail,
+      report: { ...latestDetail.report, description: typeof updated?.description === 'string' ? updated.description : next }
+     }
+    };
+   }
+   await Promise.all([fetchReportDetail(reportId), refreshViewer()]);
+  } catch (cause) {
+   if (destroyed || file._id !== startedFileId) return;
+   const latestDetail = detailsById[reportId];
+   if (latestDetail?.report) {
+    detailsById = {
+     ...detailsById,
+     [reportId]: { ...latestDetail, report: { ...latestDetail.report, description: current } }
+    };
+   }
+   error = (cause as Error).message || 'Could not update issue description.';
+  } finally {
+   const { [reportId]: _done, ...rest } = descriptionTaskBusy;
+   descriptionTaskBusy = rest;
+  }
+ }
+
+ async function toggleCommentTaskFor(reportId: string, comment: Record<string, any>, index: number, checked: boolean) {
+  if (!user || isReviewMode || comment.authorId !== user._id) return;
+  const commentId = comment._id;
+  if (commentTaskBusy[commentId]) return;
+  const prevDetail = detailsById[reportId];
+  const prevActivity = prevDetail?.activity;
+  const current = (Array.isArray(prevActivity) ? prevActivity.find((item: any) => item._id === commentId)?.body : undefined) ?? comment.body ?? '';
+  const next = toggleTaskCheckbox(current, index, checked);
+  if (next === null || next === current) return;
+  const startedFileId = file._id;
+  commentTaskBusy = { ...commentTaskBusy, [commentId]: true };
+  error = '';
+  if (prevDetail && Array.isArray(prevActivity)) {
+   detailsById = {
+    ...detailsById,
+    [reportId]: {
+     ...prevDetail,
+     activity: prevActivity.map((item: any) => (item._id === commentId ? { ...item, body: next } : item))
+    }
+   };
+  }
+  try {
+   const updated = await viewerApi(
+    `reports/${encodeURIComponent(reportId)}/comments/${encodeURIComponent(commentId)}`,
+    'PATCH',
+    { body: next, revision: comment.revision ?? 0 }
+   );
+   if (destroyed || file._id !== startedFileId) return;
+   const latestDetail = detailsById[reportId];
+   if (latestDetail && Array.isArray(latestDetail.activity)) {
+    detailsById = {
+     ...detailsById,
+     [reportId]: {
+      ...latestDetail,
+      activity: latestDetail.activity.map((item: any) =>
+       item._id === commentId
+        ? {
+           ...item,
+           body: typeof updated?.body === 'string' ? updated.body : next,
+           revision: typeof updated?.revision === 'number' ? updated.revision : (item.revision ?? 0) + 1,
+           editedAt: updated?.editedAt ?? item.editedAt
+          }
+        : item
+      )
+     }
+    };
+   }
+  } catch (cause) {
+   if (destroyed || file._id !== startedFileId) return;
+   const latestDetail = detailsById[reportId];
+   if (latestDetail && Array.isArray(latestDetail.activity)) {
+    detailsById = {
+     ...detailsById,
+     [reportId]: {
+      ...latestDetail,
+      activity: latestDetail.activity.map((item: any) => (item._id === commentId ? { ...item, body: current } : item))
+     }
+    };
+   }
+   error = (cause as Error).message || 'Could not update comment.';
+  } finally {
+   const { [commentId]: _done, ...rest } = commentTaskBusy;
+   commentTaskBusy = rest;
+  }
+ }
+
  async function toggleReactionFor(
   reportId: string,
   comment: Record<string, any>,
@@ -1796,6 +1911,10 @@
         docId={entry._id}
         body={entry.body}
         mentions={entry.mentions || []}
+        disabled={Boolean(commentTaskBusy[entry._id])}
+        onToggleTask={user && !isReviewMode && entry.authorId === user._id
+         ? (index, checked) => toggleCommentTaskFor(reportId, entry, index, checked)
+         : undefined}
        />
       </div>
       {#if user}
@@ -2006,6 +2125,10 @@
              linkImages={Boolean(rec.apiSubmitted || rec.visitorSubmitted)}
              docId={'report-' + report._id}
              body={rec.description}
+             disabled={Boolean(descriptionTaskBusy[report._id])}
+             onToggleTask={canEditReport && user && !isReviewMode
+              ? (index, checked) => toggleReportDescriptionTask(rec, index, checked)
+              : undefined}
             />
            </div>
           {/if}

@@ -40,6 +40,13 @@
  vertical-align: middle;
  accent-color: var(--fn-accent);
 }
+.comment-markdown .task-item input:not(:disabled) {
+ cursor: pointer;
+}
+.comment-markdown .task-item input:focus-visible {
+ outline: 2px solid var(--fn-focus);
+ outline-offset: 2px;
+}
 .comment-markdown blockquote {
  padding-left: 1em;
  border-left: 3px solid var(--fn-border);

@@ -2161,6 +2161,7 @@ export class Store {
   if(!isProof&&input.screenshotPin!==undefined)throw new Problem(400,'Screenshot pin positions are set when the issue is created');
   if(input.status!==undefined&&!isStatus(input.status))throw new Problem(400,'Invalid status');
   const nextDueDate=!isProof&&input.dueDate!==undefined?dueDateInput(input.dueDate):undefined;
+  const nextDescription=!isProof&&input.description!==undefined?textInput(input.description,'description',10000,0):undefined;
   const nextTitle=isProof&&input.title!==undefined?textInput(input.title,'proof title',200):undefined;
   const nextNotes=isProof&&input.notes!==undefined?textInput(input.notes,'description',2000,0):undefined;
   const editPages=isProof&&(input.pages!==undefined||input.fileLabels!==undefined);
@@ -2176,8 +2177,8 @@ export class Store {
   }
   const nextAssignees=await this.resolveAssigneeIds(input,false);
   const nextRequired=await this.resolveRequiredApproverIds(input,false);
-  if(!restore&&input.status===undefined&&nextDueDate===undefined&&!hasProofId&&!editPages&&nextTitle===undefined&&nextNotes===undefined&&nextAssignees===undefined&&nextRequired===undefined){
-   throw new Problem(400,isProof?'Provide title, description, pages, status, or assignees to update':'Provide a status, due date, proof, assignees, or approval requirements to update');
+  if(!restore&&input.status===undefined&&nextDueDate===undefined&&nextDescription===undefined&&!hasProofId&&!editPages&&nextTitle===undefined&&nextNotes===undefined&&nextAssignees===undefined&&nextRequired===undefined){
+   throw new Problem(400,isProof?'Provide title, description, pages, status, or assignees to update':'Provide a status, due date, proof, assignees, approval requirements, or description to update');
   }
   const itemId=oid(id);
   const items=this.db.collection(collection);
@@ -2267,6 +2268,7 @@ export class Store {
    const update:Record<string,unknown>={updatedAt:now,stateVersion:nextVersion};
    const unset:Record<string,string>={};
    if(nextDueDate!==undefined)update.dueDate=nextDueDate;
+   if(nextDescription!==undefined)update.description=nextDescription;
    if(nextTitle!==undefined)update.title=nextTitle;
    if(nextNotes!==undefined){
     update.notes=nextNotes;

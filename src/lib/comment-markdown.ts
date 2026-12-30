@@ -39,6 +39,7 @@ export function commentMentionIds(body: string, people: Mention[]) {
 
 markdown.core.ruler.push('task_lists', state => {
  const blocks = state.tokens;
+ let taskIndex = 0;
  for (let i = 2; i < blocks.length; i++) {
   if (blocks[i-2].type !== 'list_item_open' || blocks[i-1].type !== 'paragraph_open') continue;
   const children = blocks[i].children;
@@ -51,12 +52,20 @@ markdown.core.ruler.push('task_lists', state => {
   blocks[i-2].attrSet('class', 'task-item');
   const checkbox = new state.Token('checkbox', 'input', 0);
   checkbox.content = first.content[1];
+  checkbox.meta = { index: taskIndex++, line: blocks[i].map?.[0] ?? -1 };
   first.content = withSpace ? first.content.slice(4) : '';
   children.unshift(checkbox);
  }
 });
-markdown.renderer.rules.checkbox = (tokens, i) =>
- '<input type="checkbox" disabled' + (tokens[i].content === ' ' ? '' : ' checked') + '> ';
+markdown.renderer.rules.checkbox = (tokens, i, _options, env) => {
+ const checked = tokens[i].content === ' ' ? '' : ' checked';
+ if (env?.interactiveTasks) {
+  const index = tokens[i].meta?.index ?? 0;
+  const disabled = env.disabledTasks ? ' disabled' : '';
+  return `<input type="checkbox" data-task-index="${index}"${disabled}${checked}> `;
+ }
+ return '<input type="checkbox" disabled' + checked + '> ';
+};
 
 // Extension documents and injected popovers inherit unrelated base URLs.
 function resolveDestination(token: Token, attribute: string, portal: unknown) {
@@ -93,9 +102,52 @@ markdown.renderer.rules.image = (tokens, i, options, env, renderer) => {
 
 markdown.renderer.rules.mention_text = (tokens, i) => tokens[i].content;
 
-export function renderComment(body: string, mentions: Mention[] = [], docId = '', profileBase = '/users/', linkImages = false) {
+export type RenderCommentOptions = {
+ interactiveTasks?: boolean;
+ disabledTasks?: boolean;
+};
+
+export function toggleTaskCheckbox(body: string, index: number, checked: boolean): string | null {
+ if (!Number.isSafeInteger(index) || index < 0) return null;
+ const tokens = markdown.parse(body, {});
+ let line = -1;
+ for (const block of tokens) {
+  if (block.type !== 'inline' || !block.children) continue;
+  for (const token of block.children) {
+   if (token.type === 'checkbox' && token.meta?.index === index) {
+    line = typeof token.meta?.line === 'number' ? token.meta.line : -1;
+    break;
+   }
+  }
+  if (line >= 0) break;
+ }
+ if (line < 0) return null;
+ const parts = body.split(/(\r\n|\r|\n)/);
+ const target = parts[line * 2];
+ if (typeof target !== 'string') return null;
+ const match = /^((?:[ \t]*>[ \t]?|[ \t]*(?:[-+*]|\d{1,9}[.)])[ \t]+)*[ \t]*)\[([ xX])\](?=[ \t]|$)/.exec(target);
+ if (!match) return null;
+ if ((match[2] !== ' ') === checked) return body;
+ parts[line * 2] = match[1] + '[' + (checked ? 'x' : ' ') + ']' + target.slice(match[1].length + 3);
+ return parts.join('');
+}
+
+export function renderComment(
+ body: string,
+ mentions: Mention[] = [],
+ docId = '',
+ profileBase = '/users/',
+ linkImages = false,
+ options?: RenderCommentOptions
+) {
  // The footnote plugin embeds this prefix directly into HTML attributes.
- const env = { linkImages, portal: /^https?:\/\//i.test(profileBase) ? new URL('/', profileBase).href : undefined, docId: docId.replace(/[^a-z0-9_-]/gi, '') };
+ const env = {
+  linkImages,
+  interactiveTasks: Boolean(options?.interactiveTasks),
+  disabledTasks: Boolean(options?.disabledTasks),
+  portal: /^https?:\/\//i.test(profileBase) ? new URL('/', profileBase).href : undefined,
+  docId: docId.replace(/[^a-z0-9_-]/gi, '')
+ };
  const tokens = markdown.parse(body, env);
  const base = /^https?:\/\//i.test(profileBase) ? profileBase : '/users/';
  const index = mentionIndex(mentions);

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { commentMentionIds, renderComment } from '../src/lib/comment-markdown.js';
+import { commentMentionIds, renderComment, toggleTaskCheckbox } from '../src/lib/comment-markdown.js';
 
 const sam = { _id: 'a'.repeat(24), username: 'sam_lee', email: 'sam@example.test' };
 const users = [sam];
@@ -88,4 +88,63 @@ test('task list checkboxes combine cleanly with Markdown links and nested checkl
  assert.ok(html.includes('<li class="task-item"><input type="checkbox" disabled checked> <a href="https://5173--dev.coder.example.test/checkout" target="_blank" rel="noopener noreferrer nofollow ugc">Check Coder preview</a>'));
  assert.equal(html.match(/<input type="checkbox" disabled>/g)?.length, 2);
  assert.equal(html.match(/<input type="checkbox" disabled checked>/g)?.length, 2);
+});
+
+test('interactive task list rendering enables checkboxes with sequential indices and respects disabled state', () => {
+ const body = ['- [ ] First', '- [x] Second', '  - [X] Nested'].join('\n');
+ const interactive = renderComment(body, [], 'issue-interactive', '/users/', false, { interactiveTasks: true });
+ assert.ok(interactive.includes('<input type="checkbox" data-task-index="0"> First'));
+ assert.ok(interactive.includes('<input type="checkbox" data-task-index="1" checked> Second'));
+ assert.ok(interactive.includes('<input type="checkbox" data-task-index="2" checked> Nested'));
+ assert.doesNotMatch(interactive, /disabled/);
+
+ const busy = renderComment(body, [], 'issue-interactive', '/users/', false, { interactiveTasks: true, disabledTasks: true });
+ assert.ok(busy.includes('<input type="checkbox" data-task-index="0" disabled> First'));
+ assert.ok(busy.includes('<input type="checkbox" data-task-index="1" disabled checked> Second'));
+});
+
+test('toggleTaskCheckbox updates the exact markdown checkbox while ignoring code blocks and preserving formatting', () => {
+ const body = [
+  '```md',
+  '- [ ] Not a real checkbox',
+  '```',
+  '',
+  'Inline `- [ ]` text',
+  '',
+  '- [ ] Repeat item',
+  '- [ ] Repeat item',
+  '  * [X] Nested uppercase',
+  '1. [ ] Numbered task',
+  '> - [ ] Quoted task',
+  '- [ ]'
+ ].join('\r\n');
+
+ const toggledSecond = toggleTaskCheckbox(body, 1, true);
+ assert.ok(toggledSecond);
+ assert.ok(toggledSecond.includes('```md\r\n- [ ] Not a real checkbox\r\n```'));
+ assert.ok(toggledSecond.includes('- [ ] Repeat item\r\n- [x] Repeat item\r\n'));
+
+ const toggledNested = toggleTaskCheckbox(toggledSecond, 2, false);
+ assert.ok(toggledNested);
+ assert.ok(toggledNested.includes('  * [ ] Nested uppercase\r\n'));
+
+ const toggledNumbered = toggleTaskCheckbox(toggledNested, 3, true);
+ assert.ok(toggledNumbered);
+ assert.ok(toggledNumbered.includes('1. [x] Numbered task\r\n'));
+
+ const toggledQuoted = toggleTaskCheckbox(toggledNumbered, 4, true);
+ assert.ok(toggledQuoted);
+ assert.ok(toggledQuoted.includes('> - [x] Quoted task\r\n'));
+
+ const toggledEmpty = toggleTaskCheckbox(toggledQuoted, 5, true);
+ assert.ok(toggledEmpty);
+ assert.ok(toggledEmpty.endsWith('\r\n- [x]'));
+
+ // Already in requested state returns original markdown unchanged (including uppercase [X]).
+ assert.equal(toggleTaskCheckbox(body, 2, true), body);
+
+ // Out-of-range or invalid indices return null.
+ assert.equal(toggleTaskCheckbox(body, -1, true), null);
+ assert.equal(toggleTaskCheckbox(body, 6, true), null);
+ assert.equal(toggleTaskCheckbox(body, 1.5, true), null);
 });
