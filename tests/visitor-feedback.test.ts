@@ -490,6 +490,7 @@ test('website visitors can submit only to enabled projects without access to pri
   const linkedIssueHtml=await (await fetch(origin+'/issues/'+linkedWidgetReport._id,{headers:cookie})).text();
   assert.doesNotMatch(linkedIssueHtml,/Guest · Visitor/);
   assert.doesNotMatch(linkedIssueHtml,/Set name/);
+  assert.doesNotMatch(linkedIssueHtml,/Email unverified/);
   assert.ok(!(await store.widgetIssues(id,proof.pages[0])).some(g=>g.issues.some(i=>i.title==='Linked widget screenshot')));
   // Unlinking a private widget proof issue while shareWebsiteIssues is enabled must NOT expose it publicly.
   const hadShareWebsiteIssues=(await store.project(id)).shareWebsiteIssues===true;
@@ -512,6 +513,12 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.equal(widgetProofComments.length,1);
   assert.equal(widgetProofComments[0].authorId,String(admin.user._id));
   assert.equal(widgetProofComments[0].unverifiedAuthor,true);
+  const proofWithCommentHtml=await (await fetch(origin+'/proofs/'+proof._id,{headers:cookie})).text();
+  assert.doesNotMatch(proofWithCommentHtml,/Email unverified/);
+  const adminProfileHtml=await (await fetch(origin+'/users/'+admin.user._id,{headers:cookie})).text();
+  const memberRowMatch=adminProfileHtml.match(/<tr\b(?:(?!<\/tr>)[\s\S])*?Linked widget screenshot(?:(?!<\/tr>)[\s\S])*?<\/tr>/);
+  assert.ok(memberRowMatch);
+  assert.doesNotMatch(memberRowMatch[0],/Email unverified/);
   const proofAfterWidgetChange=await store.proof(String(proof._id));
   assert.equal(proofAfterWidgetChange.status,'changes_required');
   assert.equal(proofAfterWidgetChange.approvals.some((a:any)=>a.userId===String(admin.user._id)),true);
