@@ -789,7 +789,7 @@ export class Store {
    changes.requireVisitorEmail=input.requireVisitorEmail;
   }
   if(!Object.keys(changes).length)throw new Problem(400,'No project settings provided');
-  await this.db.collection('projects').updateOne({...this.scope,_id:oid(id)},{$set:changes});return this.project(id);
+  await this.db.collection('projects').updateOne({...this.scope,_id:oid(id)},{$set:changes,$currentDate:{updatedAt:true}});return this.project(id);
  }
  async setVisitorFeedback(user:User,id:string,enabled:unknown){
   return this.updateProject(user,id,{visitorFeedback:enabled});
