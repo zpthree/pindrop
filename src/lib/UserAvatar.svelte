@@ -1,4 +1,6 @@
 <script lang="ts">
+ import { accentContrastColor, resolveAvatarColor } from './branding.ts';
+
  export let user: {
   _id?: string;
   name?: string;
@@ -8,6 +10,7 @@
   email?: string;
   guest?: boolean;
   avatarUrl?: string | null;
+  avatarColor?: string | null;
  } | null | undefined = null;
  export let size = 32;
  export let shape: 'circle' | 'rounded' = 'circle';
@@ -19,6 +22,8 @@
  $: label = (user?.name || fullName || (user?.guest ? 'Guest' : '') || user?.username || user?.email || '?').trim();
  $: initial = label[0]?.toUpperCase() || '?';
  $: src = user?.avatarUrl && user.avatarUrl !== failedUrl ? user.avatarUrl : '';
+ $: avatarBg = resolveAvatarColor(user);
+ $: avatarFg = avatarBg ? accentContrastColor(avatarBg) : null;
 </script>
 
 <span
@@ -26,6 +31,8 @@
  class:rounded={shape === 'rounded'}
  class:has-image={Boolean(src)}
  style:--avatar-size={`${size}px`}
+ style:--avatar-bg={avatarBg ?? undefined}
+ style:--avatar-fg={avatarFg ?? undefined}
  aria-hidden={alt ? undefined : 'true'}
  role={alt && !src ? 'img' : undefined}
  aria-label={alt && !src ? alt : undefined}
@@ -54,8 +61,9 @@
   border-radius: 50%;
   overflow: hidden;
   flex-shrink: 0;
-  background: var(--fn-accent);
-  color: var(--fn-accent-contrast, #ffffff);
+  background: var(--avatar-bg, var(--fn-accent));
+  color: var(--avatar-fg, var(--fn-accent-contrast, #ffffff));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fn-ink) 12%, transparent);
   font-size: max(10px, calc(var(--avatar-size, 32px) * 0.42));
   font-weight: 700;
   line-height: 1;
@@ -69,6 +77,7 @@
 
  .user-avatar.has-image {
   background: var(--fn-canvas);
+  box-shadow: none;
  }
 
  .user-avatar img {
