@@ -11,6 +11,7 @@
  import IssueFileActions from '#lib/app/IssueFileActions.svelte';
  import PageLink from '#lib/PageLink.svelte';
  import CommentMarkdown from '#lib/CommentMarkdown.svelte';
+ import { toggleTaskCheckbox } from '#lib/comment-markdown.ts';
  import CommentReactions from '#lib/CommentReactions.svelte';
  import { toggleReactionLocally, type CommentReactionKey, type CommentReactions as CommentReactionsMap } from '#lib/reactions.ts';
  import UserAvatar from '#lib/UserAvatar.svelte';
@@ -43,6 +44,12 @@
  let reactionOverrides: Record<string, CommentReactionsMap> = {};
  let reactionBusy: Record<string, boolean> = {};
  let reactionErrors: Record<string, string> = {};
+ let descriptionOverride: string | null = null;
+ let descriptionBusy = false;
+ let descriptionError = '';
+ let commentBodyOverrides: Record<string, string> = {};
+ let commentTaskBusy: Record<string, boolean> = {};
+ let commentTaskErrors: Record<string, string> = {};
 
  const action = createFormAction();
 
@@ -83,6 +90,12 @@
   reactionOverrides = {};
   reactionBusy = {};
   reactionErrors = {};
+  descriptionOverride = null;
+  descriptionBusy = false;
+  descriptionError = '';
+  commentBodyOverrides = {};
+  commentTaskBusy = {};
+  commentTaskErrors = {};
  }
  $: users = data.users;
  $: reporter = users.find((u: Item) => u._id === selected.reporterId) || null;
@@ -217,6 +230,91 @@
   document.getElementById('comment-' + posted._id)?.scrollIntoView({ block: 'nearest' });
  }
 
+ async function toggleDescriptionTask(index: number, checked: boolean) {
+  const id = selected._id;
+  if (data.detail.guest || descriptionBusy) return;
+  const previousOverride = descriptionOverride;
+  const current = descriptionOverride ?? selected.description ?? '';
+  const next = toggleTaskCheckbox(current, index, checked);
+  if (next === null || next === current) return;
+  descriptionOverride = next;
+  descriptionBusy = true;
+  descriptionError = '';
+  try {
+   const updated = await api('reports/' + id, 'PATCH', { description: next });
+   if (id !== selected._id) return;
+   descriptionOverride = typeof updated?.description === 'string' ? updated.description : next;
+   try {
+    await invalidate('app:detail');
+   } catch {
+    // Keep the server-confirmed markdown if refreshing the issue fails.
+    return;
+   }
+   if (id === selected._id) descriptionOverride = null;
+  } catch (cause) {
+   if (id !== selected._id) return;
+   descriptionOverride = previousOverride;
+   descriptionError = cause instanceof Error ? cause.message : 'Could not update issue description.';
+  } finally {
+   if (id === selected._id) descriptionBusy = false;
+  }
+ }
+
+ async function toggleCommentTask(comment: Item, index: number, checked: boolean) {
+  const id = selected._id;
+  const commentId = comment._id;
+  if (comment.authorId !== data.user._id || commentTaskBusy[commentId] || $deletion.busy) return;
+  const hadOverride = Object.hasOwn(commentBodyOverrides, commentId);
+  const previousOverride = commentBodyOverrides[commentId];
+  const current = hadOverride ? previousOverride : comment.body;
+  const next = toggleTaskCheckbox(current, index, checked);
+  if (next === null || next === current) return;
+  commentBodyOverrides = { ...commentBodyOverrides, [commentId]: next };
+  commentTaskBusy = { ...commentTaskBusy, [commentId]: true };
+  if (commentTaskErrors[commentId]) {
+   const { [commentId]: _cleared, ...rest } = commentTaskErrors;
+   commentTaskErrors = rest;
+  }
+  try {
+   const updated = await api('reports/' + id + '/comments/' + commentId, 'PATCH', {
+    body: next,
+    revision: comment.revision ?? 0
+   });
+   if (id !== selected._id) return;
+   commentBodyOverrides = {
+    ...commentBodyOverrides,
+    [commentId]: typeof updated?.body === 'string' ? updated.body : next
+   };
+   try {
+    await invalidate('app:detail');
+   } catch {
+    // Keep the server-confirmed markdown if refreshing the thread fails.
+    return;
+   }
+   if (id === selected._id) {
+    const { [commentId]: _done, ...rest } = commentBodyOverrides;
+    commentBodyOverrides = rest;
+   }
+  } catch (cause) {
+   if (id !== selected._id) return;
+   if (hadOverride) {
+    commentBodyOverrides = { ...commentBodyOverrides, [commentId]: previousOverride };
+   } else {
+    const { [commentId]: _reverted, ...rest } = commentBodyOverrides;
+    commentBodyOverrides = rest;
+   }
+   commentTaskErrors = {
+    ...commentTaskErrors,
+    [commentId]: cause instanceof Error ? cause.message : 'Could not update comment.'
+   };
+  } finally {
+   if (id === selected._id) {
+    const { [commentId]: _done, ...rest } = commentTaskBusy;
+    commentTaskBusy = rest;
+   }
+  }
+ }
+
  async function toggleReaction(comment: Item, reaction: CommentReactionKey, active: boolean) {
   const id = selected._id;
   const commentId = comment._id;
@@ -308,8 +406,11 @@
       <CommentMarkdown
        linkImages={Boolean(selected.apiSubmitted || selected.visitorSubmitted)}
        docId={'report-' + selected._id}
-       body={selected.description}
+       body={descriptionOverride ?? selected.description}
+       disabled={descriptionBusy}
+       onToggleTask={data.detail.guest ? undefined : toggleDescriptionTask}
       />
+      {#if descriptionError}<FormMessages error={descriptionError} />{/if}
      </div>
     {:else}
      <p class="description">No description provided.</p>
@@ -614,7 +715,7 @@
           </button>
           {#if c.authorId === data.user._id && editingId !== c._id}
            <button type="button" class="edit" aria-label="Edit comment" title="Edit comment"
-            disabled={$deletion.busy} onclick={() => { editingId = c._id; editingRevision = c.revision ?? 0; }}>
+            disabled={$deletion.busy || Boolean(commentTaskBusy[c._id])} onclick={() => { editingId = c._id; editingRevision = c.revision ?? 0; }}>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
              <path d="m15 5 4 4M3 21l5-1L21 7a2 2 0 0 0 0-3l-1-1a2 2 0 0 0-3 0L4 16Z" />
             </svg>
@@ -663,8 +764,18 @@
         <CommentComposer {reportId} {mentionable} {editingId} initialBody={c.body} cancel={() => editingId = ''}
          submit={(body) => saveComment(c._id, body)} />
        {:else}
-        <div class="bubble"><CommentMarkdown linkImages={Boolean(c.unverifiedAuthor || c.apiSubmitted)} docId={c._id} body={c.body} mentions={c.mentions || []} /></div>
+        <div class="bubble">
+         <CommentMarkdown
+          linkImages={Boolean(c.unverifiedAuthor || c.apiSubmitted)}
+          docId={c._id}
+          body={commentBodyOverrides[c._id] ?? c.body}
+          mentions={c.mentions || []}
+          disabled={Boolean(commentTaskBusy[c._id])}
+          onToggleTask={c.authorId === data.user._id ? (index, checked) => toggleCommentTask(c, index, checked) : undefined}
+         />
+        </div>
        {/if}
+       {#if commentTaskErrors[c._id]}<FormMessages error={commentTaskErrors[c._id]} />{/if}
        {#if reactionErrors[c._id]}<FormMessages error={reactionErrors[c._id]} />{/if}
        {#if deletingId === c._id}<FormMessages error={$deletion.error} />{/if}
       </div>

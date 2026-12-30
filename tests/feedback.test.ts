@@ -97,6 +97,10 @@ test('real Mongo: scoped revocable devices, reports, combined filters, screensho
  await assert.rejects(()=>store.createReport(member,{projectId:String(project._id),title:'Bad PDF',page:'file:///D:/Shared/Book.pdf',environment:'staging',pdfPin}),/screenshot/);
 
  await assert.rejects(()=>store.updateReport(admin,String(report._id),{}),/Provide a status, due date, proof, assignees/);
+ const toggledReport=await store.updateReport(admin,String(report._id),{description:'- [x] Verified checkout\n- [ ] Follow up'});
+ assert.equal(toggledReport.description,'- [x] Verified checkout\n- [ ] Follow up');
+ assert.equal((await store.detail(String(report._id))).report.description,'- [x] Verified checkout\n- [ ] Follow up');
+ await assert.rejects(()=>store.updateReport(admin,String(report._id),{description:'x'.repeat(10001)}),{status:400});
  const reportId=String(report._id);
  await store.db.collection('comments').insertMany(Array.from({length:300},(_,i)=>({
   ...store.scope,reportId,authorId:String(member._id),body:'Older comment '+i,createdAt:new Date(0)
