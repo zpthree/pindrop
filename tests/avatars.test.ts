@@ -5,6 +5,14 @@ import { MongoMemoryServer } from 'mongodb-memory-server';
 import { MongoClient } from 'mongodb';
 import { spawn } from 'node:child_process';
 import { Store } from '../src/lib/server/store.js';
+import {
+ BRAND_COLOR_PRESETS,
+ DEFAULT_AVATAR_COLORS,
+ accentContrastColor,
+ contrastRatio,
+ fallbackAvatarColor,
+ resolveAvatarColor
+} from '../src/lib/branding.js';
 import { avatarUrlFor, MAX_AVATAR_BYTES, validateAvatarAsset } from '../src/lib/server/avatar-assets.js';
 
 const ONE_PIXEL_PNG = Buffer.from(
@@ -49,6 +57,84 @@ test('avatar validator accepts raster images and rejects SVGs, non-images, and o
  assert.equal(avatarUrlFor('a'.repeat(24), '0123456789abcdef'), `/api/users/${'a'.repeat(24)}/avatar?v=0123456789abcdef`);
  assert.equal(avatarUrlFor('a'.repeat(24), null), null);
  assert.equal(avatarUrlFor(null, '0123456789abcdef'), null);
+});
+
+test('default avatar colors come from white-labeling presets and maintain accessible contrast', () => {
+ assert.deepEqual(DEFAULT_AVATAR_COLORS, BRAND_COLOR_PRESETS.map(preset => preset.value));
+ assert.ok(DEFAULT_AVATAR_COLORS.length >= 8);
+ for (const color of DEFAULT_AVATAR_COLORS) {
+  assert.ok(contrastRatio(color, accentContrastColor(color)) >= 4.5, `contrast for ${color}`);
+ }
+
+ assert.equal(resolveAvatarColor({ _id: 'user-1', avatarColor: '#2563EB' }), '#2563eb');
+ assert.equal(resolveAvatarColor({ _id: 'user-1', avatarColor: 'not-a-color' }), fallbackAvatarColor('user-1'));
+ assert.equal(resolveAvatarColor(null), null);
+ assert.equal(resolveAvatarColor({}), null);
+
+ const distinctFallbacks = new Set(Array.from({ length: 32 }, (_, i) => fallbackAvatarColor(`account-${i}`)));
+ assert.ok(distinctFallbacks.size > 1, 'fallback colors vary across distinct seeds');
+});
+
+test('new accounts and legacy backfills persist varied default avatar colors from brand presets', async () => {
+ const pepper = 'synthetic-avatar-color-secret-32b';
+ const mongo = await MongoMemoryServer.create({ binary: { downloadDir: '.data/mongodb-binaries' } });
+ const client = await new MongoClient(mongo.getUri()).connect();
+ const db = client.db('avatar_colors_test');
+ process.env.AUTH_CODE_SECRET = pepper;
+
+ try {
+  // Seed legacy users and contacts without avatarColor before init().
+  const legacyUsers = Array.from({ length: 4 }, (_, i) => ({
+   email: `legacy${i}@example.test`,
+   role: 'member' as const,
+   username: `legacy_${i}`,
+   firstName: 'Legacy',
+   lastName: String(i)
+  }));
+  const legacyContacts = Array.from({ length: 4 }, (_, i) => ({
+   organizationId: '000000000000000000000001',
+   email: `guest${i}@example.test`,
+   role: 'member' as const,
+   guest: true,
+   name: `Guest ${i}`,
+   contactEmail: `guest${i}@example.test`
+  }));
+  await db.collection('users').insertMany(legacyUsers);
+  await db.collection('contacts').insertMany(legacyContacts);
+
+  const store = new Store(db);
+  await store.init();
+
+  const backfilledUsers = await db.collection('users').find({}).sort({ _id: 1 }).toArray();
+  const backfilledContacts = await db.collection('contacts').find({}).sort({ _id: 1 }).toArray();
+  const backfilledColors = [...backfilledUsers, ...backfilledContacts].map(doc => doc.avatarColor);
+  assert.deepEqual(backfilledColors, DEFAULT_AVATAR_COLORS.slice(0, 8));
+
+  // New accounts created via login receive a persisted preset color and keep it across logins.
+  const createdColors: string[] = [];
+  let firstEmail = '';
+  let firstColor = '';
+  for (let i = 0; i < 24; i++) {
+   const email = `fresh${i}@example.test`;
+   const login = (await store.consumeLogin(await store.issueLogin(email), i === 0 ? email : 'fresh0@example.test'))!;
+   assert.ok(login.user.avatarColor && DEFAULT_AVATAR_COLORS.includes(login.user.avatarColor), `valid preset for ${email}`);
+   const stored = await db.collection('users').findOne({ _id: login.user._id });
+   assert.equal(stored?.avatarColor, login.user.avatarColor);
+   createdColors.push(login.user.avatarColor);
+   if (i === 0) {
+    firstEmail = email;
+    firstColor = login.user.avatarColor;
+   }
+  }
+  assert.ok(new Set(createdColors).size > 1, 'newly created accounts do not all share the same avatar color');
+
+  // Subsequent sign-in preserves the original avatar color.
+  const relogin = (await store.consumeLogin(await store.issueLogin(firstEmail), firstEmail))!;
+  assert.equal(relogin.user.avatarColor, firstColor);
+ } finally {
+  await client.close();
+  await mongo.stop();
+ }
 });
 
 test('profile pictures upload, replace, serve securely, propagate to user endpoints, and delete', async () => {
@@ -103,6 +189,8 @@ test('profile pictures upload, replace, serve securely, propagate to user endpoi
  app.stderr?.on('data', chunk => { serverStderr += chunk.toString(); });
 
  const memberId = String(member.user._id);
+ const memberAvatarColor = member.user.avatarColor as string;
+ assert.ok(DEFAULT_AVATAR_COLORS.includes(memberAvatarColor), 'member gets a default preset avatar color');
  const memberCookie = 'feedback_session=' + member.token;
  const adminCookie = 'feedback_session=' + admin.token;
 
@@ -121,8 +209,11 @@ test('profile pictures upload, replace, serve securely, propagate to user endpoi
   assert.equal((await fetch(`${origin}/api/me/avatar`, { method: 'POST', headers: { Origin: 'https://evil.test', Cookie: memberCookie, 'Content-Type': 'image/png' }, body: ONE_PIXEL_PNG })).status, 403);
   assert.equal((await fetch(`${origin}/api/me/avatar`, { method: 'DELETE', headers: { Origin: 'https://evil.test', Cookie: memberCookie } })).status, 403);
 
-  // Missing avatar returns 404.
+  // Missing avatar returns 404, and SSR renders the persisted default avatar color.
   assert.equal((await fetch(`${origin}/api/users/${memberId}/avatar`, { headers: { Cookie: adminCookie } })).status, 404);
+  const initialProfileHtml = await (await fetch(`${origin}/users/${memberId}`, { headers: { Cookie: adminCookie } })).text();
+  assert.match(initialProfileHtml, new RegExp(`--avatar-bg:\\s*${memberAvatarColor}\\b`, 'i'), 'public user profile SSR includes default avatar background color');
+  assert.match(initialProfileHtml, new RegExp(`--avatar-fg:\\s*${accentContrastColor(memberAvatarColor)}\\b`, 'i'), 'public user profile SSR includes accessible avatar text color');
 
   // Invalid format (SVG) and oversized upload are rejected.
   assert.equal((await fetch(`${origin}/api/me/avatar`, {
@@ -161,21 +252,26 @@ test('profile pictures upload, replace, serve securely, propagate to user endpoi
   assert.equal(unversioned.status, 200);
   assert.equal(unversioned.headers.get('cache-control'), 'private, no-store');
 
-  // avatarUrl is exposed consistently across /api/me, /api/users, /api/users/:id, /api/reports/:id, and /api/notifications.
+  // avatarUrl and avatarColor are exposed consistently across /api/me, /api/users, /api/users/:id, /api/reports/:id, and /api/notifications.
   const meBody = await (await fetch(`${origin}/api/me`, { headers: { Cookie: memberCookie } })).json();
   assert.equal(meBody.user.avatarUrl, pngUrl);
+  assert.equal(meBody.user.avatarColor, memberAvatarColor);
 
   const usersBody = await (await fetch(`${origin}/api/users`, { headers: { Cookie: adminCookie } })).json();
   assert.equal(usersBody.find((u: any) => u._id === memberId)?.avatarUrl, pngUrl);
+  assert.equal(usersBody.find((u: any) => u._id === memberId)?.avatarColor, memberAvatarColor);
 
   const profileBody = await (await fetch(`${origin}/api/users/${memberId}`, { headers: { Cookie: adminCookie } })).json();
   assert.equal(profileBody.person.avatarUrl, pngUrl);
+  assert.equal(profileBody.person.avatarColor, memberAvatarColor);
 
   const detailBody = await (await fetch(`${origin}/api/reports/${report._id}`, { headers: { Cookie: adminCookie } })).json();
   assert.equal(detailBody.mentionable.find((u: any) => u._id === memberId)?.avatarUrl, pngUrl);
+  assert.equal(detailBody.mentionable.find((u: any) => u._id === memberId)?.avatarColor, memberAvatarColor);
 
   const notifBody = await (await fetch(`${origin}/api/notifications`, { headers: { Cookie: adminCookie } })).json();
   assert.equal(notifBody.notifications[0]?.actor?.avatarUrl, pngUrl);
+  assert.equal(notifBody.notifications[0]?.actor?.avatarColor, memberAvatarColor);
 
   // SSR pages include the avatar URL.
   const profileSettingsHtml = await (await fetch(`${origin}/settings/profile`, { headers: { Cookie: memberCookie } })).text();
@@ -198,7 +294,7 @@ test('profile pictures upload, replace, serve securely, propagate to user endpoi
   assert.equal(servedJpeg.headers.get('content-type'), 'image/jpeg');
   assert.deepEqual(Buffer.from(await servedJpeg.arrayBuffer()), MINIMAL_JPEG);
 
-  // Deleting removes the avatar and restores null avatarUrl.
+  // Deleting removes the avatar and restores null avatarUrl while preserving avatarColor.
   const deleteRes = await fetch(`${origin}/api/me/avatar`, {
    method: 'DELETE',
    headers: { Origin: origin, Cookie: memberCookie }
@@ -206,9 +302,11 @@ test('profile pictures upload, replace, serve securely, propagate to user endpoi
   assert.equal(deleteRes.status, 200);
   const deleted = await deleteRes.json();
   assert.equal(deleted.user.avatarUrl, null);
+  assert.equal(deleted.user.avatarColor, memberAvatarColor);
   assert.equal((await fetch(`${origin}/api/users/${memberId}/avatar`, { headers: { Cookie: adminCookie } })).status, 404);
   const afterMe = await (await fetch(`${origin}/api/me`, { headers: { Cookie: memberCookie } })).json();
   assert.equal(afterMe.user.avatarUrl, null);
+  assert.equal(afterMe.user.avatarColor, memberAvatarColor);
  } catch (err) {
   if (serverStderr) console.error('SERVER STDERR:\n' + serverStderr);
   throw err;
