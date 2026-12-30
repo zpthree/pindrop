@@ -9,7 +9,7 @@
  export let data;
  let showingIssues=false;
  let pinsVisible=false;
- let ready=false,canPin=false,canCapture=false;
+ let ready=false,canPin=false,canCapture=false,loadToken='';
  type WidgetComment={id:string;parentId:string|null;replyToId:string|null;authorName:string;body:string;deleted:boolean;createdAt:string;editedAt?:string;linkImages:boolean};
  type WidgetIssueDetail={id:string;title:string;description:string;feedbackNumber?:number;createdAt:string;authorName:string;linkImages:boolean;pin?:PagePin;comments:WidgetComment[]};
  let activeIssueId='';
@@ -75,8 +75,9 @@
  let emailCollapsed=isValidVisitorEmail(data.reviewerEmail);
  let showDetails=false;
  let title='',description='',busy=false,message='',sent=false,sentWithScreenshot=false,sentAsProofComment=false;
- let separateIssue=false,requireChanges=false;
+ let separateIssue=false,requireChanges=false,allowPublicFallback=false;
  $: isProofCommentMode=Boolean(data.activeProof)&&!separateIssue&&!pin&&!attachment;
+ $: proofUnavailable=data.proofState==='unavailable'&&!allowPublicFallback;
  $: emailHidden=emailCollapsed&&isValidVisitorEmail(email);
  onMount(()=>{
   ready=true;canPin=data.embedded&&window.parent!==window;
@@ -89,7 +90,8 @@
    }
   }catch{/* Feedback works even when browser storage is unavailable. */}
   if(isValidVisitorEmail(data.reviewerEmail))rememberContact(email);
-  if(canPin)window.parent.postMessage({type:'fieldnotes-ready',load:new URLSearchParams(location.search).get('load')},data.parentOrigin);
+  loadToken=new URLSearchParams(location.search).get('load')||'';
+  if(canPin)window.parent.postMessage({type:'fieldnotes-ready',load:loadToken},data.parentOrigin);
   return ()=>window.clearTimeout(captureTimer);
  });
  function contactKey(){return 'fieldnotes-visitor:'+data.projectId+':'+data.parentOrigin;}
@@ -407,9 +409,19 @@
   window.clearTimeout(captureTimer);
   captureTimer=window.setTimeout(()=>{cancelCapture();message=error;},ms);
  }
+ function exitReviewMode(){
+  if(busy||commentBusy||picking||capturing)return;
+  if(canPin){
+   window.parent.postMessage({type:'fieldnotes-clear-review',load:loadToken},data.parentOrigin);
+   return;
+  }
+  const next=new URL(location.href);
+  next.searchParams.delete('proof');
+  location.replace(next.href);
+ }
  function requestCapture(event:SubmitEvent){
   event.preventDefault();
-  if(busy||picking)return;
+  if(busy||picking||proofUnavailable)return;
   shotMenuOpen=false;
   rememberContact(email);
   if(event.submitter?.getAttribute('value')==='without-screenshot'){
@@ -438,14 +450,17 @@
    }
    const timeout=window.setTimeout(()=>finish(false),3000);
    window.addEventListener('message',receive);
-   window.parent.postMessage({type:'fieldnotes-check-page',id},data.parentOrigin);
+   window.parent.postMessage({type:'fieldnotes-check-page',id,load:loadToken},data.parentOrigin);
   });
  }
  async function submit(image?:Capture){
+  if(proofUnavailable)return;
   busy=true;message='';
   try{
    if(canPin)await verifyHostPage();
-   const response=await fetch((data.review?'/api/review-feedback/':'/api/visitor-feedback/')+data.projectId,{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({widgetPublic:!!data.issueGroups,review:data.review,page:data.page,environment:data.environment,email,title,description,pin,separateIssue,requireChanges:isProofCommentMode&&requireChanges,...image})});
+   const useProofChannel=!data.review&&Boolean(data.proofToken)&&!separateIssue;
+   const endpoint=data.review?'/api/review-feedback/':useProofChannel?'/api/proof-feedback/':'/api/visitor-feedback/';
+   const response=await fetch(endpoint+data.projectId,{method:'POST',credentials:'omit',headers:{'Content-Type':'application/json'},body:JSON.stringify({widgetPublic:!!data.issueGroups&&!useProofChannel,review:data.review,...(useProofChannel?{proofToken:data.proofToken}:{}),page:data.page,environment:data.environment,email,title,description,pin,separateIssue,requireChanges:isProofCommentMode&&requireChanges,...image})});
    const result=await response.json().catch(()=>null);
    if(!response.ok){
     throw new Error(result?.error||(response.status===413?'The server rejected the screenshot size. Remove the screenshot, then try capturing with a smaller browser window.':'Could not report an issue. Try again.'));
@@ -634,7 +649,7 @@
    <p class="review-page">{data.page}</p>
   {:else}
    <h1>What could be better?</h1>
-   {#if !data.page.startsWith('file:')}
+   {#if !data.page.startsWith('file:') && !proofUnavailable && (!data.activeProof || separateIssue)}
     <p class="public-notice">Your summary, details, and page path {data.issueGroups?'will':'may'} be public while the issue is open. Keep personal information out of them.</p>
    {/if}
   {/if}
@@ -681,7 +696,15 @@
      </div>
     {/if}
    {/if}
-   {#if data.activeProof}
+   {#if proofUnavailable}
+    <div class="proof-banner proof-unavailable" role="status">
+     <p><strong>Proof review unavailable</strong> — This proof is no longer open for review, or this page isn’t included in it. Feedback submitted now won’t be attached to the proof.</p>
+     <div class="proof-banner-actions">
+      <button type="button" class="proof-action-btn" disabled={busy||picking||capturing} onclick={()=>{allowPublicFallback=true;}}>Submit as public issue instead</button>
+      <button type="button" class="proof-exit-btn" disabled={busy||picking||capturing} onclick={exitReviewMode}>Exit review mode</button>
+     </div>
+    </div>
+   {:else if data.activeProof}
     <div class="proof-banner">
      <p>
       <strong>Proof: {data.activeProof.title}</strong>
@@ -697,6 +720,11 @@
       <label class="proof-check"><input type="checkbox" bind:checked={requireChanges}/><span>Require changes on this proof</span></label>
      {/if}
      <label class="proof-check"><input type="checkbox" bind:checked={separateIssue}/><span>Add as a separate issue</span></label>
+     {#if !data.review}
+      <div class="proof-banner-actions">
+       <button type="button" class="proof-exit-btn" disabled={busy||picking||capturing} onclick={exitReviewMode}>Exit review mode</button>
+      </div>
+     {/if}
     </div>
    {/if}
    <label class="summary-field">Summary<input bind:value={title} required maxlength="200" placeholder="What would you like us to know?"/></label>
@@ -735,8 +763,8 @@
    </div>
    {#if !data.review}<small class="page-path">Issue for {new URL(data.page).pathname}</small>{/if}
    {#if message}<p class="error" role="alert">{message}</p>{/if}
-   <button type="submit" disabled={busy||picking||capturing||!ready}>{capturing&&captureIntent==='submit'?'Waiting for tab capture…':busy?'Sending…':attachment?'Send with screenshot':pin&&canCapture?'Capture & submit':isProofCommentMode?'Add comment':'Submit issue'}</button>
-   {#if pin&&canCapture&&!attachment}{#if !(capturing&&captureIntent==='attach')}<small class="capture-help">Choose this tab when Chrome asks what to share.</small>{/if}<button class="without-screenshot" type="submit" value="without-screenshot" disabled={busy||picking||(capturing&&captureIntent==='attach')}>Send without screenshot</button>{/if}
+   <button type="submit" disabled={busy||picking||capturing||!ready||proofUnavailable}>{capturing&&captureIntent==='submit'?'Waiting for tab capture…':busy?'Sending…':attachment?'Send with screenshot':pin&&canCapture?'Capture & submit':isProofCommentMode?'Add comment':'Submit issue'}</button>
+   {#if pin&&canCapture&&!attachment}{#if !(capturing&&captureIntent==='attach')}<small class="capture-help">Choose this tab when Chrome asks what to share.</small>{/if}<button class="without-screenshot" type="submit" value="without-screenshot" disabled={busy||picking||proofUnavailable||(capturing&&captureIntent==='attach')}>Send without screenshot</button>{/if}
   </form>
  {/if}
  </div>
@@ -846,8 +874,12 @@
  .replying-banner{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;border-radius:7px;background:var(--fn-soft);font-size:12.5px;color:var(--fn-ink)}
  .cancel-reply{padding:4px 8px;border-radius:6px;background:transparent;color:var(--fn-accent-ink);font-size:12px}
  .proof-banner{margin:0 0 14px;padding:12px;border:1px solid var(--fn-border);border-radius:8px;background:var(--fn-soft)}
+ .proof-banner.proof-unavailable{border-color:color-mix(in srgb,var(--fn-error-ink) 35%,var(--fn-border));background:var(--fn-error-bg)}
  .proof-banner p{margin:0 0 8px;color:var(--fn-body);font-size:12.5px}
  .proof-banner strong{color:var(--fn-ink)}
+ .proof-banner-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+ .proof-action-btn{padding:6px 10px;border-radius:6px;background:var(--fn-surface);border:1px solid var(--fn-border);color:var(--fn-ink);font-size:12px;font-weight:600}
+ .proof-exit-btn{padding:4px 0;background:transparent;color:var(--fn-accent-ink);font-size:12px;font-weight:600;text-decoration:underline;text-underline-offset:2px}
  .proof-check{display:flex;align-items:center;gap:8px;margin:6px 0 0;font-weight:500;font-size:12.5px;color:var(--fn-ink);cursor:pointer}
  .proof-check input{width:16px;height:16px;margin:0;flex:none;accent-color:var(--fn-accent)}
  .proof-check span{color:var(--fn-ink)}

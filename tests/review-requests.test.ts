@@ -48,14 +48,23 @@ test('review emails validate pages, capture separate deliveries and provide revo
   assert.ok(!mail[0].Text.includes('sam@external.test'));
   const token=new URL(result.url).pathname.split('/').at(-1)!;
   const stored=await store.db.collection('invitations').findOne({hash:hash(token)});assert.ok(stored);assert.ok(!JSON.stringify(stored).includes(token));
+  const widgetToken=store.signReviewWidgetToken(id,String(stored._id),result.proofId,payload.pages[0])!;
+  assert.match(widgetToken,/^r\.[a-f0-9]{24}\.[a-f0-9]{24}\.[A-Za-z0-9_-]{43}$/);
+  assert.notEqual(widgetToken,token);
+  // External website links must carry only the origin-bound widget credential, never the raw guide token.
+  assert.equal((await fetch(origin+'/join/'+widgetToken)).status,410);
+  assert.equal((await fetch(origin+'/feedback/'+id+'?'+new URLSearchParams({review:widgetToken,page:payload.pages[0]}))).status,410);
   const guide=await fetch(result.url);assert.equal(guide.status,200);const html=await guide.text();assert.match(html,/Pages to review/);assert.match(html,/Report issues directly/);assert.ok(!html.includes('alex@external.test'));
+  assert.deepEqual(links(html,origin).filter(url=>url.origin==='https://website.test').map(url=>url.href),payload.pages.map(page=>page+'#fieldnotes-review='+encodeURIComponent(widgetToken)));
+  assert.ok(!links(html,origin).filter(url=>url.origin==='https://website.test').some(url=>url.href.includes(token)));
   assert.equal(new URL(result.url).searchParams.has('email'),false);
   for(const [index,email] of payload.recipients.entries()){
    const personalized=links(mail[index].HTML,origin).find(url=>url.pathname==='/join/'+token)!;
    assert.equal(personalized.searchParams.get('email'),email);
    assert.ok(mail[index].Text.includes(personalized.href));
-   const expectedHashedPages=payload.pages.map(page=>page+'#fieldnotes-email='+encodeURIComponent(email));
+   const expectedHashedPages=payload.pages.map(page=>page+'#fieldnotes-email='+encodeURIComponent(email)+'&review='+encodeURIComponent(widgetToken));
    assert.deepEqual(links(mail[index].HTML,origin).filter(url=>url.origin==='https://website.test').map(url=>url.href),expectedHashedPages);
+   assert.ok(!links(mail[index].HTML,origin).filter(url=>url.origin==='https://website.test').some(url=>url.href.includes(token)));
    for(const hashed of expectedHashedPages)assert.ok(mail[index].Text.includes(hashed));
    const guideHtml=await (await fetch(personalized)).text();
    const otherEmail=payload.recipients[1-index];
@@ -65,7 +74,7 @@ test('review emails validate pages, capture separate deliveries and provide revo
    const urls=links(guideHtml,origin);
    const forms=urls.filter(url=>url.pathname==='/feedback/'+id);
    const pageLinks=urls.filter(url=>url.origin==='https://website.test');
-   assert.deepEqual(pageLinks.map(url=>url.href),payload.pages.map(page=>page+'#fieldnotes-email='+encodeURIComponent(email)));
+   assert.deepEqual(pageLinks.map(url=>url.href),expectedHashedPages);
    assert.ok(guideHtml.includes('>'+payload.pages[0]+'</a>'));
    assert.equal(forms.length,0);
    const formUrl=origin+'/feedback/'+id+'?'+new URLSearchParams({review:token,page:payload.pages[0],email});
@@ -237,10 +246,17 @@ test('review emails validate pages, capture separate deliveries and provide revo
   await store.setVisitorFeedback(admin.user,id,true);
   const mixedEnabled=await post({...payload,pages:[payload.pages[0],uploaded.page,file],recipients:[fileEmail]});
   assert.equal(mixedEnabled.status,201);
+  const mixedGuide=await mixedEnabled.json();
+  const mixedToken=new URL(mixedGuide.url).pathname.split('/').at(-1)!;
+  const mixedInvite=await store.invitation(mixedToken);
+  const mixedWidgetToken=store.signReviewWidgetToken(id,String(mixedInvite!._id),mixedGuide.proofId,payload.pages[0])!;
   assert.deepEqual(
    links(mail.at(-1).HTML,origin).filter(url=>url.origin==='https://website.test').map(url=>url.href),
-   [payload.pages[0]+'#fieldnotes-email='+encodeURIComponent(fileEmail)]
+   [payload.pages[0]+'#fieldnotes-email='+encodeURIComponent(fileEmail)+'&review='+encodeURIComponent(mixedWidgetToken)]
   );
+  // The widget token cannot access private uploaded files on the guide.
+  assert.equal((await fetch(uploaded.page+'?review='+mixedWidgetToken)).status,410);
+  assert.equal((await fetch(content+'?review='+mixedWidgetToken)).status,410);
   assert.ok(!mail.at(-1).HTML.includes(uploaded.page));
   assert.ok(!mail.at(-1).Text.includes(uploaded.page));
   await store.setVisitorFeedback(admin.user,id,false);
@@ -304,7 +320,10 @@ test('reviewPageHref, reviewEmailText, and reviewEmailHtml handle edge cases con
  assert.equal(reviewPageHref('https://site.test/page','alex+1@example.test',true),'https://site.test/page#fieldnotes-email=alex%2B1%40example.test');
  assert.equal(reviewPageHref('https://site.test/page','  Alex@Example.Test ',true),'https://site.test/page#fieldnotes-email=alex%40example.test');
  assert.equal(reviewPageHref('https://site.test/page','   ',true),'https://site.test/page');
- assert.equal(reviewPageHref('https://site.test/page#section','alex@example.test',true),'https://site.test/page#section');
+ assert.equal(reviewPageHref('https://site.test/page','alex@example.test',true,'tok123'),'https://site.test/page#fieldnotes-email=alex%40example.test&review=tok123');
+ assert.equal(reviewPageHref('https://site.test/page','',true,'tok123'),'https://site.test/page#fieldnotes-review=tok123');
+ assert.equal(reviewPageHref('https://site.test/page','alex@example.test',false,'tok123'),'https://site.test/page');
+ assert.equal(reviewPageHref('https://site.test/page#section','alex@example.test',true,'tok123'),'https://site.test/page#section');
  assert.equal(reviewPageHref('https://site.test/page','alex@example.test',false),'https://site.test/page');
  assert.equal(reviewPageHref('file:///shared/spec.pdf','alex@example.test',true),'file:///shared/spec.pdf');
  assert.equal(reviewPageHref('not a url','alex@example.test',true),'not a url');

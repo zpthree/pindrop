@@ -16,7 +16,7 @@ import {oid,presentUser,reviewUploadId} from '#lib/server/store.ts';
 import {reviewPageHref} from '#lib/review-email.ts';
 import {sessionCookieMaxAge} from '#lib/session-duration.ts';
 function jsonLimit(method:string,path:string){
- if(method==='POST'&&/^(?:reports|reports\/[a-f0-9]{24}\/screenshot|visitor-feedback\/[a-f0-9]{24})$/.test(path))return 2900000;
+ if(method==='POST'&&/^(?:reports|reports\/[a-f0-9]{24}\/screenshot|(?:visitor|proof)-feedback\/[a-f0-9]{24})$/.test(path))return 2900000;
  return path.startsWith('auth/')||path==='access-requests'?64*1024:256*1024;
 }
 
@@ -103,13 +103,15 @@ const handler:RequestHandler=async(event)=>{
    if(!await store.organizations.canSignIn(auth.user.email)){await store.logout(auth.token);throw new Problem(403,'Use an approved or invited email address');}
    cookies.set('feedback_session',auth.token,{path:'/',httpOnly:true,secure:process.env.NODE_ENV==='production'||portal.startsWith('https:'),sameSite:'lax',maxAge:sessionCookieMaxAge(auth.sessionDays)});return reply({user:presentUser(auth.user),needsOrganization:auth.needsOrganization});
   }
-  const feedback=/^(visitor|review)-feedback\/([a-f0-9]{24})$/.exec(path);
+  const feedback=/^(visitor|review|proof)-feedback\/([a-f0-9]{24})$/.exec(path);
   if(feedback&&method==='POST'){
    await store.rate(`visitor-feedback:${event.getClientAddress()}`,20,15*60e3);
    await store.rate(`visitor-project:${feedback[2]}`,100,15*60e3);
    const body=await readBody();
    const outcome:any=feedback[1]==='review'
     ?await store.submitReviewFeedback(feedback[2],body)
+    :feedback[1]==='proof'
+    ?await store.submitWidgetProofFeedback(feedback[2],body)
     :await store.submitVisitorFeedback(feedback[2],body);
    return reply(outcome?.kind==='proof_comment'?{ok:true,kind:'proof_comment'}:{ok:true},201);
   }
@@ -276,7 +278,7 @@ const handler:RequestHandler=async(event)=>{
    const deliveries:{email:string;status:'sent'|'captured'|'failed'}[]=[];
    for(const email of review.recipients){
     let status:'sent'|'captured'|'failed';
-    const pageLinks=review.pages.map(page=>reviewUploadId(page)||!/^https?:\/\//i.test(page)?null:reviewPageHref(page,email,review.visitorFeedback));
+    const pageLinks=review.pages.map(page=>reviewUploadId(page)||!/^https?:\/\//i.test(page)?null:reviewPageHref(page,email,review.visitorFeedback,review.visitorFeedback?store.signReviewWidgetToken(review.projectId,review.id,review.proofId,page):null));
     try{const result=await sendReviewRequest(email,{...review,pageLinks,reviewUrl:guideUrl(email),expiresAt:review.expiresAt?.toISOString()??null,appName:branding.appName});status=result.transport==='postmark'?'sent':'captured';}
     catch{status='failed';}
     await store.recordReviewDelivery(review.id,email,status);deliveries.push({email,status});

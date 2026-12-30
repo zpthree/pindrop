@@ -25,7 +25,10 @@ export const load:PageServerLoad=async({params,url,setHeaders})=>{
    if(email)query.set('email',email);
    return {uploaded:true,link:'/files/'+id+'?'+query,label:String(fileLabels[id]||'Uploaded file')};
   }
-  const link=reviewPageHref(page,email,project.visitorFeedback===true);
+  const widgetToken=project.visitorFeedback===true&&invite.proofId
+   ?scoped.signReviewWidgetToken(invite.projectId,String(invite._id),String(invite.proofId),page)
+   :null;
+  const link=reviewPageHref(page,email,project.visitorFeedback===true,widgetToken);
   return {uploaded:false,link,label:page};
  });
  return {
