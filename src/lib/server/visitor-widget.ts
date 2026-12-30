@@ -4,11 +4,12 @@ import {feedbackPng} from '../feedback-image';
 import {captureViewport,type CaptureMode} from '../visitor-capture';
 import {readIssueLocation} from '../issue-location';
 import workspaceCSS from '../app/workspace.css?raw';
+import pindropIcon from '../pindrop.svg?raw';
 
 type WidgetConfig={projectId:string;portal:string;environment?:string;accentColor?:string;accentContrast?:string;borderColor?:string};
 type CaptureDevices=MediaDevices&{setCaptureHandleConfig(config:{handle?:string;permittedOrigins?:string[]}):void};
 
-function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElement:typeof selectorForPin,makePin:typeof pinForPosition,findAnchor:typeof findPinAnchor,capture:typeof captureViewport,encode:typeof feedbackPng,readLocation:typeof readIssueLocation,select:typeof selectArea,position:typeof positionMarker,project:typeof viewportPin,scroll:typeof scrollToPin,measure:typeof pinBounds){
+function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string;icon:string},selectElement:typeof selectorForPin,makePin:typeof pinForPosition,findAnchor:typeof findPinAnchor,capture:typeof captureViewport,encode:typeof feedbackPng,readLocation:typeof readIssueLocation,select:typeof selectArea,position:typeof positionMarker,project:typeof viewportPin,scroll:typeof scrollToPin,measure:typeof pinBounds){
  if(document.getElementById('fieldnotes-visitor-'+config.projectId))return;
  const host=document.createElement('div');host.id='fieldnotes-visitor-'+config.projectId;
  const shadow=host.attachShadow({mode:'open'});
@@ -19,7 +20,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
  :host{all:initial;position:fixed;inset:0;overflow:clip;pointer-events:none;z-index:2147483646}
  *{box-sizing:border-box}
  .launcher,.picker-panel>button{display:flex;align-items:center;gap:9px;border:2px solid white;border-radius:28px;background:${accent};color:${accentContrast};padding:12px 18px;box-shadow:0 4px 24px #2b121433;cursor:pointer;font:600 14px system-ui}
- button svg{width:22px;height:22px;flex:none}button:focus-visible{outline:3px solid ${accent};outline-offset:3px}
+ button svg{width:22px;height:22px;flex:none;fill:currentColor}button:focus-visible{outline:3px solid ${accent};outline-offset:3px}
  .drawer{position:absolute;z-index:4;inset:0 0 0 auto;width:min(380px,calc(100vw - 48px));background:#fff;transform:translateX(100%);transition:transform 240ms ease}
  .drawer.open{transform:translateX(0)}
  @media(prefers-reduced-motion:reduce){.drawer{transition:none}}
@@ -45,7 +46,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
  }
  :host([hidden]),[hidden]{display:none!important}`;
  const button=document.createElement('button');button.type='button';button.className='launcher';button.setAttribute('aria-expanded','false');button.setAttribute('aria-label','Report an issue');
- button.innerHTML='<svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 0 1 .865-.501 48.172 48.172 0 0 0 3.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0 0 12 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018Z"/></svg><span>Issues</span>';
+ button.innerHTML=config.icon+'<span>Issues</span>';
  const drawer=document.createElement('div');drawer.className='drawer';
  const frame=document.createElement('iframe');frame.title='Report website issues';frame.inert=true;frame.referrerPolicy='no-referrer';
  drawer.append(frame,button);
@@ -583,6 +584,6 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
 
 export function visitorWidget(config:WidgetConfig){
  // Some TypeScript transforms add a function-name helper outside serialized functions.
- const widgetArguments=[JSON.stringify({...config,workspaceCSS}),selectorForPin.toString(),pinForPosition.toString(),findPinAnchor.toString(),captureViewport.toString(),feedbackPng.toString(),readIssueLocation.toString(),selectArea.toString(),positionMarker.toString(),viewportPin.toString(),scrollToPin.toString(),pinBounds.toString()];
+ const widgetArguments=[JSON.stringify({...config,workspaceCSS,icon:pindropIcon.trim()}),selectorForPin.toString(),pinForPosition.toString(),findPinAnchor.toString(),captureViewport.toString(),feedbackPng.toString(),readIssueLocation.toString(),selectArea.toString(),positionMarker.toString(),viewportPin.toString(),scrollToPin.toString(),pinBounds.toString()];
  return '(()=>{const __name=value=>value;('+mountVisitorWidget.toString()+')('+widgetArguments.join(',')+');})();';
 }
