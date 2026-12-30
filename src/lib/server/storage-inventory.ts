@@ -5,7 +5,10 @@ import type { Removal } from './storage-removals.js';
 
 export type Kind = 'issue' | 'proof' | 'project' | 'organization' | 'unused';
 export type Target = { kind: Kind; id: string };
-export type Row = Target & { title: string; project: string; bytes: number; count: number; shared: number };
+export type Row = Target & {
+ title: string; project: string; bytes: number; count: number; shared: number;
+ createdAt: number; lastActivityAt: number;
+};
 export type FileEntry = Removal & { collection: Exclude<Removal['collection'], 'avatars'>; bytes: number; created?: Date; owners: Set<string>; projectId?: string };
 export const owner = (kind: string, id: unknown) => kind + ':' + id;
 const day = 86_400_000;
@@ -38,10 +41,10 @@ export async function inventory(store: Store) {
   { $match: scope }, { $sort: { _id: 1 } }, { $project: projection }
  ]).toArray();
  const [projects, reports, proofs, comments, proofComments, guides, uploads, images, history, gridFiles, branding] = await Promise.all([
-  read('projects', { name: 1, createdAt: 1 }),
+  read('projects', { name: 1, createdAt: 1, updatedAt: 1 }),
   read('reports', { projectId: 1, title: 1, page: 1, description: 1, proofId: 1, fileFeedback: 1,
-   updatedAt: 1, screenshotSource: 1, screenshotVersion: 1, ...media('screenshot') }),
-  read('proofs', { projectId: 1, title: 1, notes: 1, pages: 1, fileLabels: 1, fileRevisions: 1, stateVersion: 1, updatedAt: 1 }),
+   createdAt: 1, updatedAt: 1, screenshotSource: 1, screenshotVersion: 1, ...media('screenshot') }),
+  read('proofs', { projectId: 1, title: 1, notes: 1, pages: 1, fileLabels: 1, fileRevisions: 1, stateVersion: 1, createdAt: 1, updatedAt: 1 }),
   read('comments', { reportId: 1, body: 1, revision: 1 }),
   read('proofComments', { proofId: 1, body: 1, revision: 1 }),
   read('invitations', { projectId: 1, proofId: 1, reviewPages: 1, fileLabels: 1, reviewNotes: 1 }),
@@ -57,15 +60,27 @@ export async function inventory(store: Store) {
  const rows = new Map<string, Row>();
  const parent = new Map<string, string>();
  const names = new Map(projects.map(p => [String(p._id), p.name]));
- function row(kind: Kind, id: string, title: string, projectId?: string) {
+ function projectActivity(projectId: string, time: number) {
+  const project = rows.get(owner('project', projectId));
+  if (project) project.lastActivityAt = Math.max(project.lastActivityAt, time);
+ }
+ function row(kind: Kind, title: string, doc?: Document) {
+  const id = doc ? String(doc._id) : '';
+  const projectId = doc?.projectId;
+  const createdAt = doc ? +(doc.createdAt ?? doc._id.getTimestamp()) : 0;
+  const lastActivityAt = Math.max(createdAt, +(doc?.updatedAt ?? 0));
   const token = owner(kind, id);
-  rows.set(token, { kind, id, title, project: names.get(projectId ?? '') ?? '', bytes: 0, count: 0, shared: 0 });
-  if (projectId) parent.set(token, owner('project', projectId));
+  rows.set(token, { kind, id, title, project: names.get(projectId) ?? '', createdAt, lastActivityAt, bytes: 0, count: 0, shared: 0 });
+  if (projectId) {
+   parent.set(token, owner('project', projectId));
+   projectActivity(projectId, lastActivityAt);
+  }
   return token;
  }
- const all = row('organization', '', 'Organization');
- const unused = row('unused', '', 'Unused files');
- for (const p of projects) row('project', String(p._id), p.name);
+ const all = row('organization', 'Organization');
+ const unused = row('unused', 'Unused files');
+ for (const p of projects) row('project', p.name, p);
+ for (const upload of uploads) projectActivity(upload.projectId, +(upload.createdAt ?? 0));
  function add(collection: FileEntry['collection'], doc: Document, field: string, ref?: string) {
   const grid = doc.gridfsId ?? doc.retiredGridfsId;
   const file: FileEntry = { collection, source: String(doc._id), field, bytes: doc.bytes ?? doc.size ?? 0,
@@ -87,7 +102,7 @@ export async function inventory(store: Store) {
    (path === 'files' ? byUpload : byImage).get(id.toLowerCase())?.owners.add(ref);
  }
  for (const doc of reports) {
-  const ref = row('issue', String(doc._id), doc.title, doc.projectId);
+  const ref = row('issue', doc.title, doc);
   if (doc.bytes != null) add('reports', doc, 'screenshot', ref);
   for (const id of [doc.fileFeedback?.fileId, doc.screenshotSource?.fileId, linkId(doc.page)])
    byUpload.get(id)?.owners.add(ref);
@@ -99,7 +114,7 @@ export async function inventory(store: Store) {
   byUpload.get(doc.screenshotSource?.fileId)?.owners.add(ref);
  }
  for (const doc of proofs) {
-  const ref = row('proof', String(doc._id), doc.title, doc.projectId);
+  const ref = row('proof', doc.title, doc);
   for (const revision of doc.fileRevisions ?? []) byUpload.get(revision.fileId)?.owners.add(ref);
   textRefs(doc.notes, ref);
  }
@@ -148,11 +163,17 @@ export type Inventory = Awaited<ReturnType<typeof inventory>>;
 export async function storageList(store: Store, params: URLSearchParams) {
  const kind = params.get('kind');
  if (kind !== 'issue' && kind !== 'proof' && kind !== 'project') throw new Problem(400, 'Invalid category.');
+ const sort = params.get('sort') ?? 'size';
+ const direction = params.get('direction') ?? 'desc';
+ if (sort !== 'size' && sort !== 'created' && sort !== 'activity') throw new Problem(400, 'Invalid sort field.');
+ if (direction !== 'asc' && direction !== 'desc') throw new Problem(400, 'Invalid sort direction.');
+ const field = sort === 'size' ? 'bytes' : sort === 'created' ? 'createdAt' : 'lastActivityAt';
+ const order = direction === 'asc' ? 1 : -1;
  const query = (params.get('q') ?? '').trim().toLowerCase();
  const page = Number(params.get('page') ?? 1);
  if (!Number.isSafeInteger(page) || page < 1 || query.length > 200) throw new Problem(400, 'Invalid search.');
  const [{ rows }, pending] = await Promise.all([inventory(store), store.db.collection('storageRemovals').countDocuments(store.scope)]);
  const items = [...rows.values()].filter(r => r.kind === kind && (r.title + ' ' + r.project).toLowerCase().includes(query))
-  .sort((a, b) => b.bytes - a.bytes || a.title.localeCompare(b.title));
+  .sort((a, b) => order * (a[field] - b[field]) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
  return { pending, items: items.slice((page - 1) * 10, page * 10), total: items.length, unused: rows.get('unused:')! };
 }

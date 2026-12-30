@@ -2,8 +2,10 @@
  import { invalidate } from '$app/navigation';
  import { onMount } from 'svelte';
  import { api, sessionChanges } from './api.ts';
+ import { formatDate } from './feedback.ts';
  import { dismissBackdrop } from './dismiss-backdrop.ts';
  import { formatBytes } from '../billing.ts';
+ import { searchSelect } from '../search-select.ts';
  import type { Row, Target } from '../server/storage-inventory.ts';
  import type { CleanupPreview } from '../server/storage-cleanup.ts';
  import FormMessages from './FormMessages.svelte';
@@ -13,6 +15,9 @@
  const org: Target = { kind: 'organization', id: '' };
  const categories = ['issue','proof','project'] as const;
  let kind: typeof categories[number] = 'issue';
+ let sort = 'size', direction = 'desc';
+ $: ascending = direction === 'asc';
+ $: orderLabel = sort === 'size' ? (ascending ? 'Smallest first' : 'Largest first') : (ascending ? 'Oldest first' : 'Newest first');
  let query = '', search = '', page = 1;
  let list: { items: Row[]; total: number; unused: Row; pending: number } | undefined;
  let busy = false, loading = false, error = '', notice = '', dialogError = '';
@@ -29,17 +34,27 @@
 
  onMount(() => { if (!billingOnly) void load(); });
 
+ function changeSort(field: string, order: string) {
+  sort = field;
+  direction = order;
+  page = 1;
+  void load();
+ }
+
  async function load() {
   const request = ++sequence;
   loading = true;
   error = '';
   try {
-   const response = await api('storage/manage?' + new URLSearchParams({ kind, q: search, page: String(page) }));
+   const response = await api('storage/manage?' + new URLSearchParams({ kind, q: search, page: String(page), sort, direction }));
    if (request !== sequence) return;
    if (page > 1 && !response.items.length) { page = 1; return void load(); }
    list = response;
   } catch (cause) {
-   if (request === sequence) error = (cause as Error).message;
+   if (request === sequence) {
+    list = undefined;
+    error = (cause as Error).message;
+   }
   } finally { if (request === sequence) loading = false; }
  }
 
@@ -81,7 +96,7 @@
 <section class="cleanup">
  {#if !billingOnly}
   <h2>Manage storage</h2>
-  <p>Largest first. Sizes show how much you can free. Files still used elsewhere are kept.</p>
+  <p>Sizes show how much you can free. Files still used elsewhere are kept.</p>
   {#if list?.pending}<p role="status">{count(list.pending, 'file')} pending removal from storage. Failed deletions retry automatically.</p>{/if}
   <div class="tools">
    <div class="tabs">
@@ -89,6 +104,21 @@
      <button type="button" class="secondary" aria-pressed={kind === item}
       onclick={() => { kind = item; page = 1; query = search = ''; void load(); }}>{item[0].toUpperCase() + item.slice(1)}s</button>
     {/each}
+   </div>
+   <div class="sort">
+    <span>Sort by</span>
+    <select use:searchSelect={sort} aria-label="Sort by" value={sort} onchange={event => changeSort(event.currentTarget.value, 'desc')}>
+     <option value="size">Size</option>
+     <option value="created">Date created</option>
+     <option value="activity">Last activity</option>
+    </select>
+    <button type="button" class="secondary direction" title="Reverse sort order"
+     onclick={() => changeSort(sort, ascending ? 'desc' : 'asc')}>
+     <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d={ascending ? 'M8 14V2M3 7l5-5 5 5' : 'M8 2v12M3 9l5 5 5-5'} />
+     </svg>
+     {orderLabel}
+    </button>
    </div>
    <form onsubmit={event => { event.preventDefault(); page = 1; search = query; void load(); }}>
     <input aria-label="Search by title or project" placeholder="Title or project" type="search" maxlength="200" bind:value={query} />
@@ -107,7 +137,15 @@
       <div class="name">
        {#if item.kind === 'project'}<strong>{item.title}</strong>
        {:else}<a href={'/' + item.kind + 's/' + item.id}>{item.title}</a>{/if}
-       {#if item.project}<small>{item.project}</small>{/if}
+       {#if item.project || sort !== 'size'}
+        <small>
+         {item.project}{item.project && sort !== 'size' ? ' · ' : ''}
+         {#if sort !== 'size'}
+          {@const date = new Date(sort === 'created' ? item.createdAt : item.lastActivityAt).toISOString()}
+          {sort === 'created' ? 'Created' : 'Last activity'} <time datetime={date}>{formatDate(date)}</time>
+         {/if}
+        </small>
+       {/if}
       </div>
       <div class="amount"><b>{formatBytes(item.bytes)}</b>
        <small>{count(item.count,'file')}{item.shared ? ' · ' + item.shared + ' shared' : ''}</small>
@@ -196,8 +234,11 @@
  .cleanup{margin-top:32px;border-top:1px solid var(--fn-border);padding-top:24px}
  .cleanup h2,dialog h2{margin:0;font-size:21px}
  .cleanup p,dialog p{margin:6px 0 16px;font-size:14px}
- .tools,.entry,.actions,form,.tabs,.paging{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
- .tools{justify-content:space-between;margin:18px 0 12px}
+ .tools,.entry,.actions,form,.tabs,.paging,.sort{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+ .tools{margin:18px 0 12px;gap:12px 18px}
+ .sort{font-size:13px;color:var(--fn-muted);margin-left:auto}
+ .sort :global(button.fn-select){width:140px;padding:7px 10px;font-size:13px}
+ .direction{display:inline-flex;align-items:center;gap:6px;justify-content:center;min-width:130px}
  .tabs{gap:3px;background:var(--fn-canvas);border-radius:var(--fn-radius);padding:3px}
  .tabs button{border-color:transparent;background:transparent;color:var(--fn-muted)}
  .tabs [aria-pressed=true]{background:var(--fn-surface);color:var(--fn-ink);border-color:var(--fn-border)}
@@ -228,6 +269,9 @@
  dialog .confirm{background:var(--fn-error-ink);color:var(--fn-error-bg)}
  button:disabled{cursor:default}
  @media(max-width:760px){
+  .sort{margin:0;width:100%}
+  .sort span{display:none}
+  .sort :global(button.fn-select){flex:1;width:auto}
   .entry{gap:12px}
   .actions{flex-basis:100%;justify-content:flex-start}
   .cleanup button{padding:7px 9px;font-size:12px}

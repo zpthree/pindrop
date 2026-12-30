@@ -21,7 +21,7 @@ Open the profile menu and select **Storage** to see usage for the whole organiza
 
 ### Free up storage
 
-Admins can search **Issues**, **Proofs**, or **Projects** under **Manage storage**. The largest amounts you can reclaim appear first. Review the file counts and sizes before you confirm. If the selection changes, open a new preview.
+Admins can search **Issues**, **Proofs**, or **Projects** under **Manage storage**. Sort by **Size**, **Date created**, or **Last activity** and use the arrow button to reverse the order. The largest amounts you can reclaim appear first by default. Project activity includes settings changes, issue and proof updates, and uploads. Review the file counts and sizes before you confirm. If the selection changes, open a new preview.
 
 - **Remove assets** keeps the records, comments, and activity. It removes attached files and saved versions and replaces embedded attachments with a placeholder. Files also used outside the selection stay available there. Removing a proof's assets leaves linked issues intact.
 - **Clean up unused files** removes uploads and comment images that have no saved references and are more than 24 hours old. Check unfinished drafts and any file links shared outside pindrop first.
