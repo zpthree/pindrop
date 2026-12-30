@@ -46,7 +46,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string;icon:string
  }
  :host([hidden]),[hidden]{display:none!important}`;
  const button=document.createElement('button');button.type='button';button.className='launcher';button.setAttribute('aria-expanded','false');button.setAttribute('aria-label','Report an issue');
- button.innerHTML=config.icon+'<span>Issues</span>';
+ button.innerHTML=config.icon+'<span>New issue</span>';
  const drawer=document.createElement('div');drawer.className='drawer';
  const frame=document.createElement('iframe');frame.title='Report website issues';frame.inert=true;frame.referrerPolicy='no-referrer';
  drawer.append(frame,button);
