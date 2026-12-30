@@ -24,7 +24,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string;icon:string
  .drawer{position:absolute;z-index:4;inset:0 0 0 auto;width:min(380px,calc(100vw - 48px));background:#fff;transform:translateX(100%);transition:transform 240ms ease}
  .drawer.open{transform:translateX(0)}
  @media(prefers-reduced-motion:reduce){.drawer{transition:none}}
- .launcher{position:absolute;top:35%;right:100%;pointer-events:auto;writing-mode:vertical-rl;text-orientation:sideways;border-right:0;border-radius:12px 0 0 12px;padding:12px 9px}
+ .launcher{position:absolute;top:35%;right:100%;pointer-events:auto;justify-content:center;border-right:0;border-radius:12px 0 0 12px;padding:11px 10px}
  iframe{position:absolute;inset:0;width:100%;height:100%;border:0;border-left:1px solid ${border};background:white}
  .drawer.open iframe{pointer-events:auto;box-shadow:0 12px 48px #2b121433}
  .pin{position:fixed;z-index:1;display:grid;place-items:center;width:26px;height:26px;border:2px solid white;border-radius:50%;background:${accent};color:${accentContrast};box-shadow:0 2px 7px #0004;pointer-events:none;font:bold 15px system-ui}
@@ -45,8 +45,8 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string;icon:string
   .capture-panel button{padding-inline:10px}
  }
  :host([hidden]),[hidden]{display:none!important}`;
- const button=document.createElement('button');button.type='button';button.className='launcher';button.setAttribute('aria-expanded','false');button.setAttribute('aria-label','Report an issue');
- button.innerHTML=config.icon+'<span>New issue</span>';
+ const button=document.createElement('button');button.type='button';button.className='launcher';button.title='Report an issue';button.setAttribute('aria-expanded','false');button.setAttribute('aria-label','Report an issue');
+ button.innerHTML=config.icon;
  const drawer=document.createElement('div');drawer.className='drawer';
  const frame=document.createElement('iframe');frame.title='Report website issues';frame.inert=true;frame.referrerPolicy='no-referrer';
  drawer.append(frame,button);

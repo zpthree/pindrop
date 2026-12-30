@@ -655,7 +655,8 @@ test('website visitors can submit only to enabled projects without access to pri
   const w1=mountWidgetRuntime(proof.pages[0]+'#fieldnotes-email='+encodeURIComponent('admin@example.test')+'&review='+encodeURIComponent(htmlProofToken),mockStorage);
   assert.ok(w1.launcher.innerHTML.includes('viewBox="0 0 32 32"'));
   assert.ok(w1.launcher.innerHTML.includes('M1 16a15 15 0 1 1 15 15h-3.5v-6.708A9 9 0 1 0 7 16v10l-3.95 3.95A1.2 1.2 0 0 1 1 29.1Z'));
-  assert.ok(w1.launcher.innerHTML.includes('<span>New issue</span>'));
+  assert.ok(!w1.launcher.innerHTML.includes('<span>'));
+  assert.equal(w1.launcher.title,'Report an issue');
   assert.ok(scriptText.includes('button svg{width:22px;height:22px;flex:none;fill:currentColor}'));
   assert.equal(w1.href,proof.pages[0]);
   assert.equal(storeMap.get('fieldnotes-review:'+id),htmlProofToken);
