@@ -98,6 +98,7 @@
  $: openChangesCount = requestedChanges.filter((item: Item) => !item.changeResolvedAt).length;
  $: mentionable = data.detail.mentionable || [];
  $: invitation = data.detail.invitation;
+ $: proofLinkTokens = (data.detail.proofLinkTokens || {}) as Record<string, string>;
  $: if (selected._id !== proofId) {
   proofId = selected._id;
   statusSync = 0;
@@ -233,9 +234,7 @@
   });
  }
 
- function proofTokenFor(target: string) {
-  const tokens = data.detail.proofLinkTokens as Record<string, string> | undefined;
-  if (!tokens) return null;
+ function proofTokenFor(target: string, tokens: Record<string, string>) {
   try {
    return tokens[new URL(target).origin] ?? null;
   } catch {
@@ -575,7 +574,7 @@
           {@const key = normalizeProofPage(target, $pageUrl.origin)}
           {@const count = (issuesByTarget.get(key) || []).filter((i: Item) => i.status !== 'resolved').length}
           {@const activeFilter = pageFilter === key}
-          {@const targetHref = uploadId ? fileViewerUrl(uploadId, { source: 'upload', proofId: selected._id }) : reviewPageHref(target, userEmail, widgetEnabled, proofTokenFor(target))}
+          {@const targetHref = uploadId ? fileViewerUrl(uploadId, { source: 'upload', proofId: selected._id }) : reviewPageHref(target, userEmail, widgetEnabled, proofTokenFor(target, proofLinkTokens))}
           <li class:filtered={activeFilter}>
            {#if target.startsWith('file:')}
             <PageLink url={target} />
