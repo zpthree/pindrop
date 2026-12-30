@@ -90,7 +90,7 @@ export function loginDestination(raw:string|null){
  if(!raw)return '/issues';
  if(isBrowserCallback(raw))return raw;
  // Allow only dashboard routes and the local MCP consent screen after sign-in.
- try{const url=new URL(raw,'https://fieldnotes.invalid');if(url.origin!=='https://fieldnotes.invalid'||!/^\/((?:issues|inbox)(?:\/[^/]+)?|proofs(?:\/[a-f0-9]{24})?|files\/[a-f0-9]{24}|oauth\/authorize|organizations|billing|notifications|users\/[a-f0-9]{24}|projects|api-access|settings(?:\/(?:profile|appearance|account|email-notifications|organization(?:\/members)?|white-labeling|api-access|mcp-access|reviews|access-requests))?)$/.test(url.pathname))return '/issues';return url.pathname+url.search;}catch{return '/issues';}
+ try{const url=new URL(raw,'https://fieldnotes.invalid');if(url.origin!=='https://fieldnotes.invalid'||!/^\/((?:issues|inbox)(?:\/[^/]+)?|proofs(?:\/[a-f0-9]{24})?|files\/[a-f0-9]{24}|oauth\/authorize|organizations|billing|notifications|users\/[a-f0-9]{24}|projects|storage|api-access|settings(?:\/(?:profile|appearance|account|email-notifications|organization(?:\/members)?|white-labeling|api-access|mcp-access|reviews|access-requests))?)$/.test(url.pathname))return '/issues';return url.pathname+url.search;}catch{return '/issues';}
 }
 
 export function billingDestination(raw: string | null) {

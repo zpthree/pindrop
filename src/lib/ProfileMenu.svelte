@@ -171,17 +171,15 @@
   </div>
  </div>
 
- {#if expanded}
-  <div class="usage">
-   {#if storage === undefined}
-    Checking storage…
-   {:else if storage}
-    <StorageIndicator {storage} compact />
-   {:else}
-    Storage unavailable
-   {/if}
-  </div>
- {/if}
+ <a class="usage" href="/storage" role="menuitem" aria-current={pathname === '/storage' ? 'page' : undefined}>
+  {#if !expanded || storage === undefined}
+   Checking storage…
+  {:else if storage}
+   <StorageIndicator {storage} compact />
+  {:else}
+   View storage
+  {/if}
+ </a>
 
  <hr />
 
@@ -327,7 +325,8 @@
   font-size: 11px !important;
  }
 
- .usage {padding:2px 10px 10px;color:var(--fn-muted);font-size:12px}
+ .usage {display:block;padding:8px 10px;border-radius:7px;color:var(--fn-muted);font-size:12px;text-decoration:none}
+ .usage:hover, .usage:focus-visible, .usage[aria-current] {background:var(--fn-soft)}
  hr {margin:4px 0}
 
  .profile-group {
@@ -358,15 +357,16 @@
  .profile-item:focus-visible {
   filter: none;
   background: var(--fn-soft);
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
  }
 
  .profile-item.current {
   background: var(--fn-soft);
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
   font-weight: 600;
  }
 
+ .usage:focus-visible,
  .profile-item:focus-visible {
   outline: 2px solid var(--fn-focus);
   outline-offset: -2px;

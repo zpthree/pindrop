@@ -1,4 +1,5 @@
 <script lang="ts">
+ import StorageCleanup from '#lib/app/StorageCleanup.svelte';
  import '#lib/app/dashboard.css';
  import { onMount } from 'svelte';
  import AppHeader from '#lib/app/AppHeader.svelte';
@@ -159,6 +160,9 @@
     <a class="secondary" href={refreshUrl} data-sveltekit-reload>Check access again</a>
    {/if}
   </div>
+  {#if admin && !billing.hasAccess && billing.canCheckout}
+   <StorageCleanup organizationId={data.organization.id} billingOnly />
+  {/if}
  </main>
  <SiteFooter />
 </div>

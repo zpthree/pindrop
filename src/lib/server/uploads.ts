@@ -1,5 +1,7 @@
+import { withContentLock } from './storage-lock';
 import { readRasterImage } from './raster-images.js';
-import { Binary, GridFSBucket, ObjectId } from 'mongodb';
+import { r2, withAsset } from './r2.js';
+import { GridFSBucket, ObjectId } from 'mongodb';
 import { finished } from 'node:stream/promises';
 import { error, redirect } from '@sveltejs/kit';
 import type { RequestEvent } from '@sveltejs/kit';
@@ -41,28 +43,33 @@ export async function saveUpload(event: RequestEvent) {
  const bytes = await readBoundedBody(event.request, MAX_UPLOAD, 'Files must be 100 MB or smaller', 'Choose a file');
  const size = bytes.length, type = uploadType(bytes);
  const base = { ...store.scope, projectId, name, type, size, createdBy: String(user._id), createdAt: new Date() };
- const id = await withStorage(store, size, async () => {
-  if (size <= INLINE_UPLOAD_LIMIT) {
-   const result = await store.db.collection('uploads').insertOne({ ...base, bytes: new Binary(bytes) });
-   return String(result.insertedId);
-  }
-  const fileId = new ObjectId();
-  const bucket = new GridFSBucket(store.db, { bucketName: UPLOAD_BUCKET });
-  try {
-   const stream = bucket.openUploadStreamWithId(fileId, name, {
-    metadata: { organizationId: store.organizationId }
-   });
-   const done = finished(stream);
-   stream.end(bytes);
-   await done;
-   await store.db.collection('uploads').insertOne({ ...base, _id: fileId, gridfsId: fileId });
-   return String(fileId);
-  } catch (cause) {
-   await bucket.delete(fileId).catch(() =>
-    store.db.collection(UPLOAD_BUCKET + '.chunks').deleteMany({ files_id: fileId }).catch(() => {})
-   );
-   throw cause;
-  }
+ const id = await withContentLock(store, false, async () => {
+  await store.project(projectId);
+  return withStorage(store, size, async () => {
+   if (r2() || size <= INLINE_UPLOAD_LIMIT) {
+    return withAsset(store.organizationId + '/uploads', type, bytes, async asset => {
+     const result = await store.db.collection('uploads').insertOne({ ...base, bytes: asset });
+     return String(result.insertedId);
+    });
+   }
+   const fileId = new ObjectId();
+   const bucket = new GridFSBucket(store.db, { bucketName: UPLOAD_BUCKET });
+   try {
+    const stream = bucket.openUploadStreamWithId(fileId, name, {
+     metadata: { organizationId: store.organizationId }
+    });
+    const done = finished(stream);
+    stream.end(bytes);
+    await done;
+    await store.db.collection('uploads').insertOne({ ...base, _id: fileId, gridfsId: fileId });
+    return String(fileId);
+   } catch (cause) {
+    await bucket.delete(fileId).catch(() =>
+     store.db.collection(UPLOAD_BUCKET + '.chunks').deleteMany({ files_id: fileId }).catch(() => {})
+    );
+    throw cause;
+   }
+  });
  });
  return { id, name, type, size, page: uploadPageUrl(id) };
 }

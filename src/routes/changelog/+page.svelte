@@ -50,8 +50,11 @@
 
   {#if changelog.releases.length}
    <div class="releases">
-    {#each changelog.releases as release (release.id)}
+    {#each changelog.releases as release, i (release.id)}
      {@const titled = hasDistinctTitle(release)}
+     {#if i > 0 && (!release.date || release.date !== changelog.releases[i - 1].date)}
+      <hr />
+     {/if}
      <article class="release" id={release.id}>
       <div class="release-meta">
        {#if titled}
@@ -83,7 +86,7 @@
        {/if}
       </div>
 
-      <div class="release-card">
+      <div>
        {#if titled}
         <h2 class="release-title">
          <a href={'#' + release.id}>{release.title}</a>
@@ -169,7 +172,7 @@
  }
  .intro :global(a),
  .prose :global(a) {
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
   text-decoration: underline;
   text-underline-offset: 3px;
  }
@@ -177,6 +180,9 @@
   display: flex;
   flex-direction: column;
   gap: 28px;
+ }
+ .releases > hr {
+  margin: 0;
  }
  .release {
   display: grid;
@@ -188,7 +194,7 @@
  .release-meta {
   position: sticky;
   top: 24px;
-  padding-top: 24px;
+  padding-top: 4px;
  }
  .release-meta-heading {
   margin: 0;
@@ -234,12 +240,6 @@
   background: var(--fn-warning-bg);
   color: var(--fn-warning-ink);
   border-color: transparent;
- }
- .release-card {
-  padding: clamp(22px, 3.2vw, 30px);
-  border-radius: var(--fn-radius);
-  background: var(--fn-surface);
-  border: 1px solid var(--rule);
  }
  .release-title {
   margin: 0 0 12px;

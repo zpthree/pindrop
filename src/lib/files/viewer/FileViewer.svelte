@@ -3183,7 +3183,7 @@
   gap: 3px;
   padding: 1px 5px;
   border-radius: 6px;
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
   font-size: 11.5px;
   font-weight: 500;
   line-height: 1.3;
@@ -3318,6 +3318,7 @@
  .choice-btn:hover,
  .choice-btn.open {
   background: color-mix(in srgb, var(--fn-border) 55%, var(--fn-soft));
+  filter: none;
  }
  .quietbtn {
   display: inline-flex;

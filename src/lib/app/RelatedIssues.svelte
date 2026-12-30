@@ -236,7 +236,7 @@
   border: 0;
   padding: 2px 6px;
   border-radius: 4px;
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
   font-size: 12px;
   font-weight: 600;
  }
@@ -330,7 +330,7 @@
   border: 1px solid var(--fn-border);
   padding: 2px 8px;
   border-radius: 6px;
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
   font-size: 11.5px;
   font-weight: 600;
   line-height: 1.5;
@@ -357,7 +357,7 @@
  }
 
  .ri-link:hover {
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
   text-decoration: underline;
  }
 

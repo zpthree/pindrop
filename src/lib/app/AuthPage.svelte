@@ -211,9 +211,10 @@
  .marketing-button { width: 100%; }
  button:disabled { opacity: .6; cursor: wait; }
  small { display: block; margin-top: 16px; color: var(--subtle); font-size: 13px; text-wrap: balance; }
+ small a { color: var(--fn-link); }
  .options { display: flex; justify-content: space-between; gap: 10px; margin-top: 12px; }
  .options button { border: 0; background: none; padding: 8px 0; color: var(--text); font: 600 14px/1.5 system-ui; cursor: pointer; }
- .options button:enabled:hover { color: var(--fn-accent-ink); }
+ .options button:enabled:hover { color: var(--fn-link); }
  .controls p { font-size: 14px; color: var(--fn-success-ink); }
  .controls [role="alert"] { color: var(--fn-error-ink); }
  .appearance { --fn-canvas: var(--page); --fn-border: var(--rule); --fn-muted: var(--subtle); --fn-accent: var(--text); --fn-accent-contrast: var(--page); display: flex; }

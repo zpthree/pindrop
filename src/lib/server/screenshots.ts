@@ -1,4 +1,3 @@
-import { Binary } from 'mongodb';
 import type { FileScreenshotSource } from '../file-feedback.js';
 import { Problem, screenshotPinInput } from './policy.js';
 
@@ -36,7 +35,7 @@ function png(input: unknown) {
   throw new Problem(400, 'Invalid PNG');
  }
  assertPngDimensions(bytes);
- return new Binary(bytes);
+ return bytes;
 }
 
 function viewportInput({width, height, scrollX, scrollY}: Record<string, number>) {

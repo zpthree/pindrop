@@ -109,7 +109,7 @@
 
  async function update(values: Item) {
   await api('reports/' + selected._id, 'PATCH', values);
-  await invalidate('app:detail');
+  await Promise.all([invalidate('app:detail'), invalidate('app:reports')]);
  }
 
  function removeParentProof() {
@@ -336,6 +336,8 @@
         {/if}
        </div>
       </div>
+     {:else if selected.fileRemoved}
+      <p class="muted">The original file was removed from this issue.</p>
      {:else if !issueUrl && !isFile}
       <div class="location-block">
        <PageLink url={reviewPageHref(selected.page, userEmail, widgetEnabled)} label={selected.page} />
@@ -903,7 +905,7 @@
  }
 
  .parent-proof-link:hover {
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
  }
 
  .parent-proof-link:hover .parent-proof-title {
@@ -1053,7 +1055,7 @@
  .change .view-version {
   padding: 0;
   background: transparent;
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
   font-size: inherit;
  }
 

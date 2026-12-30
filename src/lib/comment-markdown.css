@@ -64,13 +64,13 @@
 .comment-markdown img { max-width: 100%; height: auto; border-radius: 6px; }
 .comment-markdown .footnotes { font-size: .9em; }
 .comment-markdown a {
- color: var(--fn-accent-ink);
+ color: var(--fn-link);
  text-decoration: underline;
  text-underline-offset: 2px;
  overflow-wrap: anywhere;
 }
 .comment-markdown .mention {
- color: var(--fn-accent-ink);
+ color: var(--fn-link);
  background: var(--fn-soft);
  font-weight: 600;
  border-radius: 4px;

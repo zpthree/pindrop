@@ -95,6 +95,12 @@
   <p class="section-lead">View your subscription, update payment details or download invoices.</p>
   {#if data.storage}<StorageIndicator storage={data.storage} />{/if}
   <a class="secondary" href="/billing">Manage billing</a>
+  <a class="secondary" href="/storage">View storage</a>
+ </section>
+{:else}
+ <section class="settings-section subsection">
+  <h2>Storage</h2>
+  <a class="secondary" href="/storage">View storage</a>
  </section>
 {/if}
 

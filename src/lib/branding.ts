@@ -140,6 +140,23 @@ function accessibleDarkInk(hsl: HSL, bgHex: string): string {
  return hslHex(hsl.h, sat, 92);
 }
 
+function accessibleLinkColor(accent: string, hsl: HSL, bgHex: string, direction: 'darker' | 'lighter'): string {
+ if (contrastRatio(accent, bgHex) >= 4.5) return accent;
+ const sat = hsl.s < 8 ? 0 : hsl.s;
+ if (direction === 'darker') {
+  for (let l = Math.round(hsl.l) - 1; l >= 12; l -= 1) {
+   const candidate = hslHex(hsl.h, sat, l);
+   if (contrastRatio(candidate, bgHex) >= 4.5) return candidate;
+  }
+  return hslHex(hsl.h, sat, 12);
+ }
+ for (let l = Math.round(hsl.l) + 1; l <= 92; l += 1) {
+  const candidate = hslHex(hsl.h, sat, l);
+  if (contrastRatio(candidate, bgHex) >= 4.5) return candidate;
+ }
+ return hslHex(hsl.h, sat, 92);
+}
+
 export type BrandPalette = {
  light: Record<string, string>;
  dark: Record<string, string>;
@@ -156,11 +173,13 @@ export function deriveBrandPalette(accentHex: string): BrandPalette {
  const lightSurface = '#ffffff';
  const lightSoft = hslHex(hsl.h, 72 * neutralFactor, 95);
  const lightAccentInk = accessibleLightInk(hsl, lightSoft);
+ const lightLink = accessibleLinkColor(accent, hsl, lightSurface, 'darker');
  const lightFocus = contrastRatio(accent, lightSurface) >= 3 ? accent : lightAccentInk;
 
  const darkSurface = hslHex(hsl.h, 12 * darkNeutralFactor, 7.5);
  const darkSoft = hslHex(hsl.h, 16 * darkNeutralFactor, 12);
  const darkAccentInk = accessibleDarkInk(hsl, darkSoft);
+ const darkLink = accessibleLinkColor(accent, hsl, darkSurface, 'lighter');
  const darkFocus = contrastRatio(accent, darkSurface) >= 3 ? accent : darkAccentInk;
 
  return {
@@ -177,6 +196,7 @@ export function deriveBrandPalette(accentHex: string): BrandPalette {
    '--fn-scroll': hslHex(hsl.h, 20 * neutralFactor, 78),
    '--fn-accent': accent,
    '--fn-accent-ink': lightAccentInk,
+   '--fn-link': lightLink,
    '--fn-accent-contrast': contrast,
    '--fn-focus': lightFocus
   },
@@ -193,6 +213,7 @@ export function deriveBrandPalette(accentHex: string): BrandPalette {
    '--fn-scroll': hslHex(hsl.h, 10 * darkNeutralFactor, 29.5),
    '--fn-accent': accent,
    '--fn-accent-ink': darkAccentInk,
+   '--fn-link': darkLink,
    '--fn-accent-contrast': contrast,
    '--fn-focus': darkFocus
   }

@@ -44,7 +44,7 @@ try {
    const style = getComputedStyle(element, rule ? null : '::after');
    return {
     width: Math.round(parseFloat(style.width)),
-    expectedWidth: rule ? element.parentElement.clientWidth : document.documentElement.clientWidth,
+    expectedWidth: rule ? element.parentElement.clientWidth : document.body.clientWidth,
     height: style.height,
     edge: element.tagName === 'HEADER' ? style.bottom : style.top,
     pattern: style.backgroundImage
@@ -79,7 +79,7 @@ try {
    document.body.appendChild(probe);
    const expected = probe.getBoundingClientRect().width;
    probe.remove();
-   return {viewport:document.documentElement.clientWidth, expected};
+   return {viewport:document.body.clientWidth, expected};
   });
   assert.ok(Math.abs(width - expected) < 1 && Math.abs(x - (viewport - expected) / 2) < 1);
   return {x, width};
@@ -175,12 +175,49 @@ try {
   await checkAppHeader();
   await fits();
  }
+ // The first item must be focusable immediately, before usage finishes loading.
+ const trigger = page.getByRole('button',{name:/Profile menu for/});
+ await trigger.press('ArrowDown');
+ const storage = page.locator('[role="menuitem"][href="/storage"]');
+ assert.ok(await storage.evaluate(link => link === document.activeElement && getComputedStyle(link).outlineStyle === 'solid'));
+ await page.keyboard.press('Enter');
+ await page.waitForURL(origin+'/storage');
+ await page.getByRole('heading',{name:'Storage',exact:true}).waitFor();
+ assert.ok(await trigger.evaluate(button => button.classList.contains('active')));
+ await page.setViewportSize({width:390,height:800});
+ await fits();
  // Use the real report-scoped guest search, including mobile edge clamping.
  const write = async (path,data,method='POST') => {
   const response=await page.request.fetch(origin+'/api/'+path,{method,headers:{Origin:origin},data});
   assert.ok(response.ok(),path+' '+response.status());
   return response.json();
  };
+ const temporaryProject=await write('projects',{name:'Storage fixture'});
+ const shot='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR4nGNg+A8AAQIBAEK+vGgAAAAASUVORK5CYII=';
+ const temporaryIssue=await write('reports',{projectId:temporaryProject._id,title:'Storage example',page:'https://fixture.test/',environment:'production',screenshot:shot});
+ await page.reload({waitUntil:'networkidle'});
+ await click('Remove assets');
+ const cleanup = page.getByRole('dialog');
+ await cleanup.getByText(/1 file to remove/).waitFor();
+ await fits();
+ await cleanup.getByRole('button',{name:'Cancel'}).click();
+ assert.equal((await page.request.get(origin+'/api/reports/'+temporaryIssue._id+'/screenshot')).status(),200);
+ await click('Remove assets');
+ await cleanup.getByRole('button',{name:'Remove assets'}).click();
+ await page.getByText(/Removed 1 file/).waitFor();
+ assert.equal((await page.request.get(origin+'/api/reports/'+temporaryIssue._id+'/screenshot')).status(),404);
+ await page.getByRole('link',{name:'Storage example'}).waitFor();
+ await page.locator('.cleanup').getByRole('button',{name:'Projects',exact:true}).click();
+ await click('Delete project');
+ const confirm = cleanup.getByRole('button',{name:'Delete project'});
+ await confirm.waitFor();
+ assert.ok(await confirm.isDisabled());
+ await cleanup.getByRole('textbox').fill('DELETE');
+ await confirm.click();
+ await page.getByText(/Deleted Storage fixture/).waitFor();
+ assert.equal((await page.request.get(origin+'/api/reports/'+temporaryIssue._id)).status(),404);
+ await click('Delete organization');
+ await cleanup.getByRole('button',{name:'Cancel'}).click();
  const project=await write('projects',{name:'Mention fixture'});
  await write('projects/'+project._id,{visitorFeedback:true},'PATCH');
  await write('visitor-feedback/'+project._id,{title:'Guest note',page:'https://fixture.test/',email:'guest@example.test'});
@@ -445,6 +482,10 @@ try {
  await page.getByRole('link',{name:'Projects',exact:true}).click();
  await page.getByText('Sunday website',{exact:true}).waitFor();
  assert.equal(await page.getByRole('button',{name:'New project'}).count(),0);
+ await page.goto(origin+'/storage',{waitUntil:'networkidle'});
+ assert.equal(await page.getByRole('button',{name:'Delete organization'}).count(),0);
+ assert.equal((await page.request.get(origin+'/api/storage/manage?kind=issue')).status(),403);
+ assert.equal((await page.request.post(origin+'/api/storage/cleanup',{headers:{Origin:origin},data:{kind:'organization',id:'',mode:'delete'}})).status(),403);
  assert.deepEqual(errors,[]);
  console.log('PASS browser: request access, login, responsive changelog, organization navigation, session resume, magic link, create, admin settings, branding, invite, logout, mobile code and join.');
 } finally {

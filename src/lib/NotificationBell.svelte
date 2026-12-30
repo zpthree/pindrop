@@ -53,13 +53,13 @@
 
  .notifications-bell:hover {
   border-color: var(--fn-focus);
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
  }
 
  .notifications-bell.active {
   border-color: var(--fn-accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--fn-accent) 22%, transparent);
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
  }
 
  .notifications-bell:focus-visible {

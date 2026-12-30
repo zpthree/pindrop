@@ -38,6 +38,37 @@ The Node server checks MongoDB for pending notification emails every ten seconds
 
 Admins can set email defaults for mentions and assignments in **Organization settings → General**. Both start with a daily digest at 09:00 UTC. Hourly digests run on the hour. Members can override either setting under **Account settings → Email notifications**, including live delivery and off. Members can also opt into **New issues** for all projects in the current organization, including their own submissions. This personal setting starts off and enables immediate in-app alerts alongside the selected email schedule. Mention and assignment alerts remain immediate in the app. Guests without an active membership are never emailed.
 
+### Cloudflare R2 asset storage
+
+Create a private bucket for this installation and [create R2 S3 credentials](https://developers.cloudflare.com/r2/api/tokens/) with **Object Read & Write** scoped to that bucket. Keep public access disabled. The portal serves files through the existing permission checks and review links. Browsers never need bucket credentials or a CORS rule.
+
+Set these four server variables in `.env` or your deployment's secret store. Use the [S3 endpoint](https://developers.cloudflare.com/r2/examples/aws/aws-sdk-js-v3/) shown for the bucket's jurisdiction, without a bucket name or path.
+
+```dotenv
+R2_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+R2_BUCKET=<private-bucket-name>
+R2_ACCESS_KEY_ID=<access-key-id>
+R2_SECRET_ACCESS_KEY=<secret-access-key>
+```
+
+Restart every portal instance with the same settings. For Compose, run `docker compose up -d --build`. Upload and open a test image, then check the bucket. New uploads, comment images, screenshots, profile pictures, logos and favicons go to R2. MongoDB keeps the records that associate each object with its owner. Existing MongoDB and GridFS files stay readable. Leaving all four settings blank keeps MongoDB storage for new writes. Incomplete settings or failed R2 writes cause an error.
+
+**Back up both stores together.** Once objects are in R2, keep the bucket and credentials available for reads. Avoid lifecycle rules that expire referenced objects. The portal queues file deletions in MongoDB and retries failed removals while it runs. The storage allowance updates when records are detached. The admin cleanup preview uses MongoDB references and does not scan arbitrary bucket objects left behind by interrupted uploads. The Storage page measures saved content, so it can differ from bucket usage.
+
+#### Move existing assets
+
+Back up MongoDB first. The dry run counts local assets across every organization without changing data or testing bucket access. Stop all portal instances before applying the migration. Leave MongoDB running.
+
+```sh
+docker compose build portal
+docker compose run --rm portal npm run migrate:r2
+docker compose stop portal
+docker compose run --rm portal npm run migrate:r2 -- --apply
+docker compose up -d portal
+```
+
+Outside Compose, run `npm run migrate:r2` and then `npm run migrate:r2 -- --apply` from the checkout with the portal's `MONGODB_URI`, `MONGODB_DATABASE` and R2 settings. The command loads `.env` when present. It reads each object back and checks its bytes before replacing the local copy. If interrupted, rerun with `--apply` before restarting the portal. Already migrated records are skipped and pending GridFS cleanup resumes. Verify old screenshots, PDF downloads and shared links after restarting. To return to a pre-R2 release, restore the matching pre-migration backup.
+
 ### Cloudflare Tunnel
 
 Set `CLOUDFLARE_TUNNEL_TOKEN` in the production `.env` to your [Cloudflare tunnel token](https://developers.cloudflare.com/tunnel/reference/tunnel-tokens/). Set `ADDRESS_HEADER=cf-connecting-ip` so per-client rate limits use the visitor address supplied by Cloudflare. Keep the portal accessible only through the tunnel to prevent clients from supplying this header directly. In the Cloudflare dashboard, route the hostname from `APP_ORIGIN` to `http://portal:3000`. This internal address stays the same even if you change `APP_PORT`.
@@ -80,7 +111,7 @@ Provide the settings above as environment variables. Also set `NODE_ENV=producti
 ### Before accepting real issues
 
 - Back up MongoDB and test restoring it. Monitor database growth and mail failures. Configure database authentication, encryption, and network access for your environment.
-- Set a retention policy for reports, screenshots, uploads, and visitor addresses. There is no automatic removal of old uploads, total storage quota, or built-in malware scanner.
+- Set a retention policy for reports, screenshots, uploads, and visitor addresses. Self-hosting has no storage limit by default. There is no automatic removal of old uploads or built-in malware scanner.
 - If you set `SITE_ORIGIN`, check that its privacy policy and terms describe your deployment. Review which routes your proxy exposes. The visitor widget, review guides, and hosted chat integrations must be reachable by their intended users.
 - Review [security and privacy](../SECURITY.md) and [integration settings](integrations.md). Keep the private development server off public networks.
 

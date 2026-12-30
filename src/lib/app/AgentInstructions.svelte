@@ -56,7 +56,7 @@
  .agent { display: grid; gap: 8px; border-top: 1px solid var(--fn-border); margin-top: 20px; padding-top: 16px; }
  .agent .secondary { display: flex; justify-content: center; align-items: center; gap: 8px; font-size: 13px; }
  .options { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 12px; }
- .options button { padding: 0; border: none; background: none; color: var(--fn-accent-ink); font-weight: 500; }
+ .options button { padding: 0; border: none; background: none; color: var(--fn-link); font-weight: 500; }
  .options button:hover { text-decoration: underline; }
  .agent textarea { font-size: 13px; line-height: 1.5; }
 </style>

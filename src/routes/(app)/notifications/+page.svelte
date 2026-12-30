@@ -275,7 +275,7 @@
  .filter-tab.active {
   background: var(--fn-soft);
   border-color: var(--fn-accent);
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
  }
 
  .tab-count {
@@ -374,7 +374,7 @@
  }
 
  .report-link {
-  color: var(--fn-accent-ink);
+  color: var(--fn-link);
   font-weight: 600;
   text-decoration: none;
  }

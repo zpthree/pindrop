@@ -57,7 +57,7 @@
 .dashboard .feedback-table .col-title,.dashboard .feedback-table .report-title-cell{min-width:220px;max-width:440px}
 .dashboard .feedback-table .report-link{display:block;color:var(--fn-ink);text-decoration:none;overflow-wrap:anywhere}
 .dashboard .feedback-table .report-link b{font-weight:600;font-size:14px;line-height:1.4}
-.dashboard .feedback-table .report-link:hover b{color:var(--fn-accent-ink)}
+.dashboard .feedback-table .report-link:hover b{color:var(--fn-link)}
 .dashboard .feedback-table .report-meta{display:block;width:fit-content;max-width:min(100%,300px);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .dashboard .feedback-table .col-date,.dashboard .feedback-table .report-date-cell{white-space:nowrap;width:1%;font-variant-numeric:tabular-nums}
 .dashboard .feedback-table .report-date-cell{color:var(--fn-muted);font-size:12px}

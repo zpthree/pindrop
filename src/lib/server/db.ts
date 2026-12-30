@@ -1,3 +1,4 @@
+import { startRemovalWorker } from './storage-removals.js';
 import { startNotificationWorker } from './notification-email.js';
 import { MongoClient } from 'mongodb';
 import { Store } from './store.js';
@@ -23,7 +24,9 @@ async function connectStore() {
   await store.init();
   checkRunning();
   const stopWorker = startNotificationWorker(store);
+  const stopRemovals = startRemovalWorker(store.db);
   process.once('sveltekit:shutdown', () => {
+   stopRemovals();
    void stopWorker().finally(() => client.close()).catch(() => console.error('Failed to close MongoDB connection'));
   });
   return store;

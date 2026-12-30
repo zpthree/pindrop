@@ -16,6 +16,7 @@
  --fn-scroll: light-dark(#cdbebe, #4d4a4a);
  --fn-accent: #ed020a;
  --fn-accent-ink: light-dark(#c82329, #ff8589);
+ --fn-link: light-dark(var(--fn-accent), #fd020b);
  --fn-accent-contrast: #ffffff;
  --fn-focus: light-dark(var(--fn-accent), #ff7075);
  --fn-backdrop: color-mix(in srgb, color-mix(in srgb, var(--fn-sidebar) 8%, black) 48%, transparent);

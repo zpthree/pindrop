@@ -1,3 +1,6 @@
+import { withContentLock } from '#lib/server/storage-lock.ts';
+import { applyCleanup, previewCleanup } from '#lib/server/storage-cleanup.ts';
+import { storageList } from '#lib/server/storage-inventory.ts';
 import { readJsonObject } from '#lib/server/public-api.ts';
 import { mediaType } from '#lib/server/media-type.ts';
 import type {RequestHandler} from './$types';
@@ -11,7 +14,7 @@ import {requestGate} from '#lib/server/security.ts';
 import {sendAccessRequest,sendAccessApproval,sendOrganizationInvite,sendLogin,sendReviewRequest} from '#lib/server/mail.ts';
 import {isSiteOwner,requiresSubscription} from '#lib/server/organizations.ts';
 import {asProblem,loadBillingAdapter} from '#lib/server/billing-adapter.ts';
-import {storageUsage} from '#lib/server/storage.ts';
+import {storageBreakdown,storageUsage} from '#lib/server/storage.ts';
 import {oid,presentUser,reviewUploadId} from '#lib/server/store.ts';
 import {reviewPageHref} from '#lib/review-email.ts';
 import {sessionCookieMaxAge} from '#lib/session-duration.ts';
@@ -140,6 +143,13 @@ const handler:RequestHandler=async(event)=>{
   const organization=identity.active;
   const teams=root.organizations;
   const body=hasJson?await readBody():{};
+  // An admin must still be able to close an organization after its plan ends.
+  if(path==='storage/cleanup' && (method==='POST'||method==='DELETE') && body.kind==='organization' && body.mode==='delete'){
+   if(!organization||organization.role!=='admin'||deviceOrigin)throw new Problem(403,'Organization admin required');
+   await root.rate('cleanup:'+user._id,20);
+   const workspace=root.forOrganization(organization.id);
+   return reply(await (method==='POST'?previewCleanup:applyCleanup)(workspace,user,body));
+  }
   if(method==='POST'&&(path==='billing/checkout'||path==='billing/portal')){
    if(!organization||organization.role!=='admin')throw new Problem(403,'Organization admin required');
    if(body.organizationId!==organization.id||body.userId!==String(user._id))throw new Problem(409,'Account changed. Refresh and try again.');
@@ -147,11 +157,14 @@ const handler:RequestHandler=async(event)=>{
    if(!adapter.requiresSubscription(organization.id)||!adapter.isConfigured())throw new Problem(403,'Billing is unavailable for this organization.');
    await root.rate('billing:'+user._id,10,60e3);
    if(path==='billing/checkout'&&(typeof body.interval!=='string'||!body.interval.trim()))throw new Problem(400,'Choose a billing interval.');
-   const result=path==='billing/portal'
-    ?await adapter.createPortal(root.db,{organizationId:organization.id,origin:portal})
-    :await adapter.createCheckout(root.db,{
-    organizationId:organization.id,email:user.email,interval:body.interval,
-    planId:body.planId!==undefined?body.planId:body.tier,origin:portal
+   const result=await withContentLock(root.forOrganization(organization.id),false,async()=>{
+    if(await teams.role(organization.id,user.email)!=='admin')throw new Problem(403,'Organization admin required');
+    return path==='billing/portal'
+     ?adapter.createPortal(root.db,{organizationId:organization.id,origin:portal})
+     :adapter.createCheckout(root.db,{
+       organizationId:organization.id,email:user.email,interval:body.interval,
+       planId:body.planId!==undefined?body.planId:body.tier,origin:portal
+      });
    });
    const target=typeof result?.url==='string'?URL.parse(result.url):null;
    const allowHttp=target?.protocol==='http:'&&(target.origin===portal||
@@ -211,6 +224,18 @@ const handler:RequestHandler=async(event)=>{
   if(queuedAccount&&queuedAccount!==user._id+':'+organization.id)throw new Problem(409,'Account changed. Refresh and try again.');
   store=root.forOrganization(organization.id);
   await store.rate(`user:${user._id}`,180);
+  if(path==='storage/manage'||path==='storage/cleanup'){
+   if(organization.role!=='admin'||deviceOrigin)throw new Problem(403,'Organization admin required');
+   await store.rate('cleanup:'+user._id,40);
+   if(path==='storage/manage'&&method==='GET')return reply(await storageList(store,url.searchParams));
+   if(path==='storage/cleanup'&&(method==='POST'||method==='DELETE'))
+    return reply(await (method==='POST'?previewCleanup:applyCleanup)(store,user,body));
+   throw new Problem(405,'Invalid storage action.');
+  }
+  if(path==='storage/breakdown'&&method==='GET'){
+   await store.rate('storage:'+user._id,12);
+   return reply(await storageBreakdown(store));
+  }
   if(path==='storage'&&method==='GET')return reply(await storageUsage(store));
   if(path==='me'&&method==='PATCH')return reply({user:{...await store.updateProfile(user,body),feedbackView:store.feedbackViewOf(user)}});
   if(path==='me/feedback-view'&&method==='PATCH')return reply({feedbackView:await store.updateFeedbackView(user,body)});

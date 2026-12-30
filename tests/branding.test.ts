@@ -34,9 +34,13 @@ test('branding color helpers normalize hex values, enforce contrast, and produce
  assert.equal(normalizeHexColor('#12345'), null);
  assert.equal(normalizeHexColor('javascript:alert(1)'), null);
 
- for (const hex of [...BRAND_COLOR_PRESETS.map(preset=>preset.value),'#06b6d4','#22c55e','#777777']) {
+ for (const hex of [...BRAND_COLOR_PRESETS.map(preset=>preset.value),'#06b6d4','#22c55e','#777777','#ffffff','#000000','#facc15']) {
   for (const mode of Object.values(deriveBrandPalette(hex))) {
    assert.ok(contrastRatio(mode['--fn-accent-ink'],mode['--fn-soft']) >= 4.5, 'soft background contrast for '+hex);
+   assert.ok(contrastRatio(mode['--fn-link'],mode['--fn-surface']) >= 4.5, 'link surface contrast for '+hex);
+   if (contrastRatio(hex, mode['--fn-surface']) >= 4.5) {
+    assert.equal(mode['--fn-link'], hex, 'exact primary link color when accessible for '+hex);
+   }
   }
   assert.ok(contrastRatio(hex,accentContrastColor(hex)) >= 4.5, 'button contrast for '+hex);
  }

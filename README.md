@@ -70,7 +70,7 @@ For a walkthrough, see [projects, pins, and reviews](docs/feedback.md). To conne
 
 ## Self-hosting
 
-The web app uses SvelteKit and MongoDB. The [deployment guide](docs/deployment.md) covers Docker Compose, HTTPS, email delivery, and backups. Before upgrading an existing database, read the [upgrade instructions](docs/deployment.md#upgrade-an-existing-installation).
+The web app uses SvelteKit and MongoDB. You can store files and images in a [private Cloudflare R2 bucket](docs/deployment.md#cloudflare-r2-asset-storage) and [check storage usage](docs/feedback.md#check-storage) from the profile menu. The [deployment guide](docs/deployment.md) covers Docker Compose, HTTPS, email delivery, and backups. Before upgrading an existing database, read the [upgrade instructions](docs/deployment.md#upgrade-an-existing-installation).
 
 ## Development
 
