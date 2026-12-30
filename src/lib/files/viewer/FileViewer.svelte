@@ -80,7 +80,7 @@
  export let file: ViewerFile;
  export let mediaSource: ViewerMediaSource;
  export let account: string | undefined = undefined;
- export let user: ({ _id: string; email: string; name?: string; role?: string; username?: string; avatarUrl?: string | null; guest?: boolean } & Record<string, any>) | null = null;
+ export let user: ({ _id: string; email: string; name?: string; role?: string; username?: string; avatarUrl?: string | null; avatarColor?: string | null; guest?: boolean } & Record<string, any>) | null = null;
  export let siteOwner = false;
  export let showBilling = false;
  export let backHref = '';

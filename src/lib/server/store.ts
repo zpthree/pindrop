@@ -7,7 +7,7 @@ import {commentMentionText} from '../comment-markdown.js';
 import {isCommentReaction,normalizeCommentReactions} from '../reactions.js';
 import {defaultReviewHours,reviewGuideDays,reviewExpiry} from '../review-duration.js';
 import {DEFAULT_SESSION_DAYS,sessionExpiry} from '../session-duration.js';
-import {DEFAULT_BRANDING,normalizeHexColor,type PublicBranding} from '../branding.js';
+import {DEFAULT_AVATAR_COLORS,DEFAULT_BRANDING,fallbackAvatarColor,normalizeHexColor,type PublicBranding} from '../branding.js';
 import {avatarUrlFor,validateAvatarAsset} from './avatar-assets.js';
 import {commentImageUrlFor,validateCommentImage} from './comment-images.js';
 import {validateBrandAsset,type BrandAssetKind} from './branding-assets.js';
@@ -27,10 +27,16 @@ import { checkRecapture, currentScreenshot, screenshotInput } from './screenshot
 
 export const hash = (value:string) => createHash('sha256').update(value).digest('hex');
 export const secret = () => randomBytes(32).toString('base64url');
-export type User = { _id:ObjectId; email:string; role:'admin'|'member'; guest?:boolean; mergedInto?:ObjectId; contactEmail?:string; name?:string; firstName?:string; lastName?:string; username?:string; avatarVersion?:string; avatarUrl?:string|null; feedbackViews?:Record<string,FeedbackView> };
-export function presentUser<T extends {_id:ObjectId|string;avatarVersion?:string;feedbackViews?:Record<string,FeedbackView>}>(user:T):Omit<T,'avatarVersion'|'feedbackViews'>&{avatarUrl:string|null} {
- const {avatarVersion,feedbackViews:_feedbackViews,...rest}=user;
- return {...rest,avatarUrl:avatarUrlFor(user._id,avatarVersion)};
+export function pickDefaultAvatarColor():string {
+ return DEFAULT_AVATAR_COLORS[randomInt(DEFAULT_AVATAR_COLORS.length)];
+}
+export function avatarColorFor(user:{_id:ObjectId|string;avatarColor?:string|null}):string {
+ return normalizeHexColor(user.avatarColor)||fallbackAvatarColor(String(user._id));
+}
+export type User = { _id:ObjectId; email:string; role:'admin'|'member'; guest?:boolean; mergedInto?:ObjectId; contactEmail?:string; name?:string; firstName?:string; lastName?:string; username?:string; avatarColor?:string; avatarVersion?:string; avatarUrl?:string|null; feedbackViews?:Record<string,FeedbackView> };
+export function presentUser<T extends {_id:ObjectId|string;avatarColor?:string|null;avatarVersion?:string;feedbackViews?:Record<string,FeedbackView>}>(user:T):Omit<T,'avatarVersion'|'feedbackViews'|'avatarColor'>&{avatarUrl:string|null;avatarColor:string} {
+ const {avatarVersion,feedbackViews:_feedbackViews,avatarColor,...rest}=user;
+ return {...rest,avatarUrl:avatarUrlFor(user._id,avatarVersion),avatarColor:avatarColorFor({_id:user._id,avatarColor})};
 }
 export type ReportApproval = { userId:string; approvedAt:Date };
 export function reportAssigneeIds(report:Record<string,any>):string[]{
@@ -216,6 +222,7 @@ export class Store {
   await this.mergeVisitorUsers();
   await this.organizations.upgrade();
   await this.backfillCommentProjects();
+  await this.backfillAvatarColors();
   for await(const user of this.db.collection<User>('users').find({guest:{$ne:true},username:{$exists:false}}))await this.ensureProfile(user);
   // Assign legacy feedback once, oldest first; future list sorting cannot change it.
   for await(const report of this.db.collection('reports').find({feedbackNumber:{$exists:false}},{projection:{projectId:1,page:1}}).sort({createdAt:1,_id:1})){
@@ -284,8 +291,19 @@ export class Store {
   }
   throw new Error('User creation failed');
  }
+ private async backfillAvatarColors(){
+  const missing={avatarColor:{$not:/^#[0-9a-f]{6}$/i}};
+  let index=0;
+  for(const collectionName of ['users','contacts'] as const){
+   const col=this.db.collection<User>(collectionName);
+   for await(const doc of col.find(missing,{projection:{_id:1}}).sort({_id:1})){
+    const avatarColor=DEFAULT_AVATAR_COLORS[index++%DEFAULT_AVATAR_COLORS.length];
+    await col.updateOne({_id:doc._id,...missing},{$set:{avatarColor}});
+   }
+  }
+ }
  private async verifiedUser(email:string,role:User['role']){
-  const user=await this.emailUser(email,{role});
+  const user=await this.emailUser(email,{role,avatarColor:pickDefaultAvatarColor()});
   if(!user.guest)return this.ensureProfile(user);
   const users=this.db.collection<User>('users');
   const promoted=await users.findOneAndUpdate({_id:user._id,guest:true},{$set:{role},$unset:{guest:'',contactEmail:'',name:''}},{returnDocument:'after'});
@@ -294,9 +312,18 @@ export class Store {
   return this.ensureProfile(verified);
  }
  async ensureProfile(user:User){
-  if(user.guest||user.username)return user;
-  const updated=await this.db.collection<User>('users').findOneAndUpdate({_id:user._id,username:{$exists:false}},{$set:{username:'user_'+user._id,firstName:user.firstName||'',lastName:user.lastName||''}},{returnDocument:'after'});
-  return updated||await this.db.collection<User>('users').findOne({_id:user._id})||user;
+  if(user.guest)return user;
+  let current=user;
+  if(!current.username){
+   const updated=await this.db.collection<User>('users').findOneAndUpdate({_id:current._id,username:{$exists:false}},{$set:{username:'user_'+current._id,firstName:current.firstName||'',lastName:current.lastName||''}},{returnDocument:'after'});
+   current=updated||await this.db.collection<User>('users').findOne({_id:current._id})||current;
+  }
+  if(!normalizeHexColor(current.avatarColor)){
+   const missing={avatarColor:{$not:/^#[0-9a-f]{6}$/i}};
+   const updated=await this.db.collection<User>('users').findOneAndUpdate({_id:current._id,...missing},{$set:{avatarColor:pickDefaultAvatarColor()}},{returnDocument:'after'});
+   current=updated||await this.db.collection<User>('users').findOne({_id:current._id})||current;
+  }
+  return current;
  }
  async updateProfile(user:User,input:any){
   if(user.guest)throw new Problem(403,'A member account is required');
@@ -770,7 +797,7 @@ export class Store {
   const member=await this.activeMemberByEmail(email);
   if(member)return member;
   const contact=await retryUpsert(()=>this.db.collection<User & {organizationId:string}>('contacts').findOneAndUpdate(
-   {...this.scope,email},{$setOnInsert:{role:'member',guest:true,name:label,contactEmail:email}},
+   {...this.scope,email},{$setOnInsert:{role:'member',guest:true,name:label,contactEmail:email,avatarColor:pickDefaultAvatarColor()}},
    {upsert:true,returnDocument:'after'}));
   if(!contact)throw new Error('Could not save contact');
   return contact;
@@ -778,7 +805,7 @@ export class Store {
  private async anonymousVisitorUser(name:unknown){
   const label=textInput(name??'','name',80,0)||'Guest';
   const _id=new ObjectId();
-  const contact:User & {organizationId:string}={...this.scope,_id,email:`${_id}@guest.invalid`,role:'member',guest:true,name:label};
+  const contact:User & {organizationId:string}={...this.scope,_id,email:`${_id}@guest.invalid`,role:'member',guest:true,name:label,avatarColor:pickDefaultAvatarColor()};
   await this.db.collection<User & {organizationId:string}>('contacts').insertOne(contact);
   return contact;
  }
@@ -802,7 +829,7 @@ export class Store {
    changes.requireVisitorEmail=input.requireVisitorEmail;
   }
   if(!Object.keys(changes).length)throw new Problem(400,'No project settings provided');
-  await this.db.collection('projects').updateOne({...this.scope,_id:oid(id)},{$set:changes});return this.project(id);
+  await this.db.collection('projects').updateOne({...this.scope,_id:oid(id)},{$set:changes,$currentDate:{updatedAt:true}});return this.project(id);
  }
  async setVisitorFeedback(user:User,id:string,enabled:unknown){
   return this.updateProject(user,id,{visitorFeedback:enabled});
@@ -1823,12 +1850,13 @@ export class Store {
  // save, narrowing project indexes to the matching contact IDs.
  async mentionableUsers(projectId:string,emails:string[]=[]):Promise<Participant[]> {
   const users=await this.projectAccounts(projectId);
-  const accounts=users.map(user=>({_id:String(user._id),email:user.email,username:user.username,firstName:user.firstName,lastName:user.lastName,avatarUrl:avatarUrlFor(user._id,user.avatarVersion)}))
+  const accounts=users.map(user=>({_id:String(user._id),email:user.email,username:user.username,firstName:user.firstName,lastName:user.lastName,avatarUrl:avatarUrlFor(user._id,user.avatarVersion),avatarColor:avatarColorFor(user)}))
    .sort((a,b)=>(a.username||a.email).localeCompare(b.username||b.email,'en')||a.email.localeCompare(b.email,'en'));
   if(!emails.length)return accounts;
   const ids=await this.db.collection('contacts').find({...this.scope,email:{$in:emails}},{projection:{_id:1}}).map(c=>String(c._id)).toArray();
   if(!ids.length)return accounts;
-  const guests=await this.guestParticipants(projectId,users,{email:{$in:emails}},ids).toArray();
+  const guests=(await this.guestParticipants(projectId,users,{email:{$in:emails}},ids).toArray())
+   .map(guest=>({...guest,avatarColor:avatarColorFor(guest)}));
   return [...accounts,...guests];
  }
  private guestParticipants(projectId:string,accounts:User[],filter:Record<string,unknown>,ids?:string[]){
@@ -1850,7 +1878,7 @@ export class Store {
    {$replaceWith:'$contact'},
    {$match:{...this.scope,guest:true,mergedInto:{$exists:false},...filter}},
    {$match:{email:{$gt:'',$not:/@guest\.invalid$/i,$nin:accounts.map(p=>p.email.toLowerCase())},_id:{$nin:accounts.map(p=>p._id)}}},
-   {$project:{_id:{$toString:'$_id'},email:1,name:1,guest:1}},
+   {$project:{_id:{$toString:'$_id'},email:1,name:1,guest:1,avatarColor:1}},
    {$sort:{email:1}}
   ],{allowDiskUse:true});
  }
@@ -1860,9 +1888,9 @@ export class Store {
   const accounts=await this.projectAccounts(projectId);
   const prefix='^'+query.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
   const limit=40;
-  const guests=await this.guestParticipants(projectId,accounts,{
+  const guests=(await this.guestParticipants(projectId,accounts,{
    email:{$gt:after},...(query?{$or:[{email:{$regex:prefix}},{name:{$regex:prefix,$options:'i'}}]}:{})
-  }).limit(limit+1).toArray();
+  }).limit(limit+1).toArray()).map(guest=>({...guest,avatarColor:avatarColorFor(guest)}));
   const more=guests.length>limit;
   if(more)guests.pop();
   return {guests,next:more?guests.at(-1)!.email:undefined};
@@ -2482,6 +2510,7 @@ export class Store {
      username:actor.username,
      guest:actor.guest,
      avatarUrl:avatarUrlFor(actor._id,actor.avatarVersion),
+     avatarColor:avatarColorFor(actor),
      ...(actor.guest?{}:{email:actor.email})
     }:null,
     ...(item.kind==='mention'?{

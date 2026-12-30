@@ -47,7 +47,7 @@ export function mentionQuery(text:string,caret:number){
  return /(?:^|\s)@([^\s]*)$/.exec(text.slice(0,caret))?.[1]?.toLowerCase();
 }
 
-export type Participant=Mention & {firstName?:string;lastName?:string;name?:string;guest?:boolean;avatarUrl?:string|null};
+export type Participant=Mention & {firstName?:string;lastName?:string;name?:string;guest?:boolean;avatarUrl?:string|null;avatarColor?:string|null};
 export type GuestPage={guests:Participant[];next?:string};
 export type GuestSearch=(query:string,after:string)=>Promise<GuestPage>;
 

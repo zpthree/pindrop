@@ -18,6 +18,7 @@
   role?: string;
   username?: string;
   avatarUrl?: string | null;
+  avatarColor?: string | null;
  };
  export let active = false;
  export let siteOwner = false;

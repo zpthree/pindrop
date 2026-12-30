@@ -33,6 +33,39 @@ export const BRAND_COLOR_PRESETS = [
  { name: 'Slate', value: '#18181b' }
 ] as const;
 
+export const DEFAULT_AVATAR_COLORS: readonly string[] = BRAND_COLOR_PRESETS.map((preset) => preset.value);
+
+export function fallbackAvatarColor(seed: string | null | undefined): string {
+ const key = (seed || '').trim();
+ if (!key) return DEFAULT_AVATAR_COLORS[0];
+ let hash = 2166136261;
+ for (let i = 0; i < key.length; i++) {
+  hash ^= key.charCodeAt(i);
+  hash = Math.imul(hash, 16777619);
+ }
+ return DEFAULT_AVATAR_COLORS[(hash >>> 0) % DEFAULT_AVATAR_COLORS.length];
+}
+
+export function resolveAvatarColor(
+ user?: {
+  _id?: string | { toString(): string };
+  avatarColor?: string | null;
+  email?: string;
+  username?: string;
+  name?: string;
+ } | null
+): string | null {
+ const explicit = normalizeHexColor(user?.avatarColor);
+ if (explicit) return explicit;
+ const seed =
+  (user?._id ? String(user._id) : '') ||
+  user?.email ||
+  user?.username ||
+  user?.name ||
+  '';
+ return seed ? fallbackAvatarColor(seed) : null;
+}
+
 type RGB = { r: number; g: number; b: number };
 type HSL = { h: number; s: number; l: number };
 

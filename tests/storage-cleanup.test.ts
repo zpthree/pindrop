@@ -39,6 +39,55 @@ async function setup(t: TestContext) {
  return { db, store, user, projectId, issue, preview, apply, token };
 }
 
+test('storage sorts the complete filtered list by size, creation or activity before pagination', async t => {
+ const { db, store, projectId } = await setup(t);
+ const day = (n: number) => new Date(Date.UTC(2026, 0, n));
+ const issues = Array.from({ length: 12 }, (_, i) => ({
+  ...store.scope, projectId, title: 'Example ' + (i + 1), createdAt: day(i + 1), updatedAt: day(23 - i),
+  screenshot: new Binary(Buffer.alloc(i === 5 ? 200 : i + 1))
+ }));
+ await db.collection('reports').insertMany(issues);
+ const list = (query: string) => storageList(store, new URLSearchParams('kind=issue&' + query));
+ assert.equal((await list('')).items[0].title, 'Example 6');
+ assert.equal((await list('sort=size&direction=asc')).items[0].bytes, 1);
+ const newest = await list('sort=created');
+ assert.equal(newest.items[0].title, 'Example 12');
+ assert.equal(newest.items[0].createdAt, +day(12));
+ assert.deepEqual((await list('sort=created&page=2')).items.map(r => r.title), ['Example 2', 'Example 1']);
+ assert.equal((await list('sort=created&direction=asc')).items[0].title, 'Example 1');
+ const active = await list('sort=activity');
+ assert.equal(active.items[0].title, 'Example 1');
+ assert.equal(active.items[0].lastActivityAt, +day(23));
+ const filtered = await list('sort=activity&direction=asc&q=example+1');
+ assert.deepEqual(filtered.items.map(r => r.title), ['Example 12', 'Example 11', 'Example 10', 'Example 1']);
+ await assert.rejects(list('sort=title'), /Invalid sort field/);
+ await assert.rejects(list('direction=wrong'), /Invalid sort direction/);
+});
+
+test('project activity includes its issues, proofs, uploads and settings changes', async t => {
+ const { db, store, projectId, user } = await setup(t);
+ const day = (n: number) => new Date(Date.UTC(2025, 0, n));
+ const other = new ObjectId();
+ await db.collection('projects').updateOne({ _id: new ObjectId(projectId) }, { $set: { createdAt: day(1) } });
+ await db.collection('projects').insertOne({ ...store.scope, _id: other, name: 'Other', createdAt: day(2) });
+ await db.collection('reports').insertOne({ ...store.scope, projectId, title: 'Issue', createdAt: day(3), updatedAt: day(5) });
+ await db.collection('proofs').insertMany([
+  { ...store.scope, projectId, title: 'Earlier', createdAt: day(2), updatedAt: day(6) },
+  { ...store.scope, projectId: String(other), title: 'Later', createdAt: day(4) }
+ ]);
+ const first = async (kind: string, sort: string) => (await storageList(store, new URLSearchParams({ kind, sort }))).items[0];
+ assert.equal((await first('proof', 'created')).title, 'Later');
+ assert.equal((await first('proof', 'activity')).title, 'Earlier');
+ assert.equal((await first('project', 'created')).id, String(other));
+ assert.equal((await first('project', 'activity')).lastActivityAt, +day(6));
+ await db.collection('uploads').insertOne({ ...store.scope, projectId: String(other), createdAt: day(7), size: 123 });
+ assert.equal((await first('project', 'activity')).id, String(other));
+ await db.collection('reports').updateOne({ projectId }, { $set: { updatedAt: day(8) } });
+ assert.equal((await first('project', 'activity')).lastActivityAt, +day(8));
+ await store.updateProject(user, String(other), { visitorFeedback: true });
+ assert.equal((await first('project', 'activity')).id, String(other));
+});
+
 test('issue cleanup preserves shared images, history text and other organizations, and rejects stale previews', async t => {
  const { db, store, user, issue, preview, apply } = await setup(t);
  const first = await issue('Large'), second = await issue('Small');
