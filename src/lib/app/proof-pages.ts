@@ -23,10 +23,34 @@ export function proofUploadId(raw: string, origin: string) {
  return uploadId(parsePage(raw), origin);
 }
 
-export function normalizeProofPage(raw: string, origin: string) {
- if (!raw.endsWith('/')) return raw;
+export function normalizeProofPage(raw: string, _origin?: string) {
  const url = parsePage(raw);
- return url && !url.search && !url.hash && uploadId(url, origin) ? raw.slice(0, -1) : raw;
+ if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return raw;
+ url.hash = '';
+ if (url.pathname.length > 1 && url.pathname.endsWith('/') && !url.pathname.endsWith('//')) {
+  url.pathname = url.pathname.slice(0, -1);
+ }
+ return url.href;
+}
+
+export function proofPageVariants(raw: string): string[] {
+ const url = parsePage(raw);
+ if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return [raw];
+ url.hash = '';
+ const variants = new Set<string>([raw, url.href]);
+ if (url.pathname.length > 1 && !url.pathname.endsWith('//')) {
+  const withoutSlash = new URL(url.href);
+  if (withoutSlash.pathname.endsWith('/')) withoutSlash.pathname = withoutSlash.pathname.slice(0, -1);
+  const withSlash = new URL(withoutSlash.href);
+  withSlash.pathname += '/';
+  variants.add(withoutSlash.href);
+  variants.add(withSlash.href);
+ }
+ return [...variants];
+}
+
+export function proofPageMatches(a: string, b: string): boolean {
+ return normalizeProofPage(a) === normalizeProofPage(b);
 }
 
 export function proofPageLabel(raw: string, origin: string, labels?: Record<string, string>) {

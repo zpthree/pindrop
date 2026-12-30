@@ -60,7 +60,7 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
  instructions.setAttribute('role','status');
  const cancel=document.createElement('button');cancel.type='button';cancel.textContent='Cancel';
  pickerPanel.append(heading,instructions,cancel);
- let loadedPage='',loadedEmail='',frameReady=false,frameLoadId=0,currentLoadToken='';
+ let loadedPage='',loadedEmail='',loadedReview='',frameReady=false,frameLoadId=0,currentLoadToken='';
  let pendingOpenIssue:{issueId?:string;feedbackNumber?:number}|null=null;
  const currentPage=()=>location.href.split('#')[0];
  let draft:PagePin|undefined,positionFrame=0;
@@ -136,24 +136,76 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
  }
  const pagePinsObserver=new MutationObserver(schedulePagePins);
  let activeCapture:{id:number|null;cancelled:boolean;cancel:()=>void}|undefined;
- let reviewerEmail='';
- function readEmailHint(){
-  const prefix='#fieldnotes-email=';
-  if(!location.hash.startsWith(prefix)||location.hash.length>1000)return;
+ let reviewerEmail='',reviewToken='',reviewInvalid=false;
+ const currentReviewState=()=>reviewInvalid?'invalid':reviewToken;
+ const reviewStorageKey='fieldnotes-review:'+config.projectId;
+ const isReviewToken=(value:string)=>/^(?:p\.[a-f0-9]{24}\.\d{1,12}\.[A-Za-z0-9_-]{43}|r\.[a-f0-9]{24}\.[a-f0-9]{24}\.[A-Za-z0-9_-]{43})$/.test(value);
+ try{
+  const stored=sessionStorage.getItem(reviewStorageKey)||'';
+  if(isReviewToken(stored))reviewToken=stored;
+ }catch{}
+ function saveReviewToken(token:string){
+  reviewToken=token;
   try{
-   const value=decodeURIComponent(location.hash.slice(prefix.length)).trim().toLowerCase();
-   if(value.length<=254&&/^[^\s@<> ,;:]+@[^\s@<> ,;:]+\.[^\s@<> ,;:]+$/.test(value)){
-    reviewerEmail=value;
-    try{history.replaceState(history.state,'',location.pathname+location.search);}catch{}
-   }
+   if(token)sessionStorage.setItem(reviewStorageKey,token);
+   else sessionStorage.removeItem(reviewStorageKey);
   }catch{}
+ }
+ function readReviewHints(){
+  const startsEmail=location.hash.startsWith('#fieldnotes-email=');
+  const startsReview=location.hash.startsWith('#fieldnotes-review=');
+  if(!startsEmail&&!startsReview)return;
+  if(location.hash.length>1000){
+   if(startsReview||location.hash.includes('&review=')||location.hash.includes('&fieldnotes-review=')){
+    saveReviewToken('');
+    reviewInvalid=true;
+    try{history.replaceState(history.state,'',currentPage());}catch{}
+   }
+   return;
+  }
+  let matched=false;
+  let sawReview=false;
+  let validReview=false;
+  for(const part of location.hash.slice(1).split('&')){
+   if(!part)continue;
+   const eq=part.indexOf('=');
+   const key=eq===-1?part:part.slice(0,eq);
+   const raw=eq===-1?'':part.slice(eq+1);
+   try{
+    const value=decodeURIComponent(raw).trim();
+    if(key==='fieldnotes-email'||key==='email'){
+     const email=value.toLowerCase();
+     if(email.length<=254&&/^[^\s@<> ,;:]+@[^\s@<> ,;:]+\.[^\s@<> ,;:]+$/.test(email)){
+      reviewerEmail=email;matched=true;
+     }
+    }else if(key==='fieldnotes-review'||key==='review'){
+     sawReview=true;
+     if(isReviewToken(value)){reviewInvalid=false;saveReviewToken(value);validReview=true;matched=true;}
+    }
+   }catch{
+    if(key==='fieldnotes-review'||key==='review')sawReview=true;
+   }
+  }
+  if(sawReview&&!validReview){
+   // Preserve explicit invalid review intent and clear any previous credential so it cannot submit to the old proof or silently go public.
+   saveReviewToken('');
+   reviewInvalid=true;
+   matched=true;
+  }else if(startsEmail&&matched&&!sawReview){
+   // An email-only link (e.g. from an issue detail page) leaves any previous proof review context.
+   reviewInvalid=false;
+   if(reviewToken)saveReviewToken('');
+  }
+  if(matched){
+   try{history.replaceState(history.state,'',currentPage());}catch{}
+  }
  }
  function scrubIssueEmail(item:NonNullable<typeof issue>){
   if(!item.email||host.hidden)return;
   const {email:_email,...clean}=item;
-  try{history.replaceState(history.state,'',location.pathname+location.search+'#fieldnotes-pin='+encodeURIComponent(JSON.stringify(clean)));}catch{}
+  try{history.replaceState(history.state,'',currentPage()+'#fieldnotes-pin='+encodeURIComponent(JSON.stringify(clean)));}catch{}
  }
- readEmailHint();
+ readReviewHints();
  let issue=readLocation(location.hash),issueTarget:Element|null=null,locateTimer=0;
  if(issue?.email){reviewerEmail=issue.email;scrubIssueEmail(issue);}
  // Only a matching request from the inbox can start a review. The widget has
@@ -254,16 +306,18 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
  function hideForm(){pendingOpenIssue=null;pageChanges.disconnect();frame.inert=draftPin.hidden=true;drawer.classList.remove('open');}
  function close(){hideForm();button.setAttribute('aria-expanded','false');button.focus();}
  function ensureFrameLoaded(){
-  if(loadedPage!==currentPage()||loadedEmail!==reviewerEmail){
+  const reviewState=currentReviewState();
+  if(loadedPage!==currentPage()||loadedEmail!==reviewerEmail||loadedReview!==reviewState){
    draft=undefined;pagePinsVisible=false;clearPagePins();frameReady=false;
    const loadToken=String(++frameLoadId);currentLoadToken=loadToken;
    const url=new URL('/feedback/'+config.projectId,config.portal);
    url.searchParams.set('page',currentPage());url.searchParams.set('embed','1');url.searchParams.set('load',loadToken);
    if(config.environment)url.searchParams.set('environment',config.environment);
    if(reviewerEmail)url.searchParams.set('email',reviewerEmail);
+   if(reviewState)url.searchParams.set('proof',reviewState);
    const devices=navigator.mediaDevices as CaptureDevices|undefined;
    if(window===window.top&&typeof devices?.getDisplayMedia==='function'&&typeof devices.setCaptureHandleConfig==='function')url.searchParams.set('capture','1');
-   frame.src=url.href;loadedPage=currentPage();loadedEmail=reviewerEmail;
+   frame.src=url.href;loadedPage=currentPage();loadedEmail=reviewerEmail;loadedReview=reviewState;
   }
  }
  function openWidgetIssue(target:{issueId?:string;feedbackNumber?:number}){
@@ -313,7 +367,18 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
  window.addEventListener('blur',()=>{cursorPin.hidden=true;});
  window.addEventListener('scroll',positionDraft,{capture:true,passive:true});
  window.addEventListener('resize',positionDraft);
- window.addEventListener('hashchange',()=>{readEmailHint();readIssue();});
+ window.addEventListener('hashchange',()=>{
+  readReviewHints();
+  readIssue();
+  if(loadedPage&&(currentReviewState()!==loadedReview||reviewerEmail!==loadedEmail)){
+   if(!frame.inert&&!(activeCapture&&!activeCapture.cancelled)){
+    draft=undefined;draftPin.hidden=true;pageChanges.disconnect();
+    ensureFrameLoaded();
+   }else{
+    loadedPage='';
+   }
+  }
+ });
  window.addEventListener('scroll',positionIssue,{capture:true,passive:true});
  window.addEventListener('resize',positionIssue);
  window.addEventListener('scroll',schedulePagePins,{capture:true,passive:true});
@@ -344,7 +409,8 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
   }
   if(frame.inert)return;
   if(event.data?.type==='fieldnotes-check-page'){
-   frame.contentWindow?.postMessage({type:'fieldnotes-page-result',id:event.data.id,current:currentPage()===loadedPage},config.portal);
+   const loadMatches=!currentLoadToken||event.data.load===currentLoadToken;
+   frame.contentWindow?.postMessage({type:'fieldnotes-page-result',id:event.data.id,current:loadMatches&&currentPage()===loadedPage&&currentReviewState()===loadedReview},config.portal);
    return;
   }
   if(event.data?.type==='fieldnotes-cancel-capture'){
@@ -384,11 +450,26 @@ function mountVisitorWidget(config:WidgetConfig&{workspaceCSS:string},selectElem
      ?(mode==='pin'?'Tab sharing was declined or blocked. Try again or submit the issue without a screenshot.':'Tab sharing was declined or blocked. Try again.')
      :(error as Error).message;
     if(!request.cancelled)reply({type:'fieldnotes-capture-result',error:message});
-   }finally{activeCapture=undefined;}
+   }finally{
+    activeCapture=undefined;
+    if(!frame.inert&&(loadedPage!==currentPage()||loadedReview!==currentReviewState()||loadedEmail!==reviewerEmail)){
+     draft=undefined;draftPin.hidden=true;pageChanges.disconnect();
+     ensureFrameLoaded();
+    }
+   }
    return;
   }
   if(activeCapture&&!activeCapture.cancelled)return;
   if(event.data?.type==='fieldnotes-close')close();
+  if(event.data?.type==='fieldnotes-clear-review'){
+   if((currentLoadToken&&event.data.load!==currentLoadToken)||loadedReview!==currentReviewState())return;
+   reviewInvalid=false;
+   saveReviewToken('');
+   draft=undefined;draftPin.hidden=true;pageChanges.disconnect();
+   loadedReview='__cleared__';
+   ensureFrameLoaded();
+   return;
+  }
   if(event.data?.type==='fieldnotes-clear-pin'){draft=undefined;draftPin.hidden=true;pageChanges.disconnect();}
   if(event.data?.type==='fieldnotes-clear-selected-pin'){
    clearSelectedPin();

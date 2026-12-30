@@ -19,8 +19,9 @@ import { isDuplicateKey, retryUpsert } from './mongo.js';
 import { Organizations, ORIGINAL_ORG } from './organizations.js';
 import { normalizeEmail, Problem, textInput, canonicalPage, strictOrigin, pinInput, pdfPinInput, filePinInput, requireAdmin, reportFilter, searchPattern, isStatus, dueDateInput, visitorEnvironment, apiKeyScopesInput, apiKeyExpiry, optionalExternalUrl, metadataInput, feedbackViewInput, type ApiKeyScope, type FeedbackView } from './policy.js';
 import { proofFileHistory, indexProofRevisions, type ProofFileRevision, type FileScreenshotSource } from '../file-feedback.js';
+import { proofPageMatches, proofPageVariants } from '../app/proof-pages.js';
 import { classifyFile } from '../files/registry.js';
-import { randomBytes, randomInt, createHash, createHmac } from 'node:crypto';
+import { randomBytes, randomInt, createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { type Db, type Document, ObjectId } from 'mongodb';
 import { checkRecapture, currentScreenshot, screenshotInput } from './screenshots.js';
 
@@ -90,6 +91,14 @@ export function reviewUploadId(page:string){
 }
 function normalizeProofPage(page:string){
  return reviewUploadId(page)&&!new URL(page).search?page.replace(/\/$/,''):page;
+}
+function httpPageOrigin(pageOrOrigin:string):string|null{
+ try{
+  const url=new URL(pageOrOrigin);
+  return url.protocol==='http:'||url.protocol==='https:'?url.origin:null;
+ }catch{
+  return null;
+ }
 }
 function commentText(value:unknown){
  if(typeof value!=='string'||!value.trim()||value.length>5000)throw new Problem(400,'Invalid comment');
@@ -188,6 +197,7 @@ export class Store {
    this.db.collection('reports').createIndex({projectId:1,externalId:1},{unique:true,partialFilterExpression:{externalId:{$type:'string'}}}),
    this.db.collection('reports').createIndex({projectId:1,clientMutationId:1},{unique:true,partialFilterExpression:{clientMutationId:{$type:'string'}}}),
    this.db.collection('reports').createIndex({organizationId:1,proofId:1,status:1}),
+   this.db.collection('reports').createIndex({organizationId:1,projectId:1,proofId:1,page:1,createdAt:-1,_id:-1}),
    this.db.collection('proofs').createIndex({organizationId:1,requiredApproverIds:1}),
    this.db.collection('proofComments').createIndex({organizationId:1,projectId:1,authorId:1},{partialFilterExpression:{deletedAt:null}}),
    this.db.collection('proofs').createIndex({organizationId:1,createdAt:-1,_id:-1}),
@@ -397,10 +407,57 @@ export class Store {
   if(!counter)throw new Error('Could not assign issue number');
   return counter.value;
  }
- private codeHash(email:string,code:string) {
+ private authSecret(){
   const pepper=process.env.AUTH_CODE_SECRET||'';
   if(Buffer.byteLength(pepper)<32)throw new Error('AUTH_CODE_SECRET must contain at least 32 bytes');
-  return createHmac('sha256',pepper).update(JSON.stringify([email,code])).digest('hex');
+  return pepper;
+ }
+ private codeHash(email:string,code:string) {
+  return createHmac('sha256',this.authSecret()).update(JSON.stringify([email,code])).digest('hex');
+ }
+ signProofLinkToken(projectId:string,proofId:string,pageOrOrigin:string,ttlSeconds=7*86400):string|null{
+  const origin=httpPageOrigin(pageOrOrigin);
+  if(!origin)return null;
+  const exp=String(Math.floor(Date.now()/1000)+ttlSeconds);
+  const sig=createHmac('sha256',this.authSecret())
+   .update(JSON.stringify(['proof-link',this.organizationId,projectId,proofId,exp,origin]))
+   .digest('base64url');
+  return `p.${proofId}.${exp}.${sig}`;
+ }
+ private verifyProofLinkToken(projectId:string,pageOrOrigin:string,token:string):string|null{
+  const origin=httpPageOrigin(pageOrOrigin);
+  if(!origin)return null;
+  const match=/^p\.([a-f0-9]{24})\.(\d{1,12})\.([A-Za-z0-9_-]{43})$/.exec(token);
+  if(!match)return null;
+  const [,proofId,exp,sig]=match;
+  if(Number(exp)<=Math.floor(Date.now()/1000))return null;
+  const expected=createHmac('sha256',this.authSecret())
+   .update(JSON.stringify(['proof-link',this.organizationId,projectId,proofId,exp,origin]))
+   .digest('base64url');
+  const sigBuf=Buffer.from(sig),expBuf=Buffer.from(expected);
+  if(sigBuf.length!==expBuf.length||!timingSafeEqual(sigBuf,expBuf))return null;
+  return proofId;
+ }
+ signReviewWidgetToken(projectId:string,invitationId:string,proofId:string,pageOrOrigin:string):string|null{
+  const origin=httpPageOrigin(pageOrOrigin);
+  if(!origin)return null;
+  const sig=createHmac('sha256',this.authSecret())
+   .update(JSON.stringify(['review-widget',this.organizationId,projectId,invitationId,proofId,origin]))
+   .digest('base64url');
+  return `r.${invitationId}.${proofId}.${sig}`;
+ }
+ private verifyReviewWidgetToken(projectId:string,pageOrOrigin:string,token:string):{invitationId:string;proofId:string}|null{
+  const origin=httpPageOrigin(pageOrOrigin);
+  if(!origin)return null;
+  const match=/^r\.([a-f0-9]{24})\.([a-f0-9]{24})\.([A-Za-z0-9_-]{43})$/.exec(token);
+  if(!match)return null;
+  const [,invitationId,proofId,sig]=match;
+  const expected=createHmac('sha256',this.authSecret())
+   .update(JSON.stringify(['review-widget',this.organizationId,projectId,invitationId,proofId,origin]))
+   .digest('base64url');
+  const sigBuf=Buffer.from(sig),expBuf=Buffer.from(expected);
+  if(sigBuf.length!==expBuf.length||!timingSafeEqual(sigBuf,expBuf))return null;
+  return {invitationId,proofId};
  }
  async issueChallenge(input:string) {
   const email=normalizeEmail(input),token=secret(),code=randomInt(0,1000000).toString().padStart(6,'0');
@@ -681,7 +738,7 @@ export class Store {
    const id=reviewUploadId(page);
    return id?fileLabels[id]:page;
   });
-  return {...invitation,proofId:String(proofId),proofNumber,title,projectName:project.name as string,visitorFeedback:project.visitorFeedback===true,pages,pageLabels,recipients,notes,uploadedFiles:fileCount>0,filesOnly};
+  return {...invitation,projectId,proofId:String(proofId),proofNumber,title,projectName:project.name as string,visitorFeedback:project.visitorFeedback===true,pages,pageLabels,recipients,notes,uploadedFiles:fileCount>0,filesOnly};
  }
  async recordReviewDelivery(id:string,email:string,status:'sent'|'captured'|'failed'){
   await this.db.collection('invitations').updateOne({...this.scope,_id:oid(id)},{$push:{deliveries:{email,status,at:new Date()}}} as any);
@@ -748,7 +805,7 @@ export class Store {
   const page=new RegExp('^'+prefix+'/'+(origin===portal?'(?!(?:issues|inbox|files)(?:/|\\?|$))':''));
   return {
    organizationId:project.organizationId,projectId,page,fileFeedback:{$exists:false},
-   apiSubmitted:{$ne:true},proofId:null,environment:{$nin:['api','review']},status:{$ne:'resolved'},
+   apiSubmitted:{$ne:true},privateReview:{$ne:true},proofId:null,environment:{$nin:['api','review']},status:{$ne:'resolved'},
    ...(project.shareWebsiteIssues===true?{}:{widgetPublic:true})
   };
  }
@@ -919,7 +976,7 @@ export class Store {
  async reviewProject(id:string,page:string,token:unknown){
   const invite=typeof token==='string'&&/^[A-Za-z0-9_-]{43}$/.test(token)?await this.invitation(token):null;
   if(invite?.kind!=='review'||!['guide','visitor'].includes(invite.reviewMode)||invite.projectId!==id||
-     reviewUploadId(page)||!invite.reviewPages?.includes(page)){
+     reviewUploadId(page)||!invite.reviewPages?.some((target:string)=>proofPageMatches(target,page))){
    throw new Problem(410,'This review has expired or is not available for this page.');
   }
   const project=await this.forOrganization(invite.organizationId).project(id);
@@ -952,6 +1009,40 @@ export class Store {
    pin:input.pin,environment,screenshot:input.screenshot,screenshotPin:input.screenshotPin,viewport:input.viewport,
    separateIssue:input.separateIssue
   });
+ }
+ async submitWidgetProofFeedback(id:string,input:any){
+  const project=await this.visitorProject(id),page=canonicalPage(input.page);
+  if(reviewUploadId(page))throw new Problem(400,'Invalid visitor page');
+  const rawEmail=input.email;
+  const hasEmail=rawEmail!==undefined&&rawEmail!==null&&(typeof rawEmail!=='string'||rawEmail.trim().length>0);
+  if(!hasEmail&&project.requireVisitorEmail===true)throw new Problem(400,'Email is required');
+  const email=hasEmail?normalizeEmail(rawEmail):null;
+  const publicAuthorName=textInput(input.name??'','name',80,0)||'Guest';
+  const title=textInput(input.title,'title',200),description=textInput(input.description??'','description',10000,0);
+  const environment=visitorEnvironment(input.environment);
+  const store=this.forOrganization(project.organizationId);
+  const resolved=await store.resolveWidgetProofContext(id,page,input.proofToken);
+  if(!resolved)throw new Problem(410,'This proof is no longer open for review.');
+  const {proof,invitationId}=resolved;
+  const author=()=>email?store.visitorUser(email,input.name):store.anonymousVisitorUser(input.name);
+  if(!store.hasVisualFeedback(input)){
+   const proofId=String(proof._id);
+   const body=store.formatProofFeedbackComment(title,description,page,proof);
+   const comment=await store.addProofComment(author,proofId,body,{
+    action:input.requireChanges===true?'require_changes':undefined,
+    allowGuestAction:true,
+    unverifiedAuthor:true,
+    requireActiveProof:true,
+    requirePage:page,
+    requireInvitationId:invitationId
+   });
+   return {kind:'proof_comment',proofId,comment};
+  }
+  return store.createReport(author,{
+   projectId:id,page,proofId:String(proof._id),
+   title,description,widgetPublic:false,publicAuthorName,
+   pin:input.pin,environment,screenshot:input.screenshot,screenshotPin:input.screenshotPin,viewport:input.viewport
+  },{privateReview:true,requireProofPage:page,requireInvitationId:invitationId});
  }
  async portalExtensionCode(user:User,projectId:string) {
   if(user.guest||!await this.organizations.role(this.organizationId,user.email))throw new Problem(403,'Workspace sign-in required');
@@ -1427,7 +1518,7 @@ export class Store {
   const saved=await this.updateScreenshot(creator,id,input,'mcp');
   return 'created' in saved?saved:{...saved,created:true};
  }
- async createReport(user:User|(()=>Promise<User>),input:any) {
+ async createReport(user:User|(()=>Promise<User>),input:any,internal?:{privateReview?:boolean;requireProofPage?:string;requireInvitationId?:string}) {
   const projectId=textInput(input.projectId,'project ID',24);await this.project(projectId);
   let fileFeedback:Record<string,unknown>|undefined;
   let page:string;
@@ -1491,18 +1582,42 @@ export class Store {
   const {screenshot,...capture}=screenshotInput(fileShotInput,report.pdfPin);
   Object.assign(report,capture);
   report.visitorSubmitted=typeof user==='function';
-  if(report.visitorSubmitted&&input.widgetPublic===true)report.widgetPublic=true;
+  if(internal?.privateReview===true)report.privateReview=true;
+  if(report.visitorSubmitted&&input.widgetPublic===true&&!proofId&&!report.privateReview)report.widgetPublic=true;
   if(report.visitorSubmitted&&typeof input.publicAuthorName==='string'&&input.publicAuthorName)report.publicAuthorName=input.publicAuthorName;
   if(typeof user==='function')user=await user();
   report.reporterId=String(user._id);
   report.feedbackNumber=await this.nextFeedbackNumber(projectId,page);
+  const widgetBound=Boolean(proofId&&typeof internal?.requireProofPage==='string');
   try{
    await this.withScreenshot(screenshot,async screenshot=>{
-    await this.db.collection('reports').insertOne({...report,...(clientMutationId?{clientMutationId}:{}),...(screenshot?{screenshot}:{})});
-    if(proofId&&await this.isProofResolved(proofId)){
-     // A proof may have closed after the lookup but before insertion.
-     const undo=await this.db.collection('reports').deleteOne({...this.scope,_id:report._id,proofId,status:'open',stateVersion:{$exists:false}});
-     if(undo.deletedCount)throw resolvedProofLinkError();
+    await this.db.collection('reports').insertOne({
+     ...report,
+     ...(widgetBound?{pendingValidation:true}:{}),
+     ...(clientMutationId?{clientMutationId}:{}),
+     ...(screenshot?{screenshot}:{})
+    });
+    if(proofId){
+     if(widgetBound){
+      let finalized=false;
+      try{
+       const stillValid=await this.isProofTargetActive(proofId,projectId,internal!.requireProofPage!,internal?.requireInvitationId);
+       if(!stillValid)throw new Problem(410,'This proof is no longer open for review.','PROOF_RESOLVED');
+       await this.db.collection('reports').updateOne(
+        {...this.scope,_id:report._id,pendingValidation:true},
+        {$unset:{pendingValidation:''}}
+       );
+       finalized=true;
+      }finally{
+       if(!finalized){
+        await this.db.collection('reports').deleteOne({...this.scope,_id:report._id,pendingValidation:true});
+       }
+      }
+     }else if(await this.isProofResolved(proofId)){
+      // A proof may have closed after the lookup but before insertion.
+      const undo=await this.db.collection('reports').deleteOne({...this.scope,_id:report._id,proofId,status:'open',stateVersion:{$exists:false}});
+      if(undo.deletedCount)throw resolvedProofLinkError();
+     }
     }
    });
   }catch(error){
@@ -1741,6 +1856,7 @@ export class Store {
  }
  async addComment(user:User|(()=>Promise<User>),id:string,body:unknown,options:{apiSubmitted?:true;unverifiedAuthor?:boolean;publicAuthorName?:string;skipMentions?:boolean;report?:Record<string,any>;replyToId?:unknown;action?:unknown;clientMutationId?:unknown}={}) {
   const text=commentText(body),report=options.report??await this.report(id);
+  if(report.pendingValidation)throw new Problem(409,'This issue is still being finalized. Try again.','ISSUE_PENDING');
   const {replyToId,action,skipMentions,report:_report,clientMutationId:mutation,...source}=options;
   const clientMutationId=mutation!=null&&mutation!==''?textInput(mutation,'clientMutationId',200):undefined;
   if(action!==undefined){
@@ -2008,10 +2124,14 @@ export class Store {
   const nextNotes=isProof&&input.notes!==undefined?textInput(input.notes,'description',2000,0):undefined;
   const editPages=isProof&&(input.pages!==undefined||input.fileLabels!==undefined);
   const hasProofId=!isProof&&input.proofId!==undefined;
+  const onlyIfUnlinked=!isProof&&input.onlyIfUnlinked===true;
   let nextProofId:string|null=null;
   if(hasProofId&&input.proofId!==null&&input.proofId!==''){
    if(typeof input.proofId!=='string')throw new Problem(400,'Invalid proof ID');
    nextProofId=String(oid(input.proofId));
+  }
+  if(onlyIfUnlinked&&(!hasProofId||!nextProofId)){
+   throw new Problem(400,'A proof ID is required');
   }
   const nextAssignees=await this.resolveAssigneeIds(input,false);
   const nextRequired=await this.resolveRequiredApproverIds(input,false);
@@ -2036,6 +2156,7 @@ export class Store {
   for(;;){
    const previous=await items.findOne({...this.scope,_id:itemId},{projection:{screenshot:0}});
    if(!previous)throw new Problem(404,notFound);
+   if(!isProof&&previous.pendingValidation)throw new Problem(409,'This issue is still being finalized. Try again.','ISSUE_PENDING');
    if(requestChanges&&previous.status==='resolved')throw resolvedProofChangeError();
    const prevAssignees=reportAssigneeIds(previous);
    const prevRequired=reportRequiredApproverIds(previous,prevAssignees);
@@ -2129,6 +2250,10 @@ export class Store {
      }
     }
    }
+   if(onlyIfUnlinked){
+    if(previous.proofId===nextProofId)return presentReport(previous);
+    if(previous.proofId)throw new Problem(409,'This issue is already linked to another proof. Refresh and try again.','ISSUE_ALREADY_LINKED');
+   }
    const linkId=hasProofId?nextProofId:!isProof&&reopened?previous.proofId:null;
    if(linkId){
     const target=await this.db.collection('proofs').findOne({...this.scope,_id:oid(linkId)},{projection:{projectId:1,status:1}});
@@ -2147,7 +2272,8 @@ export class Store {
    }
    const ops:Record<string,unknown>={$set:update};
    if(Object.keys(unset).length)ops.$unset=unset;
-   const result=await items.updateOne(this.workflowCasFilter(itemId,previous,isProof?['statusBeforeChangesRequired']:[]),ops);
+   const casExtra=isProof?['statusBeforeChangesRequired']:onlyIfUnlinked?['proofId']:[];
+   const result=await items.updateOne(this.workflowCasFilter(itemId,previous,casExtra),ops);
    if(!result.matchedCount)continue;
    // Standalone MongoDB cannot atomically check comments and linked issues with the write.
    // Reconcile before emitting activity, invitations or notifications.
@@ -2234,6 +2360,7 @@ export class Store {
   for(;;){
    const previous=await items.findOne({...this.scope,_id:itemId},{projection:{screenshot:0}});
    if(!previous)throw new Problem(404,notFound);
+   if(kind!=='proof'&&previous.pendingValidation)throw new Problem(409,'This issue is still being finalized. Try again.','ISSUE_PENDING');
    const prevAssignees=reportAssigneeIds(previous);
    const prevRequired=reportRequiredApproverIds(previous,prevAssignees);
    const prevApprovals=reportApprovals(previous,prevRequired);
@@ -2422,6 +2549,7 @@ export class Store {
   for(;;){
    const report=await reports.findOne(filter);
    if(!report)throw new Problem(404,'Issue not found');
+   if(report.pendingValidation)throw new Problem(409,'This issue is still being finalized. Try again.','ISSUE_PENDING');
    if(source==='mcp'&&report.fileFeedback)throw new Problem(400,'File issue screenshots must be updated from the file viewer.');
    if(externalId){
     if(report.screenshotExternalId===externalId)return {...currentScreenshot(report),created:false};
@@ -2598,6 +2726,49 @@ export class Store {
   const label=pageLabel.length>labelLimit?pageLabel.slice(0,labelLimit-1)+'…':pageLabel;
   return `Page: ${label}\n\n${body}`;
  }
+ private async activeReviewInvitationById(invitationId:string,projectId:string,proofId:string){
+  const invite=await this.db.collection('invitations').findOne({
+   ...this.scope,_id:oid(invitationId),kind:'review',projectId,proofId,revokedAt:{$exists:false},
+   $or:[{expiresAt:{$gt:new Date()}},{reviewMode:{$in:['guide','files']},expiresAt:{$type:'null'}}]
+  });
+  if(!invite||!canReviewPages(invite.reviewMode,true)||!await this.organizations.hasAccess(invite.organizationId))return null;
+  return invite;
+ }
+ private async isProofTargetActive(proofId:string,projectId:string,page:string,invitationId?:string){
+  const proof=await this.db.collection('proofs').findOne(
+   {...this.scope,_id:oid(proofId),projectId,status:{$ne:'resolved'},pages:{$in:proofPageVariants(page)}},
+   {projection:{_id:1}}
+  );
+  if(!proof)return false;
+  if(invitationId){
+   const invite=await this.activeReviewInvitationById(invitationId,projectId,proofId);
+   if(!invite||!Array.isArray(invite.reviewPages)||!invite.reviewPages.some((target:string)=>proofPageMatches(target,page)))return false;
+  }
+  return true;
+ }
+ private async resolveWidgetProofContext(projectId:string,page:string,token:unknown):Promise<{proof:Record<string,any>;invitationId?:string}|null>{
+  if(typeof token!=='string'||!token)return null;
+  const reviewAuth=this.verifyReviewWidgetToken(projectId,page,token);
+  if(reviewAuth){
+   const {invitationId,proofId}=reviewAuth;
+   const invite=await this.activeReviewInvitationById(invitationId,projectId,proofId);
+   if(!invite||!Array.isArray(invite.reviewPages)||!invite.reviewPages.some((target:string)=>proofPageMatches(target,page)))return null;
+   const proof=await this.db.collection('proofs').findOne({
+    ...this.scope,_id:oid(proofId),projectId,status:{$ne:'resolved'},pages:{$in:proofPageVariants(page)}
+   });
+   return proof?{proof,invitationId}:null;
+  }
+  const proofId=this.verifyProofLinkToken(projectId,page,token);
+  if(!proofId)return null;
+  const proof=await this.db.collection('proofs').findOne({
+   ...this.scope,_id:oid(proofId),projectId,status:{$ne:'resolved'},
+   pages:{$in:proofPageVariants(page)}
+  });
+  return proof?{proof}:null;
+ }
+ async resolveWidgetProof(projectId:string,page:string,token:unknown){
+  return (await this.resolveWidgetProofContext(projectId,page,token))?.proof??null;
+ }
  async findActiveProofForPage(projectId:string,page:string,reviewToken?:unknown){
   if(reviewToken!=null){
    if(typeof reviewToken!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(reviewToken))return null;
@@ -2610,7 +2781,7 @@ export class Store {
    return null;
   }
   return this.db.collection('proofs').findOne(
-   {...this.scope,projectId,status:{$ne:'resolved'},pages:normalizeProofPage(page)},
+   {...this.scope,projectId,status:{$ne:'resolved'},pages:{$in:proofPageVariants(page)}},
    {sort:{createdAt:-1,_id:-1}}
   );
  }
@@ -2635,8 +2806,7 @@ export class Store {
   const rawPage=params?.get('page');
   if(rawPage){
    const page=canonicalPage(rawPage);
-   const normalized=normalizeProofPage(page);
-   filter.pages=normalized;
+   filter.pages={$in:proofPageVariants(page)};
   }
   const docs=await this.db.collection('proofs').find(filter).sort({createdAt:-1,_id:-1}).limit(200).toArray();
   if(!docs.length)return [];
@@ -2704,15 +2874,60 @@ export class Store {
  async proofDetail(user:User,id:string,offset=0,limit=300,focus?:string|null){
   const thread=await this.proofActivity(id,offset,limit,focus);
   const proof=await this.proof(id);
-  const [linkedIssues,requestedChanges,mentionable,invitation]=await Promise.all([
+  const currentPages:string[]=Array.isArray(proof.pages)?proof.pages:[];
+  const activeUploadIds=new Set(currentPages.map(reviewUploadId).filter((fileId):fileId is string=>fileId!==null));
+  const activeRevisionUrls:string[]=[];
+  const seenRoots=new Set<string>();
+  for(const history of indexProofRevisions(proof.fileRevisions as ProofFileRevision[]|undefined).values()){
+   const latest=history.at(-1);
+   if(!latest||seenRoots.has(latest.rootId)||!activeUploadIds.has(latest.fileId))continue;
+   seenRoots.add(latest.rootId);
+   for(const rev of history)activeRevisionUrls.push(uploadPageUrl(rev.fileId));
+  }
+  const relatedPages=[...new Set([...currentPages,...activeRevisionUrls].flatMap(proofPageVariants))];
+  const relatedFilter={...this.scope,projectId:proof.projectId,proofId:null,page:{$in:relatedPages}};
+  const relatedLimit=200;
+  const [linkedIssues,relatedOpenRaw,relatedTotal,relatedOpenCount,requestedChanges,mentionable,invitation]=await Promise.all([
    this.db.collection('reports').find({...this.scope,proofId:id},{projection:{screenshot:0}}).sort({createdAt:-1,_id:-1}).toArray(),
+   relatedPages.length
+    ?this.db.collection('reports').find({...relatedFilter,status:{$ne:'resolved'}},{projection:{screenshot:0}})
+      .sort({createdAt:-1,_id:-1}).limit(relatedLimit).toArray()
+    :Promise.resolve([]),
+   relatedPages.length?this.db.collection('reports').countDocuments(relatedFilter):Promise.resolve(0),
+   relatedPages.length?this.db.collection('reports').countDocuments({...relatedFilter,status:{$ne:'resolved'}}):Promise.resolve(0),
    this.proofRequestedChanges(id),
    user.guest?[]:this.mentionableUsers(proof.projectId),
    proof.invitationId&&/^[a-f0-9]{24}$/.test(proof.invitationId)
     ?this.db.collection('invitations').findOne({...this.scope,_id:oid(proof.invitationId)},{projection:{expiresAt:1,revokedAt:1,rules:1}})
     :Promise.resolve(null)
   ]);
+  const openIds=relatedOpenRaw.map(r=>r._id);
+  const remainingSlots=Math.max(0,relatedLimit-relatedOpenRaw.length);
+  const relatedDoneRaw=relatedPages.length&&remainingSlots>0
+   ?await this.db.collection('reports').find(
+     {...relatedFilter,status:'resolved',...(openIds.length?{_id:{$nin:openIds}}:{})},
+     {projection:{screenshot:0}}
+    ).sort({createdAt:-1,_id:-1}).limit(remainingSlots).toArray()
+   :[];
   const issues=linkedIssues.map(presentReport);
+  const seenRelated=new Set<string>();
+  const relatedIssues=[...relatedOpenRaw,...relatedDoneRaw].filter(doc=>{
+   const key=String(doc._id);
+   if(seenRelated.has(key))return false;
+   seenRelated.add(key);
+   return true;
+  }).map(presentReport);
+  const proofLinkTokens:Record<string,string>={};
+  if(!user.guest&&proof.status!=='resolved'){
+   for(const target of currentPages){
+    if(reviewUploadId(target))continue;
+    const origin=httpPageOrigin(target);
+    if(origin&&!Object.hasOwn(proofLinkTokens,origin)){
+     const token=this.signProofLinkToken(proof.projectId,id,origin);
+     if(token)proofLinkTokens[origin]=token;
+    }
+   }
+  }
   return {
    proof:{
     ...proof,
@@ -2721,6 +2936,9 @@ export class Store {
     openChangeCount:requestedChanges.filter((item:any)=>!item.changeResolvedAt).length
    },
    linkedIssues:issues,
+   relatedIssues,
+   relatedIssuesSummary:{total:relatedTotal,open:relatedOpenCount,truncated:relatedTotal>relatedIssues.length},
+   proofLinkTokens,
    ...thread,
    requestedChanges,
    mentionable,
@@ -2828,9 +3046,12 @@ export class Store {
  async setProofApproval(user:User,id:string,approved:unknown){
   return this.applyApproval('proof',user,id,approved);
  }
- async addProofComment(author:User|(()=>Promise<User>),id:string,body:unknown,options:{replyToId?:unknown;action?:unknown;allowGuestAction?:boolean;unverifiedAuthor?:boolean}={}){
+ async addProofComment(author:User|(()=>Promise<User>),id:string,body:unknown,options:{replyToId?:unknown;action?:unknown;allowGuestAction?:boolean;unverifiedAuthor?:boolean;requireActiveProof?:boolean;requirePage?:string;requireInvitationId?:string}={}){
   const text=commentText(body),proof=await this.proof(id);
-  const {replyToId,action,allowGuestAction,...source}=options;
+  const {replyToId,action,allowGuestAction,requireActiveProof,requirePage,requireInvitationId,...source}=options;
+  if(requireActiveProof&&(proof.status==='resolved'||(requirePage&&!proof.pages?.some((target:string)=>proofPageMatches(target,requirePage))))){
+   throw new Problem(410,'This proof is no longer open for review.','PROOF_RESOLVED');
+  }
   if(action==='require_changes'&&proof.status==='resolved')throw resolvedProofChangeError();
   if(action!==undefined){
    if(action!=='require_changes'&&action!=='approve')throw new Problem(400,'Invalid comment action');
@@ -2856,6 +3077,18 @@ export class Store {
   const changeFields=action==='require_changes'?{changeRequired:true,changeResolvedAt:null,changeResolvedBy:null}:{};
   const comment={...this.scope,_id:new ObjectId(),proofId:id,authorId:String(user._id),body:text,mentions,createdAt:now,...changeFields,...source,...thread};
   await this.db.collection('proofComments').insertOne({...comment,projectId:proof.projectId});
+  if(requireActiveProof){
+   let validated=false;
+   try{
+    const stillOpen=requirePage
+     ?await this.isProofTargetActive(id,proof.projectId,requirePage,requireInvitationId)
+     :!(await this.isProofResolved(id));
+    if(!stillOpen)throw new Problem(410,'This proof is no longer open for review.','PROOF_RESOLVED');
+    validated=true;
+   }finally{
+    if(!validated)await this.db.collection('proofComments').deleteOne({...this.scope,_id:comment._id});
+   }
+  }
   if(action){
    try{
     if(action==='approve')await this.setProofApproval(user,id,true);

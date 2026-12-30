@@ -16,6 +16,7 @@
  import { createFormAction } from '#lib/app/action.ts';
  import CommentComposer from '#lib/app/CommentComposer.svelte';
  import LinkedIssues from '#lib/app/LinkedIssues.svelte';
+ import RelatedIssues from '#lib/app/RelatedIssues.svelte';
  import RequestedChanges from '#lib/app/RequestedChanges.svelte';
  import FormMessages from '#lib/app/FormMessages.svelte';
  import NewFeedback from '#lib/app/NewFeedback.svelte';
@@ -59,6 +60,7 @@
  let reactionBusy: Record<string, boolean> = {};
  let reactionErrors: Record<string, string> = {};
  const issueAction = createFormAction();
+ const relatedAction = createFormAction();
  const notesAction = createFormAction();
  const pagesAction = createFormAction();
  const action = createFormAction();
@@ -75,8 +77,16 @@
  $: histories = indexProofRevisions(selected.fileRevisions);
  $: totalProofItems = selected.pages?.length || 0;
  $: linkedIssues = (data.detail.linkedIssues || []) as Item[];
+ $: relatedIssues = (data.detail.relatedIssues || []) as Item[];
+ $: relatedSummary = data.detail.relatedIssuesSummary || {
+  total: relatedIssues.length,
+  open: relatedIssues.filter((i: Item) => i.status !== 'resolved').length,
+  truncated: false
+ };
  $: issuesByTarget = groupIssues(linkedIssues, histories, $pageUrl.origin);
+ $: relatedByTarget = groupIssues(relatedIssues, histories, $pageUrl.origin);
  $: filteredIssues = pageFilter ? issuesByTarget.get(pageFilter) || [] : linkedIssues;
+ $: filteredRelatedIssues = pageFilter ? relatedByTarget.get(pageFilter) || [] : relatedIssues;
  $: openIssuesCount = linkedIssues.filter((i: Item) => i.status !== 'resolved').length;
  $: offset = data.detail.commentOffset;
  $: limit = data.detail.commentLimit;
@@ -103,6 +113,7 @@
   replyingTo = null;
   action.clear();
   issueAction.clear();
+  relatedAction.clear();
   notesAction.clear();
   pagesAction.clear();
   editingNotes = false;
@@ -214,6 +225,32 @@
  async function toggleIssueStatus(reportId: string, done: boolean) {
   await issueAction.run(async () => {
    await api('reports/' + reportId, 'PATCH', { status: done ? 'resolved' : 'open' });
+   await Promise.all([
+    invalidate('app:proof-detail'),
+    invalidate('app:proofs'),
+    invalidate('app:workspace')
+   ]);
+  });
+ }
+
+ function proofTokenFor(target: string) {
+  const tokens = data.detail.proofLinkTokens as Record<string, string> | undefined;
+  if (!tokens) return null;
+  try {
+   return tokens[new URL(target).origin] ?? null;
+  } catch {
+   return null;
+  }
+ }
+
+ async function linkRelatedIssue(reportId: string) {
+  await relatedAction.run(async () => {
+   try {
+    await api('reports/' + reportId, 'PATCH', { proofId: selected._id, onlyIfUnlinked: true });
+   } catch (cause) {
+    await invalidate('app:proof-detail');
+    throw cause;
+   }
    await Promise.all([
     invalidate('app:proof-detail'),
     invalidate('app:proofs'),
@@ -538,7 +575,7 @@
           {@const key = normalizeProofPage(target, $pageUrl.origin)}
           {@const count = (issuesByTarget.get(key) || []).filter((i: Item) => i.status !== 'resolved').length}
           {@const activeFilter = pageFilter === key}
-          {@const targetHref = uploadId ? fileViewerUrl(uploadId, { source: 'upload', proofId: selected._id }) : reviewPageHref(target, userEmail, widgetEnabled)}
+          {@const targetHref = uploadId ? fileViewerUrl(uploadId, { source: 'upload', proofId: selected._id }) : reviewPageHref(target, userEmail, widgetEnabled, proofTokenFor(target))}
           <li class:filtered={activeFilter}>
            {#if target.startsWith('file:')}
             <PageLink url={target} />
@@ -610,6 +647,28 @@
      onAdd={() => (showNewIssue = true)}
      onClearFilter={() => (pageFilter = '')}
     />
+
+    {#if relatedSummary.total > 0 || relatedIssues.length > 0}
+     <RelatedIssues
+      items={filteredRelatedIssues}
+      totalCount={relatedSummary.total}
+      loadedCount={relatedIssues.length}
+      openTotalCount={relatedSummary.open}
+      truncated={relatedSummary.truncated}
+      filtered={Boolean(pageFilter)}
+      proofResolved={selected.status === 'resolved'}
+      {person}
+      {userById}
+      targetLabel={issueTargetLabel}
+      disabled={$relatedAction.busy}
+      error={$relatedAction.error}
+      readOnly={data.detail.guest}
+      onLink={linkRelatedIssue}
+      onClearFilter={() => (pageFilter = '')}
+     />
+    {:else if $relatedAction.error}
+     <FormMessages error={$relatedAction.error} />
+    {/if}
 
     <RequestedChanges
      items={requestedChanges}

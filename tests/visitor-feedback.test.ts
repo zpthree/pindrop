@@ -2,6 +2,7 @@ import {widgetIssuePage} from '../src/lib/issue-location.js';
 import {matchingParticipants} from '../src/lib/mentions.js';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import vm from 'node:vm';
 import {MongoMemoryServer} from 'mongodb-memory-server';
 import {MongoClient,ObjectId} from 'mongodb';
 import {spawn} from 'node:child_process';
@@ -448,8 +449,219 @@ test('website visitors can submit only to enabled projects without access to pri
   assert.equal(proofShotReport.pin,null);
   assert.equal(await store.db.collection('proofComments').countDocuments({proofId:String(proof._id)}),0);
   const proofHtml=await (await fetch(origin+'/proofs/'+proof._id,{headers:cookie})).text();
-  assert.doesNotMatch(proofHtml,/Anon proof note|Proof standalone screenshot/);
-  assert.ok(proofHtml.includes('https://website.test/proof-page#fieldnotes-email='+encodeURIComponent('admin@example.test')));
+  // Separate widget issues on the proof URL stay unattached (not linkedIssues) but show under Related issues.
+  assert.match(proofHtml,/Related issues/);
+  assert.match(proofHtml,/Anon proof note/);
+  assert.match(proofHtml,/Proof standalone screenshot/);
+  const proofDetailRes=await (await fetch(origin+'/api/proofs/'+proof._id,{headers:cookie})).json();
+  assert.equal(proofDetailRes.linkedIssues.length,0);
+  assert.deepEqual(proofDetailRes.relatedIssues.map((r:any)=>r.title).sort(),['Anon proof note','Proof standalone screenshot']);
+  assert.deepEqual(proofDetailRes.relatedIssuesSummary,{total:2,open:2,truncated:false});
+  const apiProofToken=proofDetailRes.proofLinkTokens?.['https://website.test'];
+  assert.ok(typeof apiProofToken==='string'&&apiProofToken.startsWith('p.'+proof._id+'.'));
+  const htmlTokenMatch=proofHtml.match(new RegExp('https://website\\.test/proof-page#fieldnotes-email='+encodeURIComponent('admin@example.test').replaceAll('.','\\.')+'(?:&amp;|&)review=(p\\.'+proof._id+'\\.\\d+\\.[A-Za-z0-9_-]{43})'));
+  assert.ok(htmlTokenMatch,'expected proof page link to include signed proof token');
+  const htmlProofToken=htmlTokenMatch[1];
+  // Embedded widget with the proof link token resolves the active proof (including trailing-slash redirects) and attaches visual feedback.
+  const proofWidgetForm=await (await fetch(origin+'/feedback/'+id+'?embed=1&page='+encodeURIComponent(proof.pages[0]+'/')+'&proof='+encodeURIComponent(htmlProofToken))).text();
+  assert.ok(proofWidgetForm.includes(proof.title));
+  assert.ok(proofWidgetForm.includes('Exit review mode'));
+  assert.doesNotMatch(proofWidgetForm,/public while the issue is open/);
+  // Invalid/mismatched proof context explicitly warns and requires opt-in instead of silently falling back to public submission.
+  const unrelatedWidgetForm=await (await fetch(origin+'/feedback/'+id+'?embed=1&page='+encodeURIComponent(otherPage)+'&proof='+encodeURIComponent(htmlProofToken))).text();
+  assert.ok(!unrelatedWidgetForm.includes(proof.title));
+  assert.match(unrelatedWidgetForm,/Proof review unavailable/);
+  assert.match(unrelatedWidgetForm,/Submit as public issue instead/);
+  assert.doesNotMatch(unrelatedWidgetForm,/public while the issue is open/);
+  const linkedWidgetShot=await post('proof-feedback/'+id,{
+   title:'Linked widget screenshot',page:'https://website.test/proof-page/',email:'admin@example.test',
+   proofToken:htmlProofToken,screenshot,viewport:{width:1280,height:900,scrollX:0,scrollY:0}
+  });
+  assert.equal(linkedWidgetShot.status,201);
+  assert.deepEqual(await linkedWidgetShot.json(),{ok:true});
+  const linkedWidgetReport=await store.db.collection('reports').findOne({title:'Linked widget screenshot'});
+  assert.ok(linkedWidgetReport);
+  assert.equal(linkedWidgetReport.proofId,String(proof._id));
+  assert.equal(linkedWidgetReport.privateReview,true);
+  assert.notEqual(linkedWidgetReport.widgetPublic,true);
+  assert.ok(!(await store.widgetIssues(id,proof.pages[0])).some(g=>g.issues.some(i=>i.title==='Linked widget screenshot')));
+  // Unlinking a private widget proof issue while shareWebsiteIssues is enabled must NOT expose it publicly.
+  const hadShareWebsiteIssues=(await store.project(id)).shareWebsiteIssues===true;
+  await store.updateProject(admin.user,id,{shareWebsiteIssues:true});
+  await store.updateReport(admin.user,String(linkedWidgetReport._id),{proofId:null});
+  assert.ok(!(await store.widgetIssues(id,proof.pages[0])).some(g=>g.issues.some(i=>i.title==='Linked widget screenshot')));
+  assert.equal((await fetch(origin+'/api/visitor-feedback/'+id+'/issues/'+linkedWidgetReport._id+'?origin='+encodeURIComponent(site))).status,404);
+  await store.updateReport(admin.user,String(linkedWidgetReport._id),{proofId:String(proof._id)});
+  await store.updateProject(admin.user,id,{shareWebsiteIssues:hadShareWebsiteIssues});
+  const linkedWidgetComment=await post('proof-feedback/'+id,{
+   title:'Widget proof comment',description:'Looks sharp',page:proof.pages[0],email:'admin@example.test',
+   proofToken:htmlProofToken
+  });
+  assert.equal(linkedWidgetComment.status,201);
+  assert.deepEqual(await linkedWidgetComment.json(),{ok:true,kind:'proof_comment'});
+  assert.equal(await store.db.collection('proofComments').countDocuments({proofId:String(proof._id)}),1);
+  // Submitting with a purpose-limited review widget token attaches visual issues, while the raw guide token is rejected.
+  const reviewGuide=await store.createReviewRequest(admin.user,{proofId:String(proof._id),recipients:['guest@outside.test']});
+  assert.equal((await post('proof-feedback/'+id,{title:'Raw guide token rejected',page:proof.pages[0],email:'guest@outside.test',proofToken:reviewGuide.token,pin})).status,410);
+  const reviewWidgetToken=store.signReviewWidgetToken(id,reviewGuide.id,String(proof._id),proof.pages[0])!;
+  const reviewWidgetPin=await post('proof-feedback/'+id,{
+   title:'Review guide pinned issue',page:proof.pages[0],email:'guest@outside.test',
+   proofToken:reviewWidgetToken,pin
+  });
+  assert.equal(reviewWidgetPin.status,201);
+  const reviewPinnedDoc=await store.db.collection('reports').findOne({title:'Review guide pinned issue'});
+  assert.equal(reviewPinnedDoc?.proofId,String(proof._id));
+  assert.equal(reviewPinnedDoc?.privateReview,true);
+  // Wrong page, wrong origin, or tampered token is rejected on the proof-feedback endpoint.
+  assert.equal((await post('proof-feedback/'+id,{title:'Wrong page',page:otherPage,proofToken:htmlProofToken,pin})).status,410);
+  assert.equal((await post('proof-feedback/'+id,{title:'Bad token',page:proof.pages[0],proofToken:'p.'+proof._id+'.9999999999.'+'a'.repeat(43),pin})).status,410);
+  // Execute the compiled widget script in a mock DOM to verify fragment parsing, sessionStorage, hashchange switching, and exit review mode.
+  function mountWidgetRuntime(initialHref:string,storageImpl?:{getItem(k:string):string|null;setItem(k:string,v:string):void;removeItem(k:string):void}){
+   let currentUrl=new URL(initialHref);
+   const winListeners=new Map<string,Array<(e:any)=>void>>();
+   const postedToFrame:any[]=[];
+   let frameEl:any=null;
+   let launcherBtn:any=null;
+   class MockClassList{
+    private set=new Set<string>();
+    add(...names:string[]){for(const n of names)this.set.add(n);}
+    remove(...names:string[]){for(const n of names)this.set.delete(n);}
+    toggle(name:string,force?:boolean){const on=force===undefined?!this.set.has(name):force;if(on)this.set.add(name);else this.set.delete(name);}
+   }
+   class MockEl{
+    tagName:string;id='';className='';textContent='';innerHTML='';hidden=false;inert=false;src='';type='';title='';
+    style:Record<string,string>={};attrs:Record<string,string>={};children:any[]=[];classList=new MockClassList();
+    contentWindow:any=null;onclick:any=null;
+    constructor(tag:string){
+     this.tagName=tag.toUpperCase();
+     if(this.tagName==='IFRAME'){
+      this.contentWindow={postMessage:(msg:any,targetOrigin:string)=>{postedToFrame.push({msg,targetOrigin});}};
+      frameEl=this;
+     }
+    }
+    setAttribute(k:string,v:string){this.attrs[k]=v;}
+    append(...nodes:any[]){this.children.push(...nodes);}
+    replaceChildren(...nodes:any[]){this.children=[...nodes];}
+    focus(){}
+    addEventListener(){}
+    attachShadow(){return new MockEl('shadow');}
+    getBoundingClientRect(){return {left:0,top:0,width:100,height:40,right:100,bottom:40};}
+   }
+   const locationObj={
+    get href(){return currentUrl.href;},
+    get pathname(){return currentUrl.pathname;},
+    get search(){return currentUrl.search;},
+    get hash(){return currentUrl.hash;},
+    set hash(v:string){currentUrl.hash=v;}
+   };
+   const historyObj={
+    state:null,
+    replaceState(_state:any,_title:string,next:string){currentUrl=new URL(next,currentUrl.origin);}
+   };
+   const docObj={
+    documentElement:new MockEl('html'),
+    body:new MockEl('body'),
+    getElementById:()=>null,
+    querySelector:()=>null,
+    querySelectorAll:()=>[],
+    createElement:(tag:string)=>{
+     const el=new MockEl(tag);
+     if(tag==='button'&&!launcherBtn)launcherBtn=el;
+     return el;
+    },
+    addEventListener:()=>{}
+   };
+   const winObj:any={
+    location:locationObj,history:historyObj,document:docObj,innerWidth:1280,innerHeight:900,
+    navigator:{mediaDevices:undefined},
+    addEventListener:(type:string,fn:(e:any)=>void)=>{const list=winListeners.get(type)??[];list.push(fn);winListeners.set(type,list);},
+    removeEventListener:()=>{},
+    setTimeout:()=>1,clearTimeout:()=>{},
+    requestAnimationFrame:(cb:()=>void)=>{cb();return 1;},cancelAnimationFrame:()=>{},
+    sessionStorage:storageImpl,
+    MutationObserver:class{observe(){}disconnect(){}},
+    Element:MockEl,URL,URLSearchParams,AbortController
+   };
+   winObj.window=winObj;winObj.top=winObj;
+   const ctx=vm.createContext(winObj);
+   vm.runInContext(scriptText,ctx);
+   const emit=(type:string,ev:any)=>{for(const fn of winListeners.get(type)??[])fn(ev);};
+   return {
+    get href(){return currentUrl.href;},
+    get frame(){return frameEl;},
+    get launcher(){return launcherBtn;},
+    postedToFrame,
+    setHashAndEmit(nextHash:string){currentUrl.hash=nextHash;emit('hashchange',{});},
+    sendFrameMessage(data:any){emit('message',{origin,source:frameEl.contentWindow,data});}
+   };
+  }
+  const storeMap=new Map<string,string>();
+  const mockStorage={
+   getItem:(k:string)=>storeMap.get(k)??null,
+   setItem:(k:string,v:string)=>{storeMap.set(k,v);},
+   removeItem:(k:string)=>{storeMap.delete(k);}
+  };
+  const proof2=await store.createProof(admin.user,{projectId:id,title:'Second proof on same page',pages:[proof.pages[0]]});
+  const proof2Token=store.signProofLinkToken(id,String(proof2._id),proof.pages[0])!;
+  // 1. Initial load parses email + proof token, scrubs fragment, persists to sessionStorage, and loads iframe with ?proof=.
+  const w1=mountWidgetRuntime(proof.pages[0]+'#fieldnotes-email='+encodeURIComponent('admin@example.test')+'&review='+encodeURIComponent(htmlProofToken),mockStorage);
+  assert.equal(w1.href,proof.pages[0]);
+  assert.equal(storeMap.get('fieldnotes-review:'+id),htmlProofToken);
+  w1.launcher.onclick();
+  const loaded1=new URL(w1.frame.src);
+  const load1=loaded1.searchParams.get('load');
+  assert.equal(loaded1.searchParams.get('proof'),htmlProofToken);
+  assert.equal(loaded1.searchParams.get('email'),'admin@example.test');
+  // 2. Switching to another proof on the same page via hashchange immediately reloads the open iframe.
+  w1.setHashAndEmit('#fieldnotes-email='+encodeURIComponent('admin@example.test')+'&review='+encodeURIComponent(proof2Token));
+  assert.equal(w1.href,proof.pages[0]);
+  const loaded2=new URL(w1.frame.src);
+  const load2=loaded2.searchParams.get('load');
+  assert.notEqual(load2,load1);
+  assert.equal(loaded2.searchParams.get('proof'),proof2Token);
+  assert.equal(storeMap.get('fieldnotes-review:'+id),proof2Token);
+  // 3. Stale iframe load tokens fail fieldnotes-check-page and are ignored on fieldnotes-clear-review; current load succeeds.
+  w1.sendFrameMessage({type:'fieldnotes-check-page',id:6,load:load1});
+  assert.deepEqual({...w1.postedToFrame.at(-1)?.msg},{type:'fieldnotes-page-result',id:6,current:false});
+  w1.sendFrameMessage({type:'fieldnotes-clear-review',load:load1});
+  assert.equal(storeMap.get('fieldnotes-review:'+id),proof2Token);
+  w1.sendFrameMessage({type:'fieldnotes-check-page',id:7,load:load2});
+  assert.deepEqual({...w1.postedToFrame.at(-1)?.msg},{type:'fieldnotes-page-result',id:7,current:true});
+  w1.sendFrameMessage({type:'fieldnotes-clear-review',load:load2});
+  assert.equal(storeMap.has('fieldnotes-review:'+id),false);
+  assert.equal(new URL(w1.frame.src).searchParams.get('proof'),null);
+  // 4. Reload restores token from sessionStorage, and an email-only hash clears prior proof context.
+  storeMap.set('fieldnotes-review:'+id,reviewWidgetToken);
+  const w2=mountWidgetRuntime(proof.pages[0],mockStorage);
+  w2.launcher.onclick();
+  assert.equal(new URL(w2.frame.src).searchParams.get('proof'),reviewWidgetToken);
+  w2.setHashAndEmit('#fieldnotes-email='+encodeURIComponent('admin@example.test'));
+  assert.equal(storeMap.has('fieldnotes-review:'+id),false);
+  assert.equal(new URL(w2.frame.src).searchParams.get('proof'),null);
+  // 5. Malformed/truncated review links clear any prior credential and load ?proof=invalid instead of silently opening the public form.
+  storeMap.set('fieldnotes-review:'+id,reviewWidgetToken);
+  const wMalformed=mountWidgetRuntime(proof.pages[0]+'#fieldnotes-email='+encodeURIComponent('admin@example.test')+'&review=truncated',mockStorage);
+  assert.equal(storeMap.has('fieldnotes-review:'+id),false);
+  wMalformed.launcher.onclick();
+  assert.equal(new URL(wMalformed.frame.src).searchParams.get('proof'),'invalid');
+  const wFreshMalformed=mountWidgetRuntime(proof.pages[0]+'?#fieldnotes-review=truncated',mockStorage);
+  assert.equal(wFreshMalformed.href,proof.pages[0]+'?');
+  wFreshMalformed.launcher.onclick();
+  assert.equal(new URL(wFreshMalformed.frame.src).searchParams.get('proof'),'invalid');
+  // Oversized combined #fieldnotes-email=...&review=... also clears prior credentials and loads ?proof=invalid.
+  storeMap.set('fieldnotes-review:'+id,reviewWidgetToken);
+  const wOversized=mountWidgetRuntime(proof.pages[0]+'#fieldnotes-email='+encodeURIComponent('admin@example.test')+'&review='+'x'.repeat(1100),mockStorage);
+  assert.equal(storeMap.has('fieldnotes-review:'+id),false);
+  assert.equal(wOversized.href,proof.pages[0]);
+  wOversized.launcher.onclick();
+  assert.equal(new URL(wOversized.frame.src).searchParams.get('proof'),'invalid');
+  // 6. Disabled/throwing sessionStorage still works in-memory.
+  const throwingStorage={getItem(){throw new Error('blocked');},setItem(){throw new Error('blocked');},removeItem(){throw new Error('blocked');}};
+  const w3=mountWidgetRuntime(proof.pages[0]+'#fieldnotes-review='+encodeURIComponent(htmlProofToken),throwingStorage);
+  assert.equal(w3.href,proof.pages[0]);
+  w3.launcher.onclick();
+  assert.equal(new URL(w3.frame.src).searchParams.get('proof'),htmlProofToken);
+  await store.db.collection('rates').deleteMany({});
   await addTeammate(store,'nonadmin@example.test');
   const nonAdmin=(await store.consumeLogin(await store.issueLogin('nonadmin@example.test'),'nonadmin@example.test'))!;
   assert.equal((await post('projects/'+id,{requireVisitorEmail:true},{Cookie:'feedback_session='+nonAdmin.token},'PATCH')).status,403);
