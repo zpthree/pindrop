@@ -93,3 +93,8 @@ export function issueFilterQuery(filters: IssueFilters): URLSearchParams {
 export function guestRenameLabel(user?: { name?: string } | null): string {
  return user?.name && user.name !== 'Guest' ? 'Edit name' : 'Set name';
 }
+
+export function unverifiedEmailLabel(user?: { guest?: boolean; hasContactEmail?: boolean } | null): string | null {
+ if (user && !user.guest) return null;
+ return user?.hasContactEmail === false ? 'No email provided' : 'Email unverified';
+}

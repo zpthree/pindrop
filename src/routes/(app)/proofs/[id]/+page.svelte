@@ -11,7 +11,8 @@
   proofResolveBlockReason,
   reportApprovals,
   requiredApproverIds,
-  statusLabels
+  statusLabels,
+  unverifiedEmailLabel
  } from '#lib/app/feedback.ts';
  import { createFormAction } from '#lib/app/action.ts';
  import CommentComposer from '#lib/app/CommentComposer.svelte';
@@ -718,7 +719,7 @@
          {#if c.replyToId && c.replyToId !== c.parentId && authors.has(c.replyToId)}
           <a class="muted" href={'#comment-' + c.replyToId}>to {person(authors.get(c.replyToId)!)}</a>
          {/if}
-         <small>{#if c.unverifiedAuthor}{userById(c.authorId)?.hasContactEmail === false ? 'No email provided' : 'Email unverified'} · {/if}<time datetime={c.createdAt}>{formatDate(c.createdAt)}</time>{#if c.editedAt} · edited{/if}</small>
+         <small>{#if c.unverifiedAuthor && unverifiedEmailLabel(userById(c.authorId))}{unverifiedEmailLabel(userById(c.authorId))} · {/if}<time datetime={c.createdAt}>{formatDate(c.createdAt)}</time>{#if c.editedAt} · edited{/if}</small>
          {#if !c.kind && c.changeRequired}
           <span class="change-pill" class:done={Boolean(c.changeResolvedAt)}>
            {c.changeResolvedAt ? 'Addressed' : 'Changes required'}

@@ -1,6 +1,6 @@
 <script lang="ts">
  import { useConfirmation } from '#lib/app/ConfirmationDialog.svelte';
- import { type CommentAction, assigneeIds, formatDate, formatDueDate, guestRenameLabel, pendingApproverIds, projectName, reportApprovals, requiredApproverIds, resolveBlockReason as resolveBlocker, statusLabels } from '#lib/app/feedback.ts';
+ import { type CommentAction, assigneeIds, formatDate, formatDueDate, guestRenameLabel, pendingApproverIds, projectName, reportApprovals, requiredApproverIds, resolveBlockReason as resolveBlocker, statusLabels, unverifiedEmailLabel } from '#lib/app/feedback.ts';
  import { createFormAction } from '#lib/app/action.ts';
  import AgentInstructions from '#lib/app/AgentInstructions.svelte';
  import CommentComposer from '#lib/app/CommentComposer.svelte';
@@ -370,7 +370,7 @@
         {guestRenameLabel(reporter)}
        </button>
       {/if}
-      {#if selected.visitorSubmitted} · {reporter?.hasContactEmail === false ? 'No email provided' : 'Email unverified'}{/if}
+      {#if selected.visitorSubmitted && unverifiedEmailLabel(reporter)} · {unverifiedEmailLabel(reporter)}{/if}
       {#if selected.apiSubmitted} · Via API{/if}
       {#if selected.source} · {selected.source}{/if}
       {#if selected.externalId} · <code>{selected.externalId}</code>{/if}
@@ -594,7 +594,7 @@
         {#if c.replyToId && c.replyToId !== c.parentId && authors.has(c.replyToId)}
          <a class="muted" href={'#comment-' + c.replyToId}>to {person(authors.get(c.replyToId)!)}</a>
         {/if}
-        <small>{#if c.apiSubmitted}Via API · {/if}{#if c.unverifiedAuthor}{userById(c.authorId)?.hasContactEmail === false ? 'No email provided' : 'Email unverified'} · {/if}<time datetime={c.createdAt}>{formatDate(c.createdAt)}</time>{#if c.editedAt} · edited{/if}</small>
+        <small>{#if c.apiSubmitted}Via API · {/if}{#if c.unverifiedAuthor && unverifiedEmailLabel(userById(c.authorId))}{unverifiedEmailLabel(userById(c.authorId))} · {/if}<time datetime={c.createdAt}>{formatDate(c.createdAt)}</time>{#if c.editedAt} · edited{/if}</small>
         {#if !c.kind}
          <div class="comment-actions">
           <CommentReactions

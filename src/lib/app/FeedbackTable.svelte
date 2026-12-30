@@ -1,7 +1,7 @@
 <script lang="ts">
  import TableRegion from './TableRegion.svelte';
  import StatusBadge from './StatusBadge.svelte';
- import { assigneeIds, formatDate, formatDueDate, projectName, reportApprovals, requiredApproverIds, type Project } from './feedback.ts';
+ import { assigneeIds, formatDate, formatDueDate, projectName, reportApprovals, requiredApproverIds, unverifiedEmailLabel, type Project } from './feedback.ts';
  import {goto} from '$app/navigation';
  import {issuesUrl} from './api.ts';
  import UserAvatar from '#lib/UserAvatar.svelte';
@@ -110,7 +110,7 @@
         <small class="due">Due <time datetime={report.dueDate}>{formatDueDate(report.dueDate)}</time></small>
        {/if}
        {#if report.involvement}
-        <small>{Object.entries(report.involvement).filter(([,included])=>included).map(([key])=>labels[key]).join(' · ')}{#if report.visitorSubmitted} · {reporter?.hasContactEmail === false ? 'No email provided' : 'Email unverified'}{/if}</small>
+        <small>{Object.entries(report.involvement).filter(([,included])=>included).map(([key])=>labels[key]).join(' · ')}{#if report.visitorSubmitted && unverifiedEmailLabel(reporter)} · {unverifiedEmailLabel(reporter)}{/if}</small>
        {/if}
       </th>
       <td class="report-date-cell"><time datetime={report.createdAt}>{formatDate(report.createdAt)}</time></td>
