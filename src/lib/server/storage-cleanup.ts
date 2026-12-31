@@ -7,6 +7,7 @@ import { recountStorage } from './storage.js';
 import { inventory, linkId, owner, targetOf, type Inventory, type Target } from './storage-inventory.js';
 import { withContentLock } from './storage-lock.js';
 import { drainRemovals, stageRemovals } from './storage-removals.js';
+import { abortSessionsForScope } from './chunked-uploads.js';
 import type { Store, User } from './store.js';
 
 function select(index: Inventory, target: Target) {
@@ -151,6 +152,7 @@ async function deleteRecords(store: Store, selection: Selection) {
   await db.collection('mcpGrants').deleteMany({ keyId: { $in: keys } });
   await erase('apiKeys', project);
   await erase('videoUploadTokens', project);
+  await abortSessionsForScope(db, within(project));
  }
  if (row.kind === 'proof') {
   await db.collection('reports').updateMany({ ...scope, proofId: row.id }, { $set: { proofId: null }, $inc: { stateVersion: 1 } });

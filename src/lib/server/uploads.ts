@@ -1,6 +1,11 @@
 import { withContentLock } from './storage-lock';
 import { readRasterImage } from './raster-images.js';
-import { readVideoMedia } from './video-media.js';
+import {
+ hasVideoHeaderSignature,
+ readVideoMedia,
+ readVideoMediaFromSource,
+ type ByteSource
+} from './video-media.js';
 import { checkAsset, openAsset, r2, withAsset } from './r2.js';
 import { isDuplicateKey } from './mongo.js';
 import { GridFSBucket, MongoError, ObjectId, type Document } from 'mongodb';
@@ -29,6 +34,41 @@ export function uploadType(bytes: Buffer) {
  if (image) return image.type;
  if (bytes.subarray(0, 5).toString() === '%PDF-' && bytes.subarray(-1024).includes(Buffer.from('%%EOF'))) return 'application/pdf';
  const video = readVideoMedia(bytes);
+ if (video) return video.type;
+ throw new Problem(400, 'Choose a PNG, JPEG, GIF, WebP image, PDF, or MP4, WebM, or MOV video.');
+}
+
+export function hasSupportedUploadSignature(head: Buffer): boolean {
+ if (head.length >= 8 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 &&
+     head[4] === 0x0d && head[5] === 0x0a && head[6] === 0x1a && head[7] === 0x0a) return true;
+ if (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) return true;
+ if (head.length >= 6 && (head.subarray(0, 6).toString('latin1') === 'GIF87a' || head.subarray(0, 6).toString('latin1') === 'GIF89a')) return true;
+ if (head.length >= 12 && head.subarray(0, 4).toString('latin1') === 'RIFF' && head.subarray(8, 12).toString('latin1') === 'WEBP') return true;
+ if (head.length >= 5 && head.subarray(0, 5).toString('latin1') === '%PDF-') return true;
+ return hasVideoHeaderSignature(head);
+}
+
+export async function uploadTypeFromSource(source: ByteSource): Promise<string> {
+ const head = await source.read(0, Math.min(16, source.size));
+ if (
+  (head.length >= 8 && head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4e && head[3] === 0x47 &&
+   head[4] === 0x0d && head[5] === 0x0a && head[6] === 0x1a && head[7] === 0x0a) ||
+  (head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) ||
+  (head.length >= 6 && (head.subarray(0, 6).toString('latin1') === 'GIF87a' || head.subarray(0, 6).toString('latin1') === 'GIF89a')) ||
+  (head.length >= 12 && head.subarray(0, 4).toString('latin1') === 'RIFF' && head.subarray(8, 12).toString('latin1') === 'WEBP')
+ ) {
+  const bytes = await source.read(0, source.size);
+  const image = readRasterImage(bytes, 20000, 64_000_000);
+  if (image) return image.type;
+  throw new Problem(400, 'Choose a PNG, JPEG, GIF, WebP image, PDF, or MP4, WebM, or MOV video.');
+ }
+ if (head.length >= 5 && head.subarray(0, 5).toString('latin1') === '%PDF-') {
+  const tailLen = Math.min(1024, source.size);
+  const tail = await source.read(source.size - tailLen, tailLen);
+  if (tail.includes(Buffer.from('%%EOF'))) return 'application/pdf';
+  throw new Problem(400, 'Choose a PNG, JPEG, GIF, WebP image, PDF, or MP4, WebM, or MOV video.');
+ }
+ const video = await readVideoMediaFromSource(source);
  if (video) return video.type;
  throw new Problem(400, 'Choose a PNG, JPEG, GIF, WebP image, PDF, or MP4, WebM, or MOV video.');
 }
