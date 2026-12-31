@@ -4,6 +4,18 @@ New features, improvements, and self-hosting updates for pindrop.
 
 ## [Unreleased]
 
+## 2026-12-31 — Video review, chunked uploads, and proof linking
+
+Review uploaded recordings with timestamped timeline pins, attach agent videos over MCP and the Issues API, and link page feedback directly to active proofs.
+
+- Upload MP4, WebM, and MOV videos up to 100 MB each in **Proofs**, **Request review**, and **Upload revision**, or attach up to 10 captioned recordings to an issue with inline playback and HTTP Range streaming. Coding agents can upload local videos directly from disk via MCP `prepare_video_upload` (keeping raw bytes out of chat context, with optional auto-attach), `attach_issue_video`, and `create_issue`, while the **Issues API** adds `POST /api/v1/videos`, `POST /api/v1/issues/:id/videos`, and `GET /api/v1/issues/:id/videos/:fileId`.
+- Review videos in a custom file viewer player with timeline markers, hover previews, scrubbing, playback speed controls (`0.5×`–`2×`), keyboard shortcuts, and fullscreen. Select **Add note** (or **Mark timestamp** in review guides) to pin feedback to the current timestamp, click any timeline pin to open its thread, or select a thread’s timestamp badge to jump to that moment.
+- Browser uploads over 4 MiB now split automatically into retryable 5 MiB chunks streamed directly into Cloudflare R2 multipart storage or MongoDB GridFS, alongside 5-minute post-upload processing and R2 timeouts for large files and videos. Self-hosters running `node build` receive a clear `BODY_SIZE_LIMIT` error (`SERVER_BODY_LIMIT`) when the server’s request size limit is set too low, with `BODY_SIZE_LIMIT=105000000` documented in `.env.example`.
+- Opening a website page from **Proofs** or a review link now carries a signed proof context into the website widget so feedback attaches privately to that active proof, while attributing matching reviewer emails directly to active organization members without an **Email unverified** label. Unlinked issues on a proof’s URLs or file revisions also appear under **Related issues**, where members can attach them with **Link to proof**.
+- Toggle Markdown task-list checkboxes (`- [ ]` / `- [x]`) inline on issue pages and in the file viewer: workspace members can check off tasks in issue descriptions, and comment authors can update tasks in their own comments without opening an editor.
+- Updated the website widget launcher to a compact icon-only side tab featuring the Pindrop **P** logo.
+- Default avatars for members and guests without a photo now use varied colors from the brand preset palette instead of sharing a single workspace accent, keeping contrast-adjusted initials easier to distinguish in threads.
+
 ## 2026-12-29 — Organization storage, Cloudflare R2, and brand colors
 
 Inspect workspace storage across projects, move media to private object storage, and keep brand accents consistent throughout the app.
