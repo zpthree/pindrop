@@ -86,10 +86,13 @@ export async function removeReplaced(db: Db, organizationId: string, collection:
  }
 }
 
-export function startRemovalWorker(db: Db) {
+export function startRemovalWorker(db: Db, onTick?: (db: Db) => Promise<void>) {
  let stopped = false, timer: ReturnType<typeof setTimeout>;
  async function run() {
-  try { await drainRemovals(db); }
+  try {
+   await drainRemovals(db);
+   await onTick?.(db);
+  }
   catch { console.error('Could not process pending storage deletions'); }
   if (!stopped) timer = setTimeout(run, 15_000).unref();
  }

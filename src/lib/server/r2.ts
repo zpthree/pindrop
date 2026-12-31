@@ -1,5 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import { DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import {
+ AbortMultipartUploadCommand,
+ CompleteMultipartUploadCommand,
+ CreateMultipartUploadCommand,
+ DeleteObjectCommand,
+ GetObjectCommand,
+ HeadObjectCommand,
+ PutObjectCommand,
+ S3Client,
+ UploadPartCommand
+} from '@aws-sdk/client-s3';
 import { Binary, MongoError } from 'mongodb';
 
 // Keep the reference in the existing binary field. Projections, authorization
@@ -60,6 +70,75 @@ export async function openAsset(asset: R2Asset, range?: { start: number; end: nu
 export async function readAsset(asset: Asset) {
  if (asset instanceof Binary) return Buffer.from(asset.value());
  return Buffer.from(await (await openAsset(asset)).transformToByteArray());
+}
+
+export async function readAssetRange(asset: R2Asset, start: number, end: number) {
+ return Buffer.from(await (await openAsset(asset, { start, end })).transformToByteArray());
+}
+
+export async function startMultipartAsset(prefix: string, contentType = 'application/octet-stream') {
+ const { client, bucket } = required();
+ const r2Key = prefix + '/' + randomUUID();
+ const { UploadId } = await client.send(new CreateMultipartUploadCommand({
+  Bucket: bucket,
+  Key: r2Key,
+  ContentType: contentType
+ }));
+ if (!UploadId) throw new Error('Could not start multipart R2 upload');
+ return { r2Key, uploadId: UploadId };
+}
+
+export async function uploadAssetPart(r2Key: string, uploadId: string, partNumber: number, bytes: Buffer) {
+ const { client, bucket } = required();
+ const { ETag } = await client.send(new UploadPartCommand({
+  Bucket: bucket,
+  Key: r2Key,
+  UploadId: uploadId,
+  PartNumber: partNumber,
+  Body: bytes
+ }));
+ if (!ETag) throw new Error('Missing ETag for R2 upload part');
+ return { etag: ETag };
+}
+
+export async function completeMultipartAsset(
+ r2Key: string,
+ uploadId: string,
+ parts: { partNumber: number; etag: string }[],
+ size: number
+): Promise<R2Asset> {
+ const { client, bucket } = required();
+ const ordered = [...parts].sort((a, b) => a.partNumber - b.partNumber);
+ await client.send(new CompleteMultipartUploadCommand({
+  Bucket: bucket,
+  Key: r2Key,
+  UploadId: uploadId,
+  MultipartUpload: {
+   Parts: ordered.map(part => ({ PartNumber: part.partNumber, ETag: part.etag }))
+  }
+ }));
+ const asset: R2Asset = { r2Key, size };
+ try {
+  await checkAsset(asset);
+ } catch (cause) {
+  await discardAsset(asset);
+  throw cause;
+ }
+ return asset;
+}
+
+export async function abortMultipartAsset(r2Key: string, uploadId: string) {
+ try {
+  const storage = r2();
+  if (!storage) return;
+  await storage.client.send(new AbortMultipartUploadCommand({
+   Bucket: storage.bucket,
+   Key: r2Key,
+   UploadId: uploadId
+  }));
+ } catch {
+  console.error('Could not abort R2 multipart upload', r2Key);
+ }
 }
 
 export async function discardAsset(asset?: Asset) {
