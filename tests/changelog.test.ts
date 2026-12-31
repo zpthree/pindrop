@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { formatChangelogDate, parseChangelog } from '../src/lib/changelog.js';
+import { formatChangelogDate, normalizeChangelogRef, parseChangelog, resolveChangelogBack, resolveChangelogHome } from '../src/lib/changelog.js';
 
 test('parseChangelog parses Keep a Changelog releases, categories, and inline markdown', () => {
  const source = [
@@ -124,4 +124,80 @@ test('repository CHANGELOG.md parses cleanly with titled dated milestones', () =
   assert.notEqual(release.title, release.formattedDate, `release ${release.id} should have a distinct milestone title`);
   assert.ok(release.summaryHtml.length > 0 || release.sections.length > 0, `release ${release.id} should have content`);
  }
+});
+
+test('resolveChangelogBack and resolveChangelogHome follow ref query params safely', () => {
+ const siteOrigin = 'https://usepindrop.com';
+
+ assert.equal(normalizeChangelogRef('marketing'), 'marketing');
+ assert.equal(normalizeChangelogRef(' SITE '), 'marketing');
+ assert.equal(normalizeChangelogRef('app'), 'app');
+ assert.equal(normalizeChangelogRef('https://evil.example'), null);
+ assert.equal(normalizeChangelogRef(null), null);
+
+ // Marketing ref points back to SITE_ORIGIN whether signed in or signed out.
+ assert.deepEqual(resolveChangelogBack('marketing', { workspaceHref: null, siteOrigin }), {
+  href: siteOrigin,
+  label: 'Back to site',
+  isBack: true,
+  external: true
+ });
+ assert.deepEqual(resolveChangelogBack('marketing', { workspaceHref: '/issues', siteOrigin }), {
+  href: siteOrigin,
+  label: 'Back to site',
+  isBack: true,
+  external: true
+ });
+ assert.equal(resolveChangelogHome('marketing', { workspaceHref: '/issues', siteOrigin }), siteOrigin);
+
+ // Marketing ref falls back gracefully when SITE_ORIGIN is not configured.
+ assert.deepEqual(resolveChangelogBack('marketing', { workspaceHref: '/issues', siteOrigin: null }), {
+  href: '/issues',
+  label: 'Back to workspace',
+  isBack: true,
+  external: false
+ });
+ assert.deepEqual(resolveChangelogBack('marketing', { workspaceHref: null, siteOrigin: null }), {
+  href: '/login',
+  label: 'Sign in',
+  isBack: false,
+  external: false
+ });
+
+ // App ref points back to the app workspace when signed in or /login when signed out.
+ assert.deepEqual(resolveChangelogBack('app', { workspaceHref: '/issues', siteOrigin }), {
+  href: '/issues',
+  label: 'Back to workspace',
+  isBack: true,
+  external: false
+ });
+ assert.deepEqual(resolveChangelogBack('app', { workspaceHref: '/organizations', siteOrigin }), {
+  href: '/organizations',
+  label: 'Back to workspace',
+  isBack: true,
+  external: false
+ });
+ assert.deepEqual(resolveChangelogBack('app', { workspaceHref: null, siteOrigin }), {
+  href: '/login',
+  label: 'Back to sign in',
+  isBack: true,
+  external: false
+ });
+ assert.equal(resolveChangelogHome('app', { workspaceHref: null, siteOrigin }), '/login');
+ assert.equal(resolveChangelogHome('app', { workspaceHref: '/issues', siteOrigin }), '/issues');
+
+ // Missing or untrusted ref keeps default behavior and never redirects externally.
+ assert.deepEqual(resolveChangelogBack('https://evil.example', { workspaceHref: null, siteOrigin }), {
+  href: '/login',
+  label: 'Sign in',
+  isBack: false,
+  external: false
+ });
+ assert.deepEqual(resolveChangelogBack(null, { workspaceHref: '/issues', siteOrigin }), {
+  href: '/issues',
+  label: 'Back to workspace',
+  isBack: true,
+  external: false
+ });
+ assert.equal(resolveChangelogHome(null, { workspaceHref: null, siteOrigin }), siteOrigin);
 });

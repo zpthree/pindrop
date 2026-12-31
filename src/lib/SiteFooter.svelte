@@ -3,6 +3,7 @@
  import { page } from '$app/state';
  import BrandMark from './BrandMark.svelte';
  import type { PublicBranding } from './branding';
+ import { normalizeChangelogRef } from './changelog.ts';
 
  export let branding: PublicBranding | undefined = undefined;
  export let embedded = false;
@@ -10,6 +11,8 @@
 
  $: resolvedSiteOrigin = siteOrigin !== undefined ? siteOrigin : (page.data.siteOrigin as string | null | undefined) ?? null;
  $: onChangelog = page.url.pathname === '/changelog';
+ $: changelogRef = onChangelog ? normalizeChangelogRef(page.url.searchParams.get('ref')) : null;
+ $: changelogHref = onChangelog ? (changelogRef ? `/changelog?ref=${changelogRef}` : '/changelog') : '/changelog?ref=app';
 </script>
 
 {#if !embedded || branding || resolvedSiteOrigin || $$slots.default}
@@ -26,7 +29,7 @@
   {#if !embedded || resolvedSiteOrigin || $$slots.default}
   <nav aria-label="Footer">
    {#if !embedded}
-    <a href="/changelog" aria-current={onChangelog ? 'page' : undefined}>Changelog</a>
+    <a href={changelogHref} aria-current={onChangelog ? 'page' : undefined}>Changelog</a>
    {/if}
    {#if resolvedSiteOrigin}
     <div class="legal">

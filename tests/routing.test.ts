@@ -33,15 +33,16 @@ function assertPageHeaders(response:Response){
  assert.equal(response.headers.get('x-frame-options'),'DENY',response.url);
 }
 
-function assertFooter(html:string,embedded=false){
+function assertFooter(html:string,embedded=false,changelogHref='/changelog?ref=app'){
  const footers=html.match(/<footer\b[\s\S]*?<\/footer>/g)??[];
  assert.equal(footers.length,1);
  if(embedded){
   assert.doesNotMatch(html,/Created by|zachpatrick\.com|Zach Patrick/);
-  assert.doesNotMatch(footers[0],/href="\/changelog"/);
+  assert.doesNotMatch(footers[0],/href="\/changelog/);
  }else{
   assert.match(footers[0],/Created by\s*<a[^>]*href="https:\/\/zachpatrick\.com\/"[^>]*>Zach Patrick<\/a>/);
-  assert.match(footers[0],/<a[^>]*href="\/changelog"[^>]*>Changelog<\/a>/);
+  const escapedChangelog=changelogHref.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
+  assert.match(footers[0],new RegExp(`<a[^>]*href="${escapedChangelog}"[^>]*>Changelog<\\/a>`));
  }
  for(const [path,label] of [['/privacy','Privacy Policy'],['/terms','Terms and Conditions']]){
   const match=footers[0].match(new RegExp(`<a[^>]*href="${siteOrigin.replace(/\./g,'\\.')}${path}"[^>]*>${label}<\\/a>`));
@@ -92,16 +93,42 @@ test('dashboard routes render directly, preserve login destinations, and leave p
   assert.equal(response.status,200);
   assert.equal(response.headers.get('cache-control'),'no-store');
   const publicChangelog=await response.text();
-  assertFooter(publicChangelog);
+  assertFooter(publicChangelog,false,'/changelog');
   assert.match(publicChangelog,/<h1[^>]*>[\s\S]*Changelog[\s\S]*<\/h1>/);
-  assert.match(publicChangelog,/href="\/login"[^>]*>Sign in<\/a>/);
+  assert.match(publicChangelog,/href="\/login"[^>]*>[\s\S]*Sign in[\s\S]*<\/a>/);
   assert.match(publicChangelog,/Local files, PDF review, and file revisions/);
   response=await fetch(origin+'/changelog',{headers,redirect:'manual'});
   assert.equal(response.status,200);
   assert.equal(response.headers.get('cache-control'),'no-store');
   const authedChangelog=await response.text();
-  assertFooter(authedChangelog);
-  assert.match(authedChangelog,/href="\/issues"[^>]*>Back to workspace<\/a>/);
+  assertFooter(authedChangelog,false,'/changelog');
+  assert.match(authedChangelog,/href="\/issues"[^>]*>[\s\S]*Back to workspace[\s\S]*<\/a>/);
+  response=await fetch(origin+'/changelog?ref=marketing',{redirect:'manual'});
+  assert.equal(response.status,200);
+  const marketingChangelog=await response.text();
+  assertFooter(marketingChangelog,false,'/changelog?ref=marketing');
+  assert.match(marketingChangelog,new RegExp(`href="${siteOrigin.replace(/\./g,'\\.')}"[^>]*>[\\s\\S]*Back to site[\\s\\S]*<\\/a>`));
+  response=await fetch(origin+'/changelog?ref=marketing',{headers,redirect:'manual'});
+  assert.equal(response.status,200);
+  const authedMarketingChangelog=await response.text();
+  assertFooter(authedMarketingChangelog,false,'/changelog?ref=marketing');
+  assert.match(authedMarketingChangelog,new RegExp(`href="${siteOrigin.replace(/\./g,'\\.')}"[^>]*>[\\s\\S]*Back to site[\\s\\S]*<\\/a>`));
+  response=await fetch(origin+'/changelog?ref=app',{redirect:'manual'});
+  assert.equal(response.status,200);
+  const publicAppChangelog=await response.text();
+  assertFooter(publicAppChangelog,false,'/changelog?ref=app');
+  assert.match(publicAppChangelog,/href="\/login"[^>]*>[\s\S]*Back to sign in[\s\S]*<\/a>/);
+  response=await fetch(origin+'/changelog?ref=app',{headers,redirect:'manual'});
+  assert.equal(response.status,200);
+  const authedAppChangelog=await response.text();
+  assertFooter(authedAppChangelog,false,'/changelog?ref=app');
+  assert.match(authedAppChangelog,/href="\/issues"[^>]*>[\s\S]*Back to workspace[\s\S]*<\/a>/);
+  response=await fetch(origin+'/changelog?ref=https://evil.example',{redirect:'manual'});
+  assert.equal(response.status,200);
+  const invalidRefChangelog=await response.text();
+  assertFooter(invalidRefChangelog,false,'/changelog');
+  assert.doesNotMatch(invalidRefChangelog,/evil\.example/);
+  assert.match(invalidRefChangelog,/href="\/login"[^>]*>[\s\S]*Sign in[\s\S]*<\/a>/);
   response=await fetch(origin+'/signup',{redirect:'manual'});
   assert.equal(response.status,303);
   assert.equal(response.headers.get('location'),'/request-access');
@@ -191,7 +218,7 @@ test('dashboard routes render directly, preserve login destinations, and leave p
    assert.ok(html.includes('href="/settings/profile"'),path);
    assert.ok(html.includes('href="/settings/organization"'),path);
    assert.ok(html.includes('href="/settings/api-access"'),path);
-   assert.match(html,/<a[^>]*href="\/changelog"[^>]*role="menuitem"/,path);
+   assert.match(html,/<a[^>]*href="\/changelog\?ref=app"[^>]*role="menuitem"/,path);
    if(path.startsWith('/settings/')) assert.ok(html.includes('href="/settings/mcp-access"'),path);
    if(path.startsWith('/settings/')) assert.ok(html.includes('href="/settings/white-labeling"'),path);
    assert.doesNotMatch(html,/Browser devices|extension setup|Chrome extension|settings\/(devices|invitations)|Extension &amp; devices/i,path);

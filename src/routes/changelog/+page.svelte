@@ -5,12 +5,15 @@
  import SiteFooter from '#lib/SiteFooter.svelte';
  import ThemeSwitcher from '#lib/ThemeSwitcher.svelte';
  import { DEFAULT_BRANDING } from '#lib/branding.ts';
+ import { resolveChangelogBack, resolveChangelogHome } from '#lib/changelog.ts';
  import type { PageData } from './$types';
 
  export let data: PageData;
  $: branding = data.branding ?? DEFAULT_BRANDING;
  $: changelog = data.changelog;
- $: homeHref = data.workspaceHref || data.siteOrigin || '/login';
+ $: refContext = { workspaceHref: data.workspaceHref, siteOrigin: data.siteOrigin ?? null };
+ $: backLink = resolveChangelogBack(data.ref, refContext);
+ $: homeHref = resolveChangelogHome(data.ref, refContext);
 
  function hasDistinctTitle(release: PageData['changelog']['releases'][number]) {
   if (release.unreleased) return false;
@@ -29,13 +32,16 @@
 <div class="marketing changelog-page">
  <header class="marketing-bar dashed-divider">
   <div class="bar-inner">
-   <a class="wordmark" href={homeHref}><BrandMark {branding} /></a>
+   <a class="wordmark" href={homeHref} rel={backLink.external && homeHref === data.siteOrigin ? 'noreferrer' : undefined}><BrandMark {branding} /></a>
    <nav aria-label="Main">
-    {#if data.workspaceHref}
-     <a class="marketing-button outline" href={data.workspaceHref}>Back to workspace</a>
-    {:else}
-     <a class="marketing-button outline" href="/login">Sign in</a>
-    {/if}
+    <a class="marketing-button outline" href={backLink.href} rel={backLink.external ? 'noreferrer' : undefined}>
+     {#if backLink.isBack}
+      <svg class="back-icon" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+       <path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18" />
+      </svg>
+     {/if}
+     {backLink.label}
+    </a>
    </nav>
   </div>
  </header>
@@ -143,6 +149,11 @@
   align-items: center;
   gap: 16px;
   font-size: 14px;
+ }
+ .back-icon {
+  width: 15px;
+  height: 15px;
+  flex: none;
  }
  main {
   max-width: 920px;

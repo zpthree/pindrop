@@ -206,7 +206,7 @@
 
  <div class="profile-group">
   <a
-   href="/changelog"
+   href="/changelog?ref=app"
    role="menuitem"
    class="profile-item"
    class:current={pathname === '/changelog'}

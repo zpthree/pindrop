@@ -19,6 +19,52 @@ export interface ChangelogRelease {
  sections: ChangelogSection[];
 }
 
+export type ChangelogRef = 'marketing' | 'app';
+
+export interface ChangelogBackLink {
+ href: string;
+ label: string;
+ isBack: boolean;
+ external: boolean;
+}
+
+export function normalizeChangelogRef(raw: string | null | undefined): ChangelogRef | null {
+ const value = raw?.trim().toLowerCase();
+ if (value === 'marketing' || value === 'site') return 'marketing';
+ if (value === 'app') return 'app';
+ return null;
+}
+
+export function resolveChangelogBack(
+ rawRef: string | null | undefined,
+ { workspaceHref, siteOrigin }: { workspaceHref: string | null; siteOrigin: string | null }
+): ChangelogBackLink {
+ const ref = normalizeChangelogRef(rawRef);
+ if (ref === 'marketing' && siteOrigin) {
+  return { href: siteOrigin, label: 'Back to site', isBack: true, external: true };
+ }
+ if (ref === 'app') {
+  if (workspaceHref) {
+   return { href: workspaceHref, label: 'Back to workspace', isBack: true, external: false };
+  }
+  return { href: '/login', label: 'Back to sign in', isBack: true, external: false };
+ }
+ if (workspaceHref) {
+  return { href: workspaceHref, label: 'Back to workspace', isBack: true, external: false };
+ }
+ return { href: '/login', label: 'Sign in', isBack: false, external: false };
+}
+
+export function resolveChangelogHome(
+ rawRef: string | null | undefined,
+ { workspaceHref, siteOrigin }: { workspaceHref: string | null; siteOrigin: string | null }
+): string {
+ const ref = normalizeChangelogRef(rawRef);
+ if (ref === 'marketing' && siteOrigin) return siteOrigin;
+ if (ref === 'app') return workspaceHref || '/login';
+ return workspaceHref || siteOrigin || '/login';
+}
+
 export interface ChangelogDocument {
  title: string;
  introHtml: string;
