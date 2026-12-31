@@ -39,6 +39,35 @@ export function presentUser<T extends {_id:ObjectId|string;avatarColor?:string|n
  return {...rest,avatarUrl:avatarUrlFor(user._id,avatarVersion),avatarColor:avatarColorFor({_id:user._id,avatarColor})};
 }
 export type ReportApproval = { userId:string; approvedAt:Date };
+export type IssueVideo = {
+ fileId:string;
+ name:string;
+ mimeType:string;
+ size:number;
+ caption?:string;
+ authorId:string;
+ createdAt:Date;
+ externalId?:string;
+};
+export function reportVideos(report:Record<string,any>):Omit<IssueVideo,'externalId'>[]{
+ if(!Array.isArray(report.videos))return [];
+ const seen=new Set<string>();
+ const result:Omit<IssueVideo,'externalId'>[]=[];
+ for(const entry of report.videos){
+  if(!entry||typeof entry.fileId!=='string'||seen.has(entry.fileId))continue;
+  seen.add(entry.fileId);
+  result.push({
+   fileId:entry.fileId,
+   name:String(entry.name||'Video'),
+   mimeType:String(entry.mimeType||'video/webm'),
+   size:typeof entry.size==='number'?entry.size:0,
+   ...(typeof entry.caption==='string'&&entry.caption?{caption:entry.caption}:{}),
+   authorId:String(entry.authorId||''),
+   createdAt:entry.createdAt instanceof Date?entry.createdAt:new Date(entry.createdAt||Date.now())
+  });
+ }
+ return result;
+}
 export function reportAssigneeIds(report:Record<string,any>):string[]{
  if(Array.isArray(report.assigneeIds)){
   return [...new Set(report.assigneeIds.filter((id):id is string=>typeof id==='string'&&id.length>0))];
@@ -62,12 +91,13 @@ export function reportApprovals(report:Record<string,any>,required?:string[]):Re
  }
  return result;
 }
-export function presentReport<T extends Record<string,any>>(report:T):Omit<T,'stateVersion'|'clientMutationId'>&{assigneeIds:string[];assigneeId:string|null;requiredApproverIds:string[];approvals:ReportApproval[]}{
- const {stateVersion:_stateVersion,clientMutationId:_mutation,...rest}=report;
+export function presentReport<T extends Record<string,any>>(report:T):Omit<T,'stateVersion'|'clientMutationId'|'videos'>&{assigneeIds:string[];assigneeId:string|null;requiredApproverIds:string[];approvals:ReportApproval[];videos:Omit<IssueVideo,'externalId'>[]}{
+ const {stateVersion:_stateVersion,clientMutationId:_mutation,videos:_videos,...rest}=report;
  const assigneeIds=reportAssigneeIds(report);
  const requiredApproverIds=reportRequiredApproverIds(report,assigneeIds);
  const approvals=reportApprovals(report,requiredApproverIds);
- return {...rest,assigneeIds,assigneeId:assigneeIds[0]??null,requiredApproverIds,approvals};
+ const videos=reportVideos(report);
+ return {...rest,assigneeIds,assigneeId:assigneeIds[0]??null,requiredApproverIds,approvals,videos};
 }
 export function presentProof<T extends Record<string,any>>(proof:T):Omit<T,'stateVersion'|'guideNotesVersion'|'recipients'>&{assigneeIds:string[];assigneeId:string|null;requiredApproverIds:string[];approvals:ReportApproval[]}{
  const {stateVersion:_stateVersion,guideNotesVersion:_guideNotesVersion,recipients:_recipients,...rest}=proof;
@@ -141,6 +171,8 @@ export class Store {
   this.deleteThreadComment = contentWrite(this.deleteThreadComment);
   this.applyWorkflowUpdate = contentWrite(this.applyWorkflowUpdate);
   this.updateScreenshot = contentWrite(this.updateScreenshot);
+  this.createVideoUploadToken = contentWrite(this.createVideoUploadToken);
+  this.attachReportVideo = contentWrite(this.attachReportVideo);
   this.setBrandingAsset = contentWrite(this.setBrandingAsset);
   this.deleteBrandingAsset = contentWrite(this.deleteBrandingAsset);
   this.resetBranding = contentWrite(this.resetBranding);
@@ -193,12 +225,13 @@ export class Store {
    this.db.collection('notifications').createIndex({organizationId:1,reportId:1,commentId:1}),
    this.db.collection('users').createIndex({email:1},{unique:true}),
    this.db.collection('users').createIndex({username:1},{unique:true,partialFilterExpression:{username:{$type:'string'}}}),
-   ...['links','sessions','devices','pairings','invitations','apiKeys'].map(c=>this.db.collection(c).createIndex({hash:1},{unique:true})),
+   ...['links','sessions','devices','pairings','invitations','apiKeys','videoUploadTokens'].map(c=>this.db.collection(c).createIndex({hash:1},{unique:true})),
    this.db.collection('apiKeys').createIndex({organizationId:1,createdBy:1,_id:-1}),
    // Unique numbered slots enforce the personal key cap across simultaneous requests.
    this.db.collection('apiKeys').createIndex({organizationId:1,createdBy:1,mcpSlot:1},{unique:true,partialFilterExpression:{mcpSlot:{$exists:true}}}),
    ...['codeHash','usedCodeHash','refreshHash','previousRefreshHash','accessHash'].map(field=>this.db.collection('mcpGrants').createIndex({[field]:1},{unique:true,sparse:true})),
-   ...['links','sessions','devices','pairings','rates','invitations','extensionCodes','mcpGrants','mcpClients'].map(c=>this.db.collection(c).createIndex({expiresAt:1},{expireAfterSeconds:0})),
+   ...['links','sessions','devices','pairings','rates','invitations','extensionCodes','mcpGrants','mcpClients','videoUploadTokens','videoAttachClaims'].map(c=>this.db.collection(c).createIndex({expiresAt:1},{expireAfterSeconds:0})),
+   this.db.collection('videoAttachClaims').createIndex({organizationId:1,reportId:1,externalId:1},{unique:true}),
    this.db.collection('reports').createIndex({projectId:1,page:1,environment:1,createdAt:-1}),
    this.db.collection('reports').createIndex({projectId:1,externalId:1},{unique:true,partialFilterExpression:{externalId:{$type:'string'}}}),
    this.db.collection('reports').createIndex({projectId:1,clientMutationId:1},{unique:true,partialFilterExpression:{clientMutationId:{$type:'string'}}}),
@@ -1399,16 +1432,56 @@ export class Store {
   if(apiKey.projectId&&report.projectId!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
   return report;
  }
- async createExternalIssue(apiKey:ApiKey,creator:User,input:any,idempotencyKey?:string){
-  let projectId:string;
-  const requestedProject=input.projectId!==undefined&&input.projectId!==null&&input.projectId!==''?textInput(input.projectId,'projectId',24):undefined;
+ resolveExternalProjectId(apiKey:ApiKey,rawProjectId:unknown):string{
+  const requestedProject=rawProjectId!==undefined&&rawProjectId!==null&&rawProjectId!==''?textInput(rawProjectId,'projectId',24):undefined;
   if(apiKey.projectId){
    if(requestedProject&&requestedProject!==apiKey.projectId)throw new Problem(403,'API key is restricted to a different project','PROJECT_FORBIDDEN');
-   projectId=apiKey.projectId;
-  }else{
-   if(!requestedProject)throw new Problem(400,'projectId is required for workspace-wide API keys','PROJECT_REQUIRED');
-   projectId=requestedProject;
+   return apiKey.projectId;
   }
+  if(!requestedProject)throw new Problem(400,'projectId is required for workspace-wide API keys','PROJECT_REQUIRED');
+  return requestedProject;
+ }
+ private async resolveIssueVideosInput(projectId:string,authorId:string,rawVideos:unknown):Promise<IssueVideo[]>{
+  if(rawVideos===undefined||rawVideos===null)return [];
+  if(!Array.isArray(rawVideos))throw new Problem(400,'videos must be an array');
+  if(rawVideos.length>10)throw new Problem(400,'An issue can include up to 10 videos.');
+  const seen=new Set<string>();
+  const requested:Array<{fileId:string;caption?:string}>=[];
+  for(const item of rawVideos){
+   if(!item||typeof item!=='object'||Array.isArray(item))throw new Problem(400,'Each video entry must be an object with fileId');
+   const fileId=textInput((item as Record<string,unknown>).fileId,'fileId',24);
+   oid(fileId);
+   if(seen.has(fileId))continue;
+   seen.add(fileId);
+   const rawCaption=(item as Record<string,unknown>).caption;
+   const caption=rawCaption!==undefined&&rawCaption!==null&&rawCaption!==''?textInput(rawCaption,'caption',200):undefined;
+   requested.push({fileId,caption});
+  }
+  if(!requested.length)return [];
+  const uploads=await this.db.collection('uploads').find(
+   {...this.scope,projectId,_id:{$in:requested.map(v=>oid(v.fileId))}},
+   {projection:{bytes:0}}
+  ).toArray();
+  const byId=new Map(uploads.map(u=>[String(u._id),u]));
+  const now=new Date();
+  return requested.map(({fileId,caption})=>{
+   const upload=byId.get(fileId);
+   if(!upload)throw new Problem(404,`Video upload ${fileId} not found in this project`);
+   const mimeType=String(upload.type||'');
+   if(!mimeType.startsWith('video/'))throw new Problem(400,'Only video uploads can be attached.');
+   return {
+    fileId,
+    name:String(upload.name||'Video'),
+    mimeType,
+    size:typeof upload.size==='number'?upload.size:0,
+    ...(caption?{caption}:{}),
+    authorId,
+    createdAt:now
+   };
+  });
+ }
+ async createExternalIssue(apiKey:ApiKey,creator:User,input:any,idempotencyKey?:string){
+  const projectId=this.resolveExternalProjectId(apiKey,input.projectId);
   await this.project(projectId);
   const rawExternalId=input.externalId!==undefined&&input.externalId!==null&&input.externalId!==''?input.externalId:idempotencyKey;
   const externalId=rawExternalId!==undefined&&rawExternalId!==null&&rawExternalId!==''?textInput(rawExternalId,'externalId',200):undefined;
@@ -1452,6 +1525,8 @@ export class Store {
   if(externalId)report.externalId=externalId;
   if(externalUrl)report.externalUrl=externalUrl;
   if(metadata)report.metadata=metadata;
+  const videos=await this.resolveIssueVideosInput(projectId,String(creator._id),input.videos);
+  if(videos.length)report.videos=videos;
   if(input.pdfPin!==undefined){if(!page.startsWith('file:'))throw new Problem(400,'PDF pins require a local file URL');report.pdfPin=pdfPinInput(input.pdfPin);}
   const {screenshot,...capture}=screenshotInput(input,report.pdfPin);
   Object.assign(report,capture);
@@ -1557,6 +1632,211 @@ export class Store {
   await this.externalIssue(apiKey,id);
   const saved=await this.updateScreenshot(creator,id,input,'mcp');
   return 'created' in saved?saved:{...saved,created:true};
+ }
+ async createVideoUploadToken(
+  apiKey:ApiKey,
+  creator:User,
+  input:{projectId?:string;issueId?:string;filename?:string;caption?:string;externalId?:string}
+ ){
+  let projectId:string;
+  let issueId:string|undefined;
+  if(input.issueId){
+   const report=await this.externalIssue(apiKey,input.issueId);
+   issueId=String(report._id);
+   if(input.projectId&&input.projectId!==report.projectId){
+    throw new Problem(400,'Issue does not belong to the specified project');
+   }
+   projectId=report.projectId;
+  }else{
+   projectId=this.resolveExternalProjectId(apiKey,input.projectId);
+   await this.project(projectId);
+  }
+  const rawName=input.filename!==undefined&&input.filename!==null&&input.filename!==''?input.filename:'recording.webm';
+  const filename=textInput(rawName,'filename',200).replace(/[\x00-\x1f\x7f]/g,'').trim();
+  if(!filename)throw new Problem(400,'Invalid filename');
+  const caption=input.caption!==undefined&&input.caption!==null&&input.caption!==''?textInput(input.caption,'caption',200):undefined;
+  const externalId=input.externalId!==undefined&&input.externalId!==null&&input.externalId!==''?textInput(input.externalId,'externalId',200):undefined;
+  const token=secret();
+  const createdAt=new Date();
+  const expiresAt=new Date(createdAt.getTime()+10*60e3);
+  await this.db.collection('videoUploadTokens').insertOne({
+   ...this.scope,
+   hash:hash(token),
+   projectId,
+   ...(issueId?{issueId}:{}),
+   filename,
+   ...(caption?{caption}:{}),
+   ...(externalId?{externalId}:{}),
+   apiKeyId:apiKey._id,
+   isMcp:/^(pdm|mcp)_/.test(apiKey.prefix),
+   createdBy:creator._id,
+   createdAt,
+   expiresAt
+  });
+  return {token,projectId,issueId,filename,caption,expiresAt};
+ }
+ async consumeVideoUploadToken(rawToken:string){
+  if(!/^[A-Za-z0-9_-]{43}$/.test(rawToken))throw new Problem(401,'Invalid or expired upload URL','UNAUTHORIZED');
+  const now=new Date();
+  const doc=await this.db.collection<Record<string,any>>('videoUploadTokens').findOneAndDelete({
+   hash:hash(rawToken),
+   expiresAt:{$gt:now}
+  });
+  if(!doc)throw new Problem(401,'Invalid or expired upload URL','UNAUTHORIZED');
+  const apiKey=await this.db.collection<ApiKey>('apiKeys').findOne(
+   {_id:doc.apiKeyId,organizationId:doc.organizationId,revokedAt:{$exists:false},$or:[{expiresAt:null},{expiresAt:{$gt:now}}]},
+   {projection:{hash:0,mcpSlot:0}}
+  );
+  if(!apiKey||!apiKey.scopes.includes('issues:write'))throw new Problem(401,'Upload authorization is no longer valid','UNAUTHORIZED');
+  const creator=await this.db.collection<User>('users').findOne({_id:apiKey.createdBy});
+  if(!creator||creator.guest||creator.mergedInto)throw new Problem(401,'Upload authorization is no longer valid','UNAUTHORIZED');
+  const role=await this.organizations.role(doc.organizationId,creator.email);
+  if(!role||(!doc.isMcp&&role!=='admin'))throw new Problem(401,'Upload authorization is no longer valid','UNAUTHORIZED');
+  if(!await this.organizations.hasAccess(doc.organizationId))throw new Problem(402,'An active subscription is required.','SUBSCRIPTION_REQUIRED');
+  const user={...await this.ensureProfile(creator),role};
+  return {
+   tokenDoc:{
+    organizationId:String(doc.organizationId),
+    projectId:String(doc.projectId),
+    ...(typeof doc.issueId==='string'?{issueId:doc.issueId}:{}),
+    filename:String(doc.filename||'recording.webm'),
+    ...(typeof doc.caption==='string'?{caption:doc.caption}:{}),
+    ...(typeof doc.externalId==='string'?{externalId:doc.externalId}:{})
+   },
+   apiKey,
+   user,
+   store:this.forOrganization(doc.organizationId)
+  };
+ }
+ async withVideoAttachClaim<T>(reportId:string,externalId:string,task:()=>Promise<T>,leaseMs=2*60_000):Promise<T>{
+  const claims=this.db.collection('videoAttachClaims');
+  const claimId=secret();
+  const key={...this.scope,reportId,externalId};
+  const deadline=Date.now()+15_000;
+  for(;;){
+   const now=new Date();
+   const expiresAt=new Date(now.getTime()+leaseMs);
+   try{
+    await claims.insertOne({...key,claimId,createdAt:now,expiresAt});
+    break;
+   }catch(error){
+    if(!isDuplicateKey(error))throw error;
+    // Reclaim an expired claim if MongoDB's TTL reaper hasn't removed it yet.
+    const reclaimed=await claims.findOneAndUpdate(
+     {...key,expiresAt:{$lte:now}},
+     {$set:{claimId,createdAt:now,expiresAt}}
+    );
+    if(reclaimed)break;
+    // If the winning writer already committed, short-circuit immediately without waiting for claim expiry.
+    const existing=await this.db.collection('reports').findOne(
+     {...this.scope,_id:oid(reportId),'videos.externalId':externalId},
+     {projection:{_id:1}}
+    );
+    if(existing)return await task();
+    if(Date.now()>=deadline){
+     throw new Problem(409,'Another upload with this idempotency key is in progress. Try again.','UPLOAD_IN_PROGRESS');
+    }
+    await new Promise(resolve=>setTimeout(resolve,50));
+   }
+  }
+  const renewEvery=Math.max(10,Math.floor(leaseMs/4));
+  const heartbeat=setInterval(()=>{
+   void claims.updateOne({...key,claimId},{$set:{expiresAt:new Date(Date.now()+leaseMs)}}).catch(()=>{});
+  },renewEvery).unref();
+  try{
+   return await task();
+  }finally{
+   clearInterval(heartbeat);
+   await claims.deleteOne({...key,claimId}).catch(()=>{});
+  }
+ }
+ async checkReportVideoAttachment(reportId:string,options:{projectId?:string;externalId?:string}){
+  const report=await this.db.collection('reports').findOne(
+   {...this.scope,_id:oid(reportId),...(options.projectId?{projectId:options.projectId}:{})},
+   {projection:{projectId:1,videos:1,pendingValidation:1}}
+  );
+  if(!report)throw new Problem(404,'Issue not found');
+  if(report.pendingValidation)throw new Problem(409,'This issue is still being finalized. Try again.','ISSUE_PENDING');
+  const existing=(Array.isArray(report.videos)?report.videos:[]) as IssueVideo[];
+  if(options.externalId){
+   const dup=existing.find(v=>v.externalId===options.externalId);
+   if(dup){
+    const {externalId:_ext,...clean}=dup;
+    return {existing:clean};
+   }
+  }
+  if(existing.length>=10)throw new Problem(400,'An issue can include up to 10 videos.');
+  return {existing:null};
+ }
+ private resolveDuplicateVideo(existing:IssueVideo[],fileId:string,externalId?:string){
+  const byExternal=externalId?existing.find(v=>v.externalId===externalId):undefined;
+  const byFile=existing.find(v=>v.fileId===fileId);
+  if(byExternal&&byFile&&byExternal.fileId!==byFile.fileId){
+   throw new Problem(409,'This idempotency key is already used by a different video on this issue.','IDEMPOTENCY_CONFLICT');
+  }
+  const match=byExternal??byFile;
+  if(!match)return null;
+  const {externalId:_ext,...clean}=match;
+  return clean;
+ }
+ async attachReportVideoUnlocked(user:User,reportId:string,input:{fileId:string;caption?:string;externalId?:string}){
+  if(user.guest)throw new Problem(403,'Account required');
+  const fileId=textInput(input.fileId,'fileId',24);
+  const uploadId=oid(fileId);
+  const caption=input.caption!==undefined&&input.caption!==null&&input.caption!==''?textInput(input.caption,'caption',200):undefined;
+  const externalId=input.externalId!==undefined&&input.externalId!==null&&input.externalId!==''?textInput(input.externalId,'externalId',200):undefined;
+  const reports=this.db.collection('reports');
+  const report=await reports.findOne({...this.scope,_id:oid(reportId)},{projection:{projectId:1,videos:1,pendingValidation:1}});
+  if(!report)throw new Problem(404,'Issue not found');
+  if(report.pendingValidation)throw new Problem(409,'This issue is still being finalized. Try again.','ISSUE_PENDING');
+  const upload=await this.db.collection('uploads').findOne(
+   {...this.scope,projectId:report.projectId,_id:uploadId},
+   {projection:{bytes:0}}
+  );
+  if(!upload)throw new Problem(404,'Video upload not found in this project');
+  const mimeType=String(upload.type||'');
+  if(!mimeType.startsWith('video/'))throw new Problem(400,'Only video uploads can be attached.');
+  const existing=(Array.isArray(report.videos)?report.videos:[]) as IssueVideo[];
+  const dup=this.resolveDuplicateVideo(existing,fileId,externalId);
+  if(dup)return {video:dup,created:false};
+  if(existing.length>=10)throw new Problem(400,'An issue can include up to 10 videos.');
+  const entry:IssueVideo={
+   fileId,
+   name:String(upload.name||'Video'),
+   mimeType,
+   size:typeof upload.size==='number'?upload.size:0,
+   ...(caption?{caption}:{}),
+   authorId:String(user._id),
+   createdAt:new Date(),
+   ...(externalId?{externalId}:{})
+  };
+  const updated=await reports.updateOne(
+   {
+    ...this.scope,
+    _id:report._id,
+    'videos.fileId':{$ne:fileId},
+    ...(externalId?{'videos.externalId':{$ne:externalId}}:{}),
+    'videos.9':{$exists:false}
+   },
+   {$push:{videos:entry} as any,$set:{updatedAt:entry.createdAt},$inc:{stateVersion:1}}
+  );
+  if(!updated.matchedCount){
+   const refreshed=await reports.findOne({...this.scope,_id:report._id},{projection:{videos:1}});
+   if(!refreshed)throw new Problem(404,'Issue not found');
+   const after=(Array.isArray(refreshed.videos)?refreshed.videos:[]) as IssueVideo[];
+   const raced=this.resolveDuplicateVideo(after,fileId,externalId);
+   if(raced)return {video:raced,created:false};
+   throw new Problem(400,'An issue can include up to 10 videos.');
+  }
+  const {externalId:_ext,...clean}=entry;
+  return {video:clean,created:true};
+ }
+ async attachReportVideo(user:User,reportId:string,input:{fileId:string;caption?:string;externalId?:string}){
+  return this.attachReportVideoUnlocked(user,reportId,input);
+ }
+ async attachExternalVideo(apiKey:ApiKey,creator:User,id:string,input:{fileId:string;caption?:string;externalId?:string}){
+  await this.externalIssue(apiKey,id);
+  return this.attachReportVideo(creator,id,input);
  }
  async createReport(user:User|(()=>Promise<User>),input:any,internal?:{privateReview?:boolean;requireProofPage?:string;requireInvitationId?:string}) {
   const projectId=textInput(input.projectId,'project ID',24);await this.project(projectId);

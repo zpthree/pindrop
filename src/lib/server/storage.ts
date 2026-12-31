@@ -63,9 +63,15 @@ async function assets({ db, organizationId }: Workspace) {
   ]).toArray(),
   binary('commentImages', 'bytes'), binary('reports', 'screenshot'), binary('screenshotHistory', 'screenshot')
  ]);
- const uploads = { images: empty(), pdfs: empty(), other: empty() };
+ const uploads = { images: empty(), pdfs: empty(), videos: empty(), other: empty() };
  for (const file of [...files, ...large]) {
-  const group = file._id === 'application/pdf' ? 'pdfs' : file._id?.startsWith('image/') ? 'images' : 'other';
+  const group = file._id === 'application/pdf'
+   ? 'pdfs'
+   : file._id?.startsWith('image/')
+     ? 'images'
+     : file._id?.startsWith('video/')
+       ? 'videos'
+       : 'other';
   uploads[group] = sum(uploads[group], file);
  }
  return { ...uploads, comments, screenshots, history };

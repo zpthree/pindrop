@@ -97,6 +97,9 @@ async function detach(store: Store, selection: Selection) {
    unset.fileFeedback = '';
    unset.pin = '';
   }
+  if (Array.isArray(report.videos) && report.videos.some((v: { fileId?: string }) => removed.has(v?.fileId ?? ''))) {
+   set.videos = report.videos.filter((v: { fileId?: string }) => !removed.has(v?.fileId ?? ''));
+  }
   if (clean(report.description) !== report.description) set.description = clean(report.description);
   if (Object.keys(set).length) await db.collection('reports').updateOne({ ...scope, _id: report._id },
    { $set: set, $unset: unset, $inc: { stateVersion: 1 } });
@@ -147,11 +150,14 @@ async function deleteRecords(store: Store, selection: Selection) {
   const keys = await db.collection('apiKeys').distinct('_id', within(project));
   await db.collection('mcpGrants').deleteMany({ keyId: { $in: keys } });
   await erase('apiKeys', project);
+  await erase('videoUploadTokens', project);
  }
  if (row.kind === 'proof') {
   await db.collection('reports').updateMany({ ...scope, proofId: row.id }, { $set: { proofId: null }, $inc: { stateVersion: 1 } });
  }
  for (const collection of ['notifications', 'comments', 'reportActivity', 'screenshotHistory']) await erase(collection, report);
+ if (reportIds.size || all) await erase('videoUploadTokens', all ? {} : { issueId: { $in: [...reportIds] } });
+ if (reportIds.size || all) await erase('videoAttachClaims', all ? {} : { reportId: { $in: [...reportIds] } });
  for (const collection of ['proofComments', 'proofActivity']) await erase(collection, proof);
  for (const [collection, docs] of [['reports', selection.reports], ['proofs', selection.proofs], ['projects', projects]] as const)
   await erase(collection, { _id: { $in: docs.map(doc => doc._id) } });

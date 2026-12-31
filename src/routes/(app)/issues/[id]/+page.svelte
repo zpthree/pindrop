@@ -21,9 +21,11 @@
  import { goto, invalidate } from '$app/navigation';
  import { searchSelect } from '#lib/search-select.ts';
  import ScreenshotPreview from '#lib/ScreenshotPreview.svelte';
+ import IssueVideos from '#lib/IssueVideos.svelte';
  import { proofUploadId } from '#lib/app/proof-pages.ts';
  import { api, issuesUrl, threadSearch } from '#lib/app/api.ts';
  import { fileViewerUrl, formatTimestamp } from '#lib/file-feedback.ts';
+ import { mediaDescriptor } from '#lib/files/registry.ts';
 
  const ask = useConfirmation();
 
@@ -430,7 +432,7 @@
         {#if typeof fileFeedback.pin?.timestamp === 'number'}
          <span class="badge environment">{formatTimestamp(fileFeedback.pin.timestamp)}</span>
         {/if}
-        {#if fileFeedback.pin}
+        {#if fileFeedback.pin && mediaDescriptor(fileFeedback.mediaKind).supportsSpatialPins}
          <span class="badge environment">
           Pin ({Math.round(fileFeedback.pin.x * 100)}%, {Math.round(fileFeedback.pin.y * 100)}%)
          </span>
@@ -459,6 +461,8 @@
       {widgetEnabled}
       fileViewerHref={!data.detail.guest && fileFeedback && ['pdf', 'image', 'video'].includes(fileFeedback.mediaKind) ? fileViewerHref : ''}
      />
+
+     <IssueVideos videos={selected.videos || []} {person} guest={Boolean(data.detail.guest)} />
 
      <div class="reporter-line">
       Reported by

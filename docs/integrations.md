@@ -40,6 +40,9 @@ All paths below start with `/api/v1`. Use `Authorization: Bearer <key>` or `X-AP
 | `PATCH /issues/:id` | Update status, due date, assignees, or approval requirements | `issues:write` |
 | `POST /issues/:id/approval` | Approve or revoke approval as the authenticated member | `issues:write` |
 | `POST /issues/:id/comments` | Add a comment | `issues:write` |
+| `POST /videos` | Upload an MP4, WebM, or MOV video (up to 100 MB) | `issues:write` |
+| `POST /issues/:id/videos` | Attach an uploaded video to an issue | `issues:write` |
+| `GET /issues/:id/videos/:fileId` | Stream an issue's attached video (supports HTTP Range) | `issues:read` |
 
 To set a deadline on creation or update, send `dueDate` as a calendar date such as `"2028-02-29"`. Omit the field on updates to keep the current date or send `null` to clear it. The date has no time zone.
 
@@ -72,7 +75,7 @@ The server accepts Streamable HTTP at `/mcp` on the app origin. Send a personal 
 | Permission | Tools |
 | --- | --- |
 | `issues:read` | `list_projects`, `search_issues`, `get_issue`, `get_issue_screenshot` |
-| `issues:write` | `create_issue`, `update_issue_screenshot`, `add_comment` |
+| `issues:write` | `create_issue`, `update_issue_screenshot`, `prepare_video_upload`, `attach_issue_video`, `add_comment` |
 
 `create_issue` requires `page` (the URL of the page where the issue was found, such as production, staging, or a development/Coder environment) and accepts an optional `dueDate` in YYYY-MM-DD format. Both `get_issue` and `search_issues` return the date or `null`. Issue details (`summary`) and comments (`body`) are formatted as Markdown, including task-list checkboxes (`- [ ]` / `- [x]`) and Markdown links (`[label](url)`).
 

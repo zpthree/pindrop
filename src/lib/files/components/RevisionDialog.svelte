@@ -31,6 +31,7 @@
  let choices: RevisionChoice[] = [];
  let loading = false;
  let busy = false;
+ let uploadPercent: number | null = null;
  let error = '';
  let timer: ReturnType<typeof setTimeout>;
  let request = 0;
@@ -75,7 +76,13 @@
   reloadFailed = false;
   try {
    // Reuse the selected file if attaching it to the proof needs a retry.
-   if (!selection.fileId && selection.upload) selection.fileId = (await uploadProofFile(projectId, selection.upload)).id;
+   if (!selection.fileId && selection.upload) {
+    uploadPercent = 0;
+    selection.fileId = (await uploadProofFile(projectId, selection.upload, (loaded, total) => {
+     uploadPercent = Math.round((loaded / total) * 100);
+    })).id;
+    uploadPercent = null;
+   }
    if (destroyed) return;
    const added: ProofFileRevision = savedRevision ??= await api(endpoint, 'POST', {
     currentFileId: fileId, source: selection.source, fileId: selection.fileId
@@ -90,6 +97,7 @@
   } catch (cause) {
    if (destroyed) return;
    error = (cause as Error).message;
+   uploadPercent = null;
    if (savedRevision) reloadFailed = true;
    busy = false;
   }
@@ -127,7 +135,13 @@
    </div>
    <div class="actions">
     <button type="button" class="secondary" disabled={busy} onclick={() => { selection = null; error = ''; choosing = false; }}>Back</button>
-    <button type="button" disabled={busy} onclick={save}>{busy ? 'Saving…' : 'Add revision ' + nextNumber}</button>
+    <button type="button" disabled={busy} onclick={save}>
+     {busy
+      ? uploadPercent !== null && uploadPercent > 0 && uploadPercent < 100
+       ? `Uploading (${uploadPercent}%)…`
+       : 'Saving…'
+      : 'Add revision ' + nextNumber}
+    </button>
    </div>
   {:else if choosing}
    <label>Find a file
@@ -158,7 +172,7 @@
        const upload = event.currentTarget.files?.[0];
        if (upload) { selection = { source: 'upload', name: upload.name, upload }; error = ''; }
       }} />
-     <button type="button" onclick={() => filePicker.click()}>Upload revision<small>PNG, JPEG, GIF, WebP or PDF up to 100 MB</small></button>
+     <button type="button" onclick={() => filePicker.click()}>Upload revision<small>PNG, JPEG, GIF, WebP, PDF, MP4, WebM or MOV up to 100 MB</small></button>
     {/if}
     <button type="button" onclick={() => search('')}>Choose existing file<small>{canUpload ? 'Uploaded files in this project' : 'Another uploaded file on this proof'}</small></button>
    </div>

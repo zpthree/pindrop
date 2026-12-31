@@ -12,6 +12,7 @@
    rows: [
     { label: 'Uploaded images', ...media.images },
     { label: 'PDFs', ...media.pdfs },
+    { label: 'Videos', ...media.videos },
     ...(media.other.count ? [{ label: 'Other uploads', ...media.other }] : []),
     { label: 'Comment images', ...media.comments },
     { label: 'Current screenshots', ...media.screenshots },

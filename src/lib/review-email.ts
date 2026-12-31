@@ -24,7 +24,7 @@ export function reviewInstructions(review: ReviewEmail) {
  const localFiles = review.pages.some(page => page.startsWith('file:'))
   ? 'Local files: copy the file URL into your browser’s address bar. You need access to the same drive or shared folder. Use the review guide to report issues on files.' : '';
  const uploadedFiles = review.uploadedFiles
-  ? 'Select a file name in the review guide to open an image or PDF and report issues without signing in. Files are available while the guide is active.' : '';
+  ? 'Select a file name in the review guide to open an image, PDF, or video and report issues without signing in. Files are available while the guide is active.' : '';
  const steps = review.filesOnly
   ? ['Open each file in the guide, enter a summary and details, and submit your issue.']
   : [

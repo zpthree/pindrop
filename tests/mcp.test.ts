@@ -139,7 +139,7 @@ test('MCP shares chat summaries and reads team feedback with live API key restri
  const all = await connect(full.token);
  assert.deepEqual((await read.listTools()).tools.map(x => x.name).sort(), ['get_issue', 'get_issue_screenshot', 'list_projects', 'search_issues']);
  const writeTools = (await write.listTools()).tools;
- assert.deepEqual(writeTools.map(x => x.name).sort(), ['add_comment', 'create_issue', 'update_issue_screenshot']);
+ assert.deepEqual(writeTools.map(x => x.name).sort(), ['add_comment', 'attach_issue_video', 'create_issue', 'prepare_video_upload', 'update_issue_screenshot']);
  const createIssueTool = writeTools.find(x => x.name === 'create_issue')!;
  assert.ok(createIssueTool.inputSchema.required?.includes('page'), 'create_issue requires page URL');
  const summarySchema = (createIssueTool.inputSchema.properties as Record<string, { description?: string }>)?.summary;

@@ -153,6 +153,8 @@
  let showResolved = false;
  let currentRevisionOnly = false;
  let draft: FilePin | null = null;
+ let draftScreenshot: string | undefined = undefined;
+ let draftScreenshotCaptured = false;
  let title = '';
  let description = '';
  let dueDate = '';
@@ -206,6 +208,8 @@
   showResolved = currentRevisionOnly = separateIssue = requireChanges = false;
   commentsVisible = true;
   draft = replyingTo = null;
+  draftScreenshot = undefined;
+  draftScreenshotCaptured = false;
   screenshotNotice = reportNotice = replyNotice = null;
   title = description = notice = error = mediaError = dockStatus = connector = '';
   selectedId = loadingDetailId = showAssigneesForId = readyOverflowId = highlightedCommentId = '';
@@ -234,15 +238,21 @@
  $: hasDock = isMediaReady && (Boolean(doc) || (file.mediaKind === 'image' && Boolean(activeMediaUrl)));
  $: if (!pageInputFocused) pageInput = String(pageNumber);
  $: supportsPinMode = isMediaReady && descriptor.supportsSpatialPins;
+ $: supportsTimelineMode = isMediaReady && descriptor.supportsTimeline;
  $: canSpatialPin = supportsPinMode && !mediaLoading && Boolean(doc || activeMediaUrl);
- $: canUsePinTool = supportsPinMode ? canSpatialPin : !isReviewMode;
+ $: canTimelinePin = supportsTimelineMode && !mediaLoading && Boolean(activeMediaUrl);
+ $: canUsePinTool = supportsPinMode ? canSpatialPin : supportsTimelineMode ? canTimelinePin : !isReviewMode;
  $: pinToolActive = placing || (!isReviewMode && Boolean(draft));
  $: pinToolLabel = isReviewMode
-  ? placing
-    ? 'Cancel pin'
-    : draft
-      ? 'Move pin'
-      : 'Drop pin'
+  ? supportsTimelineMode
+    ? draft
+      ? 'Update timestamp'
+      : 'Mark timestamp'
+    : placing
+      ? 'Cancel pin'
+      : draft
+        ? 'Move pin'
+        : 'Drop pin'
   : placing
     ? 'Cancel pin'
     : draft
@@ -251,7 +261,9 @@
         : 'Cancel note'
       : supportsPinMode
         ? 'Drop pin'
-        : 'Add note';
+        : supportsTimelineMode
+          ? 'Add timestamp note'
+          : 'Add note';
  $: effectiveError = error || externalError;
  $: effectiveReports = isReviewMode ? sessionReports : reports;
  $: revisionByFile = new Map(history.map((revision) => [revision.fileId, revision]));
@@ -297,7 +309,15 @@
  }
 
  $: if (mounted && mediaSource.status !== 'loading' && !mediaLoading) {
-  void applyInitialPinIfNeeded(initialPinId, effectiveReports, isMediaReady);
+  void applyInitialPinIfNeeded(initialPinId, effectiveReports, isMediaReady, Boolean(videoEl || audioEl));
+ }
+
+ $: if (pendingSeek !== null && file.mediaKind === 'video' && videoEl && videoEl.readyState >= 1) {
+  applyPendingSeekTo(videoEl);
+ }
+
+ $: if (pendingSeek !== null && file.mediaKind === 'audio' && audioEl && audioEl.readyState >= 1) {
+  applyPendingSeekTo(audioEl);
  }
 
  function filterRevisions(current: boolean) {
@@ -437,6 +457,7 @@
   activeMediaUrl = '';
   placing = false;
   pendingSeek = null;
+  appliedInitialMediaPinId = '';
   if (pdfLoadTask) {
    void pdfLoadTask.destroy().catch(() => {});
    pdfLoadTask = undefined;
@@ -451,7 +472,7 @@
   imgHeight = 0;
  }
 
- async function applyInitialPinIfNeeded(pinId = initialPinId, candidates = effectiveReports, mediaReady = isMediaReady) {
+ async function applyInitialPinIfNeeded(pinId = initialPinId, candidates = effectiveReports, mediaReady = isMediaReady, _mediaBound = Boolean(videoEl || audioEl)) {
   if (destroyed || isReviewMode) return;
   if (!pinId) {
    appliedInitialPinId = appliedInitialMediaPinId = '';
@@ -460,7 +481,13 @@
   const target = candidates.find((r) => r._id === pinId);
   if (!target) return;
   if (mediaReady && file.mediaKind === 'image' && !(imgWidth > 0 && imgHeight > 0)) return;
-  const mediaReadyNow = mediaReady && !mediaLoading && Boolean(doc || activeMediaUrl);
+  const mediaElementReady =
+   file.mediaKind === 'video'
+    ? Boolean(videoEl)
+    : file.mediaKind === 'audio'
+      ? Boolean(audioEl)
+      : Boolean(doc || activeMediaUrl);
+  const mediaReadyNow = mediaReady && !mediaLoading && mediaElementReady;
   if (appliedInitialPinId !== pinId) {
    appliedInitialPinId = pinId;
    if (target.status === 'resolved') showResolved = true;
@@ -695,6 +722,8 @@
   }
   if (!isReviewMode && draft) {
    draft = null;
+   draftScreenshot = undefined;
+   draftScreenshotCaptured = false;
    return;
   }
   if (!commentsVisible) {
@@ -706,6 +735,8 @@
  function placePdfPin(position: PinPosition, number: number) {
   if (!placing || busy || reviewSending) return;
   draft = { ...position, pageNumber: number };
+  draftScreenshot = undefined;
+  draftScreenshotCaptured = false;
   placing = false;
   setExpandedId('');
   notice = '';
@@ -715,6 +746,8 @@
  function placeImagePin(position: PinPosition) {
   if (!placing || busy || reviewSending) return;
   draft = { ...position };
+  draftScreenshot = undefined;
+  draftScreenshotCaptured = false;
   placing = false;
   setExpandedId('');
   notice = '';
@@ -764,6 +797,25 @@
   if (!destroyed && img === imgEl) await applyInitialPinIfNeeded();
  }
 
+ function captureTimelineDraft() {
+  if (!canTimelinePin || busy || reviewSending) return;
+  const media = file.mediaKind === 'video' ? videoEl : file.mediaKind === 'audio' ? audioEl : null;
+  if (media && !media.paused) media.pause();
+  const ts = media?.currentTime;
+  const nextDraft: FilePin = {
+   x: 0.5,
+   y: 0.5,
+   ...(typeof ts === 'number' && Number.isFinite(ts) ? { timestamp: Math.round(ts * 10) / 10 } : {})
+  };
+  draft = nextDraft;
+  draftScreenshot = captureScreenshotForPin(nextDraft);
+  draftScreenshotCaptured = true;
+  placing = false;
+  setExpandedId('');
+  notice = '';
+  void tick().then(() => sidebar?.scrollTo(0, 0));
+ }
+
  function toggleDropPin() {
   if (canSpatialPin) {
    placing = !placing;
@@ -774,19 +826,18 @@
    }
    return;
   }
+  if (canTimelinePin) {
+   captureTimelineDraft();
+   return;
+  }
   if (isReviewMode || supportsPinMode) return;
-  const ts =
-   file.mediaKind === 'video'
-    ? videoEl?.currentTime
-    : file.mediaKind === 'audio'
-      ? audioEl?.currentTime
-      : undefined;
   draft = {
    x: 0.5,
    y: 0.5,
-   ...(file.mediaKind === 'pdf' ? { pageNumber } : {}),
-   ...(typeof ts === 'number' && Number.isFinite(ts) ? { timestamp: Math.round(ts * 10) / 10 } : {})
+   ...(file.mediaKind === 'pdf' ? { pageNumber } : {})
   };
+  draftScreenshot = undefined;
+  draftScreenshotCaptured = false;
   placing = false;
   setExpandedId('');
   void tick().then(() => sidebar?.scrollTo(0, 0));
@@ -805,7 +856,7 @@
    if (file.mediaKind === 'image' && imgEl && imgEl.complete && imgEl.naturalWidth) {
     return encodeCanvasScreenshot(imgEl, imgEl.naturalWidth, imgEl.naturalHeight);
    }
-   if (file.mediaKind === 'video' && videoEl && videoEl.videoWidth && videoEl.videoHeight) {
+   if (file.mediaKind === 'video' && videoEl && videoEl.readyState >= 2 && !videoEl.seeking && videoEl.videoWidth && videoEl.videoHeight) {
     return encodeCanvasScreenshot(videoEl, videoEl.videoWidth, videoEl.videoHeight);
    }
   } catch {
@@ -888,7 +939,7 @@
   error = '';
   notice = '';
   const clientMutationId = createMutationId('report');
-  const screenshot = captureScreenshotForPin(draft);
+  const screenshot = draftScreenshotCaptured ? draftScreenshot : captureScreenshotForPin(draft);
   const screenshotPin = screenshot && descriptor.supportsSpatialPins
    ? {
       x: draft.x,
@@ -918,6 +969,8 @@
    const created = await viewerApi('reports', 'POST', payload);
    if (destroyed || file._id !== startedFileId) return;
    draft = null;
+   draftScreenshot = undefined;
+   draftScreenshotCaptured = false;
    title = '';
    description = '';
    dueDate = '';
@@ -954,8 +1007,21 @@
   }
  }
 
+ function applyPendingSeekTo(media: HTMLMediaElement) {
+  if (pendingSeek === null) return;
+  const target = pendingSeek;
+  pendingSeek = null;
+  if (!media.paused) media.pause();
+  if (Number.isFinite(target) && target >= 0) media.currentTime = target;
+ }
+
  function seekMedia(media: HTMLMediaElement | null, timestamp: number) {
-  if (!media || !Number.isFinite(timestamp) || timestamp < 0) return;
+  if (!Number.isFinite(timestamp) || timestamp < 0) return;
+  if (!media) {
+   pendingSeek = timestamp;
+   return;
+  }
+  if (!media.paused) media.pause();
   if (media.readyState >= 1) {
    pendingSeek = null;
    media.currentTime = timestamp;
@@ -965,11 +1031,7 @@
  }
 
  function applyPendingSeek(event: Event) {
-  if (pendingSeek === null) return;
-  const media = event.currentTarget as HTMLMediaElement;
-  const target = pendingSeek;
-  pendingSeek = null;
-  if (Number.isFinite(target) && target >= 0) media.currentTime = target;
+  applyPendingSeekTo(event.currentTarget as HTMLMediaElement);
  }
 
  async function selectReport(report: Record<string, any>, fromList = false, allowCollapse = false) {
@@ -1375,7 +1437,7 @@
  <div class="viewer-main" class:clean={!commentsVisible}>
   <div class="workspace-stage file-review-canvas">
    <div class="workspace" class:has-dock={hasDock} bind:this={workspaceEl} aria-label="File preview">
-    {#if mediaSource.status === 'loading' || mediaLoading}
+    {#if mediaSource.status === 'loading' || mediaLoading || (!mounted && isMediaReady && descriptor.viewerMode !== 'unsupported')}
      <section class="load panel">
       <p role="status">Loading {file.name}…</p>
      </section>
@@ -1464,7 +1526,7 @@
       <div class="sheet media-sheet">
        {#key loadedMediaKey}
        <!-- svelte-ignore a11y_media_has_caption -->
-       <video bind:this={videoEl} src={activeMediaUrl} preload="metadata" onloadedmetadata={applyPendingSeek} onerror={() => { placing = false; mediaError = 'Could not load this video.'; }} controls></video>
+       <video bind:this={videoEl} src={activeMediaUrl} preload="metadata" playsinline onloadedmetadata={applyPendingSeek} onerror={() => { placing = false; mediaError = 'Could not load this video.'; }} controls></video>
        {/key}
       </div>
      {:else if file.mediaKind === 'audio' && activeMediaUrl}
@@ -1694,7 +1756,7 @@
       reviewSending = true;
       if (draft) {
        formData.set('pin', JSON.stringify(draft));
-       const shot = captureScreenshotForPin(draft);
+       const shot = draftScreenshotCaptured ? draftScreenshot : captureScreenshotForPin(draft);
        if (shot) formData.set('screenshot', shot);
       } else {
        formData.delete('pin');
@@ -1710,6 +1772,8 @@
           commentsVisible = true;
          }
          draft = null;
+         draftScreenshot = undefined;
+         draftScreenshotCaptured = false;
          placing = false;
          title = '';
          description = '';
@@ -1725,12 +1789,27 @@
      {#if draft}
       <div class="pin-chip" role="status">
        <span>
-        Pin selected{#if draft.pageNumber} · Page {draft.pageNumber}{/if}
+        {#if typeof draft.timestamp === 'number'}
+         Timestamp · {formatTimestamp(draft.timestamp)}
+        {:else}
+         Pin selected{#if draft.pageNumber} · Page {draft.pageNumber}{/if}
+        {/if}
        </span>
-       <button type="button" class="pin-chip-clear" disabled={reviewSending} onclick={() => (draft = null)}>
-        Remove
-       </button>
+       <div class="pin-chip-actions">
+        {#if supportsTimelineMode}
+         <button type="button" class="pin-chip-clear" disabled={reviewSending} onclick={captureTimelineDraft}>
+          Update
+         </button>
+        {/if}
+        <button type="button" class="pin-chip-clear" disabled={reviewSending} onclick={() => { draft = null; draftScreenshot = undefined; draftScreenshotCaptured = false; }}>
+         Remove
+        </button>
+       </div>
       </div>
+     {:else if supportsTimelineMode}
+      <button type="button" class="secondary mark-time-btn" disabled={reviewSending || !canTimelinePin} onclick={captureTimelineDraft}>
+       Mark current timestamp
+      </button>
      {/if}
 
      {#if activeProof}
@@ -1740,7 +1819,9 @@
         {#if separateIssue}
          This will be created as a separate issue.
         {:else if draft}
-         This pin will create a linked issue on the proof.
+         {typeof draft.timestamp === 'number'
+          ? 'This timestamp will create a linked issue on the proof.'
+          : 'This pin will create a linked issue on the proof.'}
         {:else}
          This will add a comment to the proof.
         {/if}
@@ -1816,6 +1897,8 @@
              <span>
               {#if report.fileFeedback?.pin?.pageNumber}
                Page {report.fileFeedback.pin.pageNumber}
+              {:else if typeof report.fileFeedback?.pin?.timestamp === 'number'}
+               {formatTimestamp(report.fileFeedback.pin.timestamp)}
               {:else}
                Pinned
               {/if}
@@ -1862,9 +1945,16 @@
 
     {#if draft}
      <form class="draft-form" onsubmit={saveDraft}>
-      <h3>
-       {supportsPinMode ? 'New pin' : 'New note'}{#if draft.pageNumber} · Page {draft.pageNumber}{/if}{#if typeof draft.timestamp === 'number'} · {formatTimestamp(draft.timestamp)}{/if}
-      </h3>
+      <div class="draft-head">
+       <h3>
+        {supportsPinMode ? 'New pin' : 'New note'}{#if draft.pageNumber} · Page {draft.pageNumber}{/if}{#if typeof draft.timestamp === 'number'} · {formatTimestamp(draft.timestamp)}{/if}
+       </h3>
+       {#if supportsTimelineMode}
+        <button type="button" class="pin-chip-clear" disabled={busy} onclick={captureTimelineDraft}>
+         Use current time
+        </button>
+       {/if}
+      </div>
       <label>
        Title
        <input bind:value={title} required maxlength="200" disabled={busy} />
@@ -1878,7 +1968,7 @@
       {/if}
       <div class="form-actions">
        <button type="submit" disabled={busy || !title.trim()}>{busy ? 'Saving…' : 'Save issue'}</button>
-       <button type="button" class="secondary" disabled={busy} onclick={() => (draft = null)}>Cancel</button>
+       <button type="button" class="secondary" disabled={busy} onclick={() => { draft = null; draftScreenshot = undefined; draftScreenshotCaptured = false; }}>Cancel</button>
       </div>
      </form>
     {/if}
@@ -2262,7 +2352,7 @@
         {:else if currentRevisionOnly}
          No issues on this revision yet.
         {:else}
-         No issues yet. Choose {supportsPinMode ? 'Drop pin' : 'Add note'} to start.
+         No issues yet. Choose {supportsPinMode ? 'Drop pin' : supportsTimelineMode ? 'Add timestamp note' : 'Add note'} to start.
         {/if}
        </p>
       {/if}
@@ -2272,7 +2362,7 @@
   </aside>
 
   <div class="tools" role="toolbar" aria-orientation="vertical" aria-label="Issue tools">
-   {#if !isReviewMode || descriptor.supportsSpatialPins}
+   {#if !isReviewMode || descriptor.supportsSpatialPins || descriptor.supportsTimeline}
     <button
      type="button"
      class="tool tool-pin"
@@ -3040,8 +3130,15 @@
  .review-form {
   border-bottom: 0;
  }
- .draft-form h3 {
+ .draft-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
   margin: 0 0 10px;
+ }
+ .draft-form h3 {
+  margin: 0;
   font-size: 15px;
  }
  .draft-form label,
@@ -3075,6 +3172,17 @@
   font-size: 12.5px;
   font-weight: 550;
   color: var(--fn-accent-ink);
+ }
+ .pin-chip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+ }
+ .mark-time-btn {
+  width: 100%;
+  margin: 0 0 12px;
+  padding: 7px 12px;
+  font-size: 12.5px;
  }
  .pin-chip-clear {
   padding: 0;

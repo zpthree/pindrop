@@ -3,6 +3,8 @@ import {json} from '@sveltejs/kit';
 import {DEFAULT_BRANDING} from '#lib/branding.ts';
 import {getStore} from '#lib/server/db.ts';
 import {Problem} from '#lib/server/policy.ts';
+import {oid} from '#lib/server/store.ts';
+import {streamUploadContent} from '#lib/server/uploads.ts';
 import {
  defaultErrorCode,
  authenticateApiRequest,
@@ -13,6 +15,7 @@ import {
  serializeApiKeySummary,
  serializeComment,
  serializeIssue,
+ serializeIssueVideo,
  serializeProject
 } from '#lib/server/public-api.ts';
 
@@ -42,7 +45,10 @@ const handler:RequestHandler=async(event)=>{
      updateIssue:'PATCH /api/v1/issues/:id',
      setApproval:'POST /api/v1/issues/:id/approval',
      addComment:'POST /api/v1/issues/:id/comments',
-     screenshot:'GET /api/v1/issues/:id/screenshot'
+     screenshot:'GET /api/v1/issues/:id/screenshot',
+     uploadVideo:'POST /api/v1/videos',
+     attachVideo:'POST /api/v1/issues/:id/videos',
+     video:'GET /api/v1/issues/:id/videos/:fileId'
     }
    });
   }
@@ -78,12 +84,33 @@ const handler:RequestHandler=async(event)=>{
     requireScope(apiKey,'issues:write');
     const idempotencyKey=request.headers.get('idempotency-key')?.trim()||undefined;
     const {report,created}=await store.createExternalIssue(apiKey,user,body,idempotencyKey);
-    const issue=created||canRead?serializeIssue(report,portal):{id:String(report._id)};
+    let issue:Record<string,unknown>;
+    if(!created&&!canRead){
+     issue={id:String(report._id)};
+    }else{
+     const serialized=serializeIssue(report,portal);
+     issue=canRead?serialized:{
+      ...serialized,
+      videos:serialized.videos.map(({fileId,caption})=>({fileId,caption}))
+     };
+    }
     return reply({created,issue},created?201:200);
    }
   }
 
-  const issueMatch=/^issues\/([a-f0-9]{24})(?:\/(comments|screenshot|approval))?$/.exec(path);
+  const issueVideoMatch=/^issues\/([a-f0-9]{24})\/videos\/([a-f0-9]{24})$/.exec(path);
+  if(issueVideoMatch&&(method==='GET'||method==='HEAD')){
+   const [,id,fileId]=issueVideoMatch;
+   requireScope(apiKey,'issues:read');
+   const report=await store.externalIssue(apiKey,id);
+   const attached=(report.videos||[]).find((v:{fileId?:string})=>v?.fileId===fileId);
+   if(!attached)throw new Problem(404,'Video not found','NOT_FOUND');
+   const file=await store.db.collection('uploads').findOne({...store.scope,projectId:report.projectId,_id:oid(fileId)});
+   if(!file)throw new Problem(404,'Video not found','NOT_FOUND');
+   return await streamUploadContent(request,store,file,attached.name,headers);
+  }
+
+  const issueMatch=/^issues\/([a-f0-9]{24})(?:\/(comments|screenshot|approval|videos))?$/.exec(path);
   if(issueMatch){
    const [,id,sub]=issueMatch;
    if(method==='GET'&&!sub){
@@ -115,6 +142,21 @@ const handler:RequestHandler=async(event)=>{
     const comment=await store.addExternalComment(apiKey,user,id,body);
     return reply({comment:canRead?serializeComment(comment):{id:String(comment._id),issueId:id}},201);
    }
+   if(method==='POST'&&sub==='videos'){
+    requireScope(apiKey,'issues:write');
+    const idempotencyKey=request.headers.get('idempotency-key')?.trim()||undefined;
+    const saved=await store.attachExternalVideo(apiKey,user,id,{
+     fileId:body.fileId,
+     caption:body.caption,
+     externalId:body.externalId||idempotencyKey
+    });
+    return reply(
+     canRead
+      ?{created:saved.created,video:serializeIssueVideo(saved.video,id,portal)}
+      :{created:saved.created,issueId:id,...(saved.created?{fileId:saved.video.fileId}:{})},
+     saved.created?201:200
+    );
+   }
   }
 
   throw new Problem(404,'Endpoint not found','NOT_FOUND');
@@ -130,6 +172,7 @@ const handler:RequestHandler=async(event)=>{
 };
 
 export const GET=handler;
+export const HEAD=handler;
 export const POST=handler;
 export const PATCH=handler;
 export const OPTIONS=handler;

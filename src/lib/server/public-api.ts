@@ -9,8 +9,9 @@ export const publicApiHeaders:Record<string,string>={
  'X-Content-Type-Options':'nosniff',
  'Referrer-Policy':'no-referrer',
  'Access-Control-Allow-Origin':'*',
- 'Access-Control-Allow-Headers':'Authorization, Content-Type, X-API-Key, Idempotency-Key',
- 'Access-Control-Allow-Methods':'GET, POST, PATCH, OPTIONS'
+ 'Access-Control-Allow-Headers':'Authorization, Content-Type, X-API-Key, Idempotency-Key, Range',
+ 'Access-Control-Allow-Methods':'GET, HEAD, POST, PATCH, OPTIONS',
+ 'Access-Control-Expose-Headers':'Content-Range, Accept-Ranges, Content-Length, Content-Disposition'
 };
 
 export function extractApiKey(request:Request):string|null{
@@ -98,6 +99,21 @@ export function serializeProject(project:Record<string,any>){
  };
 }
 
+export function serializeIssueVideo(video:Record<string,any>,issueId:string,portal:string){
+ const fileId=String(video.fileId);
+ return {
+  fileId,
+  name:String(video.name||'Video'),
+  mimeType:String(video.mimeType||'video/webm'),
+  size:typeof video.size==='number'?video.size:0,
+  caption:typeof video.caption==='string'&&video.caption?video.caption:null,
+  authorId:String(video.authorId||''),
+  viewerUrl:`${portal}/files/${fileId}`,
+  contentUrl:`${portal}/api/v1/issues/${issueId}/videos/${fileId}`,
+  createdAt:video.createdAt
+ };
+}
+
 export function serializeIssue(report:Record<string,any>,portal:string){
  const id=String(report._id);
  const assigneeIds:string[]=Array.isArray(report.assigneeIds)
@@ -117,6 +133,9 @@ export function serializeIssue(report:Record<string,any>,portal:string){
    approvals.push({userId:entry.userId,approvedAt:entry.approvedAt});
   }
  }
+ const videos=Array.isArray(report.videos)
+  ?report.videos.filter((v:unknown)=>v&&typeof (v as Record<string,unknown>).fileId==='string').map((v:Record<string,any>)=>serializeIssueVideo(v,id,portal))
+  :[];
  return {
   id,
   projectId:report.projectId as string,
@@ -143,6 +162,9 @@ export function serializeIssue(report:Record<string,any>,portal:string){
   viewport:report.viewport??null,
   hasScreenshot:Boolean(report.hasScreenshot),
   screenshotUrl:report.hasScreenshot?`${portal}/api/v1/issues/${id}/screenshot`:null,
+  hasVideo:videos.length>0,
+  videoCount:videos.length,
+  videos,
   createdAt:report.createdAt,
   updatedAt:report.updatedAt
  };
@@ -262,6 +284,7 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       externalUrl:{type:'string',format:'uri',maxLength:2048,description:'Optional HTTP(S) link back to the original ticket or message.'},
       metadata:{type:'object',additionalProperties:{oneOf:[{type:'string',maxLength:500},{type:'number'},{type:'boolean'}]},description:'Up to 20 flat key/value attributes.'},
       screenshot:{type:'string',description:'Optional PNG data URL (data:image/png;base64,..., max 2 MiB decoded).'},
+      videos:{type:'array',maxItems:10,items:{type:'object',required:['fileId'],properties:{fileId:{type:'string',pattern:'^[a-f0-9]{24}$'},caption:{type:'string',maxLength:200}}},description:'Up to 10 previously uploaded videos (from POST /api/v1/videos) to attach to the issue.'},
       pdfPin:{allOf:[{$ref:'#/components/schemas/CreateIssueRequest/properties/screenshotPin'},
        {type:'object',required:['pageNumber','documentId'],properties:{pageNumber:{type:'integer',minimum:1,maximum:100000},documentId:{type:'string',pattern:'^[a-f0-9]{64}$'}}}],
        description:'Requires a local file URL and screenshot.'},
@@ -299,6 +322,9 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
       viewport:{anyOf:[{$ref:'#/components/schemas/CreateIssueRequest/properties/viewport'},{type:'null'}]},
       hasScreenshot:{type:'boolean'},
       screenshotUrl:{type:'string',nullable:true},
+      hasVideo:{type:'boolean'},
+      videoCount:{type:'integer'},
+      videos:{type:'array',items:{type:'object',required:['fileId','name','mimeType','size','viewerUrl','contentUrl','createdAt'],properties:{fileId:{type:'string'},name:{type:'string'},mimeType:{type:'string'},size:{type:'integer'},caption:{type:'string',nullable:true},authorId:{type:'string'},viewerUrl:{type:'string',format:'uri'},contentUrl:{type:'string',format:'uri'},createdAt:{type:'string',format:'date-time'}}}},
       createdAt:{type:'string',format:'date-time'},
       updatedAt:{type:'string',format:'date-time'}
      }
@@ -415,6 +441,35 @@ export function openApiSpec(portal:string,appName=DEFAULT_BRANDING.appName){
      summary:'Download the PNG screenshot attached to an issue (requires issues:read)',
      parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
      responses:{'200':{description:'PNG image bytes',content:{'image/png':{}}},'404':{description:'No screenshot'}}
+    }
+   },
+   '/videos':{
+    post:{
+     summary:'Upload an MP4, WebM, or MOV video (up to 100 MB) to attach to issues (requires issues:write)',
+     parameters:[
+      {name:'projectId',in:'query',schema:{type:'string'},description:'Required for organization-wide API keys.'},
+      {name:'name',in:'query',schema:{type:'string',maxLength:200},description:'Original filename (e.g. checkout-test.webm).'}
+     ],
+     requestBody:{required:true,content:{'application/octet-stream':{schema:{type:'string',format:'binary'}}}},
+     responses:{'201':{description:'Video uploaded'},'400':{description:'Invalid video file'},'409':{description:'Storage limit exceeded'},'413':{description:'File exceeds 100 MB'}}
+    }
+   },
+   '/issues/{id}/videos':{
+    post:{
+     summary:'Attach a previously uploaded video to an issue (requires issues:write)',
+     parameters:[{name:'id',in:'path',required:true,schema:{type:'string'}}],
+     requestBody:{required:true,content:{'application/json':{schema:{type:'object',required:['fileId'],properties:{fileId:{type:'string',pattern:'^[a-f0-9]{24}$'},caption:{type:'string',maxLength:200},externalId:{type:'string',maxLength:200}}}}}},
+     responses:{'201':{description:'Video attached'},'200':{description:'Video already attached'},'404':{description:'Issue or video upload not found'}}
+    }
+   },
+   '/issues/{id}/videos/{fileId}':{
+    get:{
+     summary:'Stream a video attached to an issue with HTTP Range support (requires issues:read)',
+     parameters:[
+      {name:'id',in:'path',required:true,schema:{type:'string'}},
+      {name:'fileId',in:'path',required:true,schema:{type:'string'}}
+     ],
+     responses:{'200':{description:'Video bytes'},'206':{description:'Partial video bytes'},'404':{description:'Issue or video not found'}}
     }
    }
   }
