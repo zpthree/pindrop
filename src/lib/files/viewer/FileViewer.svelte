@@ -64,6 +64,12 @@
  import { mediaDescriptor } from '#lib/files/registry.ts';
  import PdfPage from '#lib/files/components/PdfPage.svelte';
  import { createPdfLoadTask, encodeCanvasScreenshot } from './media.ts';
+ import VideoProofPlayer from './VideoProofPlayer.svelte';
+ import {
+  clampSeekTime,
+  selectVideoTimelinePins,
+  shouldSeekMediaOnSelect
+ } from './video-timeline.ts';
  import {
   assigneeSummary,
   commentAuthorsFor,
@@ -136,6 +142,7 @@
  let imageSheetEl: HTMLDivElement | null = null;
  let imgEl: HTMLImageElement | null = null;
  let videoEl: HTMLVideoElement | null = null;
+ let videoPlayer: VideoProofPlayer | null = null;
  let audioEl: HTMLAudioElement | null = null;
  let mediaLoading = false;
  let mediaError = '';
@@ -174,6 +181,7 @@
 
  // Selected feedback & inline thread cache
  let selectedId = '';
+ let hoveredReportId = '';
  let detailsById: Record<string, Record<string, any>> = {};
  let loadingDetailId = '';
  let detailReqSeq = 0;
@@ -212,7 +220,7 @@
   draftScreenshotCaptured = false;
   screenshotNotice = reportNotice = replyNotice = null;
   title = description = notice = error = mediaError = dockStatus = connector = '';
-  selectedId = loadingDetailId = showAssigneesForId = readyOverflowId = highlightedCommentId = '';
+  selectedId = hoveredReportId = loadingDetailId = showAssigneesForId = readyOverflowId = highlightedCommentId = '';
   sessionReports = [];
   detailsById = {};
   reactionBusy = {};
@@ -285,6 +293,11 @@
       return pin && typeof pin.x === 'number' && typeof pin.y === 'number';
      })
    : [];
+ $: videoTimelinePins =
+  file.mediaKind === 'video'
+   ? selectVideoTimelinePins(visibleReports, file._id, { commentsVisible })
+   : [];
+ $: isVideoReady = isMediaReady && file.mediaKind === 'video' && Boolean(activeMediaUrl);
  $: selectedSummary = selectedId ? effectiveReports.find((r) => r._id === selectedId) : null;
  $: selectedReport = selectedSummary
   ? reportRecordFor(selectedSummary, detailsById)
@@ -492,13 +505,13 @@
    appliedInitialPinId = pinId;
    if (target.status === 'resolved') showResolved = true;
    appliedInitialMediaPinId = mediaReadyNow ? pinId : '';
-   await selectReport(target, true);
+   await selectReport(target, true, false, true);
    if (!destroyed && selectedId === pinId && initialPinId === pinId) {
     document.getElementById(`fb-${pinId}-head`)?.focus({ preventScroll: true });
    }
   } else if (mediaReadyNow && appliedInitialMediaPinId !== pinId && selectedId === pinId) {
    appliedInitialMediaPinId = pinId;
-   await selectReport(target, true);
+   await selectReport(target, true, false, true);
   }
  }
 
@@ -799,6 +812,7 @@
 
  function captureTimelineDraft() {
   if (!canTimelinePin || busy || reviewSending) return;
+  if (!commentsVisible) commentsVisible = true;
   const media = file.mediaKind === 'video' ? videoEl : file.mediaKind === 'audio' ? audioEl : null;
   if (media && !media.paused) media.pause();
   const ts = media?.currentTime;
@@ -1012,7 +1026,11 @@
   const target = pendingSeek;
   pendingSeek = null;
   if (!media.paused) media.pause();
-  if (Number.isFinite(target) && target >= 0) media.currentTime = target;
+  const clamped = clampSeekTime(target, media.duration);
+  if (clamped !== null) {
+   media.currentTime = clamped;
+   if (file.mediaKind === 'video') videoPlayer?.syncCurrentTime(clamped);
+  }
  }
 
  function seekMedia(media: HTMLMediaElement | null, timestamp: number) {
@@ -1024,7 +1042,11 @@
   if (!media.paused) media.pause();
   if (media.readyState >= 1) {
    pendingSeek = null;
-   media.currentTime = timestamp;
+   const clamped = clampSeekTime(timestamp, media.duration);
+   if (clamped !== null) {
+    media.currentTime = clamped;
+    if (file.mediaKind === 'video') videoPlayer?.syncCurrentTime(clamped);
+   }
   } else {
    pendingSeek = timestamp;
   }
@@ -1034,10 +1056,29 @@
   applyPendingSeekTo(event.currentTarget as HTMLMediaElement);
  }
 
- async function selectReport(report: Record<string, any>, fromList = false, allowCollapse = false) {
+ function jumpToVideoTimestamp(timestamp: number) {
+  if (file.mediaKind !== 'video' || !isMediaReady) return;
+  seekMedia(videoEl, timestamp);
+ }
+
+ async function selectReport(
+  report: Record<string, any>,
+  fromList = false,
+  allowCollapse = false,
+  seekTimeline = false
+ ) {
   if (draft && !isReviewMode) return;
+  const pin = report.fileFeedback?.pin as FilePin | undefined;
+  const onCurrentFile = feedbackFileId(report, file._id) === file._id;
   if (allowCollapse && selectedId === report._id) {
    setExpandedId('');
+   return;
+  }
+  if (file.mediaKind === 'video' && !fromList && selectedId === report._id) {
+   document.querySelector('.viewer-shell .entry.picked')?.scrollIntoView({
+    block: 'nearest',
+    behavior: 'smooth'
+   });
    return;
   }
   const startedFileId = file._id;
@@ -1046,16 +1087,18 @@
   notice = '';
   placing = false;
   pendingSeek = null;
+  if (!fromList && !commentsVisible) commentsVisible = true;
   setExpandedId(report._id);
 
-  const pin = report.fileFeedback?.pin as FilePin | undefined;
-  const onCurrentFile = feedbackFileId(report, file._id) === file._id;
   if (fromList && onCurrentFile && pin) {
    commentsVisible = true;
    if (file.mediaKind === 'pdf' && pin.pageNumber && doc) {
     await navigate(pin.pageNumber);
     if (!stillSelected()) return;
-   } else if (typeof pin.timestamp === 'number') {
+   } else if (
+    typeof pin.timestamp === 'number' &&
+    shouldSeekMediaOnSelect(file.mediaKind, { fromList, seekTimeline })
+   ) {
     const media = file.mediaKind === 'video' ? videoEl : file.mediaKind === 'audio' ? audioEl : null;
     seekMedia(media, pin.timestamp);
    }
@@ -1065,7 +1108,7 @@
 
   await tick();
   if (!stillSelected()) return;
-  if (fromList && onCurrentFile) {
+  if (fromList && onCurrentFile && file.mediaKind !== 'video') {
    document.querySelector('.viewer-shell .pin.active')?.scrollIntoView({
     block: 'center',
     inline: 'center',
@@ -1436,7 +1479,7 @@
 
  <div class="viewer-main" class:clean={!commentsVisible}>
   <div class="workspace-stage file-review-canvas">
-   <div class="workspace" class:has-dock={hasDock} bind:this={workspaceEl} aria-label="File preview">
+   <div class="workspace" class:has-dock={hasDock} class:video-workspace={isVideoReady} bind:this={workspaceEl} aria-label="File preview">
     {#if mediaSource.status === 'loading' || mediaLoading || (!mounted && isMediaReady && descriptor.viewerMode !== 'unsupported')}
      <section class="load panel">
       <p role="status">Loading {file.name}…</p>
@@ -1523,12 +1566,30 @@
        {/if}
       </div>
      {:else if file.mediaKind === 'video' && activeMediaUrl}
-      <div class="sheet media-sheet">
-       {#key loadedMediaKey}
-       <!-- svelte-ignore a11y_media_has_caption -->
-       <video bind:this={videoEl} src={activeMediaUrl} preload="metadata" playsinline onloadedmetadata={applyPendingSeek} onerror={() => { placing = false; mediaError = 'Could not load this video.'; }} controls></video>
-       {/key}
-      </div>
+      <VideoProofPlayer
+       bind:this={videoPlayer}
+       bind:videoEl
+       src={activeMediaUrl}
+       mediaKey={loadedMediaKey}
+       title={file.name}
+       pins={videoTimelinePins}
+       {selectedId}
+       hoveredId={hoveredReportId}
+       draftTimestamp={commentsVisible && typeof draft?.timestamp === 'number' ? draft.timestamp : null}
+       pinsDisabled={Boolean(draft) && !isReviewMode}
+       canAddNote={true}
+       addNoteLabel={isReviewMode ? (draft ? 'Update timestamp' : 'Mark timestamp') : (draft ? 'Update time' : 'Add note')}
+       addNoteDisabled={busy || reviewSending || !canTimelinePin}
+       onSelectPin={(report) => void selectReport(report, false, false)}
+       onHoverPin={(id) => (hoveredReportId = id)}
+       onCaptureTimestamp={captureTimelineDraft}
+       onMetadataLoaded={applyPendingSeekTo}
+       onUserPlaybackInteraction={() => (pendingSeek = null)}
+       onError={(message) => {
+        placing = false;
+        mediaError = message;
+       }}
+      />
      {:else if file.mediaKind === 'audio' && activeMediaUrl}
       <div class="sheet media-sheet audio-sheet">
        <h3>{file.name}</h3>
@@ -1880,30 +1941,95 @@
       <div class="items">
        {#each sessionReports as report (report._id)}
         {@const isExpanded = selectedId === report._id}
-        <article class="entry" class:picked={isExpanded} data-report-id={report._id}>
+        {@const reportTimestamp = report.fileFeedback?.pin?.timestamp}
+        {@const hasVideoTimestamp = file.mediaKind === 'video' && typeof reportTimestamp === 'number' && Number.isFinite(reportTimestamp) && reportTimestamp >= 0}
+        <article
+         class="entry"
+         class:picked={isExpanded}
+         class:lit={hoveredReportId === report._id}
+         data-report-id={report._id}
+         onmouseenter={() => {
+          if (hasVideoTimestamp) hoveredReportId = report._id;
+         }}
+         onmouseleave={() => {
+          if (hoveredReportId === report._id) hoveredReportId = '';
+         }}
+         onfocusin={() => {
+          if (hasVideoTimestamp) hoveredReportId = report._id;
+         }}
+         onfocusout={(event) => {
+          if (
+           hoveredReportId === report._id &&
+           !(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)
+          ) {
+           hoveredReportId = '';
+          }
+         }}
+        >
          <div class="entry-head">
           <button
            type="button"
            class="trigger"
+           id={`fb-${report._id}-head`}
            aria-expanded={isExpanded}
+           aria-controls={`fb-${report._id}-detail`}
            onclick={() => void selectReport(report, true, true)}
           >
            <span class="num">{feedbackNumber(report)}</span>
            <span class="tt">{report.title}</span>
+           <span class="carat" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6" /></svg>
+           </span>
           </button>
           <div class="labelgrid">
            <div>
             <div class="meta">
-             <span>
-              {#if report.fileFeedback?.pin?.pageNumber}
-               Page {report.fileFeedback.pin.pageNumber}
-              {:else if typeof report.fileFeedback?.pin?.timestamp === 'number'}
-               {formatTimestamp(report.fileFeedback.pin.timestamp)}
-              {:else}
-               Pinned
-              {/if}
-             </span>
+             {#if hasVideoTimestamp}
+              <button
+               type="button"
+               class="timestamp-jump"
+               disabled={!isMediaReady || mediaLoading}
+               title={`Jump to ${formatTimestamp(reportTimestamp)}`}
+               aria-label={`Jump to ${formatTimestamp(reportTimestamp)} for issue ${feedbackNumber(report)}`}
+               onclick={(event) => {
+                event.stopPropagation();
+                jumpToVideoTimestamp(reportTimestamp);
+               }}
+              >
+               <svg class="jump-ico" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="currentColor" d="M6 4.5v15l13-7.5z" />
+               </svg>
+               <span>{formatTimestamp(reportTimestamp)}</span>
+              </button>
+             {:else}
+              <span>
+               {#if report.fileFeedback?.pin?.pageNumber}
+                Page {report.fileFeedback.pin.pageNumber}
+               {:else if typeof reportTimestamp === 'number'}
+                {formatTimestamp(reportTimestamp)}
+               {:else}
+                Pinned
+               {/if}
+              </span>
+             {/if}
             </div>
+           </div>
+          </div>
+         </div>
+         <div
+          class="bodywrap"
+          id={`fb-${report._id}-detail`}
+          role="region"
+          aria-labelledby={`fb-${report._id}-head`}
+          inert={!isExpanded}
+         >
+          <div class="crop">
+           <div class="pane">
+            {#if report.description}
+             <p class="review-detail">{report.description}</p>
+            {:else}
+             <p class="tiny review-empty-detail">No additional details.</p>
+            {/if}
            </div>
           </div>
          </div>
@@ -2057,8 +2183,32 @@
       {@const repResolveBlocked = Boolean(repBlockReason)}
       {@const repCommentCount = commentCountFor(report, detailsById)}
       {@const firstAssignee = repAssigneeIds.length ? userById(repAssigneeIds[0]) : null}
+      {@const recTimestamp = rec.fileFeedback?.pin?.timestamp}
+      {@const hasVideoTimestamp = file.mediaKind === 'video' && onCurrentFile && typeof recTimestamp === 'number' && Number.isFinite(recTimestamp) && recTimestamp >= 0}
 
-      <article class="entry" class:picked={isExpanded} data-report-id={report._id}>
+      <article
+       class="entry"
+       class:picked={isExpanded}
+       class:lit={hoveredReportId === report._id}
+       data-report-id={report._id}
+       onmouseenter={() => {
+        if (hasVideoTimestamp) hoveredReportId = report._id;
+       }}
+       onmouseleave={() => {
+        if (hoveredReportId === report._id) hoveredReportId = '';
+       }}
+       onfocusin={() => {
+        if (hasVideoTimestamp) hoveredReportId = report._id;
+       }}
+       onfocusout={(event) => {
+        if (
+         hoveredReportId === report._id &&
+         !(event.currentTarget as HTMLElement).contains(event.relatedTarget as Node | null)
+        ) {
+         hoveredReportId = '';
+        }
+       }}
+      >
        <div class="entry-head" class:stuck={isExpanded && headerStuck}>
         <button
          type="button"
@@ -2082,17 +2232,36 @@
            {#if revision}
             <span class="revision-tag" title={revision.name}>Revision {revision.number}</span>
            {/if}
-           <span>
-            {#if rec.fileFeedback?.pin?.pageNumber}
-             Page {rec.fileFeedback.pin.pageNumber}
-            {:else if typeof rec.fileFeedback?.pin?.timestamp === 'number'}
-             {formatTimestamp(rec.fileFeedback.pin.timestamp)}
-            {:else if rec.fileFeedback?.pin}
-             Pinned
-            {:else}
-             File note
-            {/if}
-           </span>
+           {#if hasVideoTimestamp}
+            <button
+             type="button"
+             class="timestamp-jump"
+             disabled={!isMediaReady || mediaLoading}
+             title={`Jump to ${formatTimestamp(recTimestamp)}`}
+             aria-label={`Jump to ${formatTimestamp(recTimestamp)} for issue ${feedbackNumber(rec)}`}
+             onclick={(event) => {
+              event.stopPropagation();
+              jumpToVideoTimestamp(recTimestamp);
+             }}
+            >
+             <svg class="jump-ico" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="currentColor" d="M6 4.5v15l13-7.5z" />
+             </svg>
+             <span>{formatTimestamp(recTimestamp)}</span>
+            </button>
+           {:else}
+            <span>
+             {#if rec.fileFeedback?.pin?.pageNumber}
+              Page {rec.fileFeedback.pin.pageNumber}
+             {:else if typeof recTimestamp === 'number'}
+              {formatTimestamp(recTimestamp)}
+             {:else if rec.fileFeedback?.pin}
+              Pinned
+             {:else}
+              File note
+             {/if}
+            </span>
+           {/if}
            <span class="replies">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a9 9 0 0 1-13 8L3 21l1.65-5a9 9 0 1 1 16.35-4.5Z" /></svg>
             <span>{repCommentCount}</span>
@@ -2577,6 +2746,10 @@
  .workspace.has-dock {
   padding: 24px 24px 80px;
  }
+ .workspace.video-workspace {
+  display: flex;
+  flex-direction: column;
+ }
  .sheet {
   position: relative;
   margin: 0 auto 24px;
@@ -2995,12 +3168,6 @@
   padding: 20px;
   border-radius: var(--fn-radius);
  }
- .media-sheet video {
-  display: block;
-  width: 100%;
-  max-height: 75dvh;
-  background: #000;
- }
  .audio-sheet audio {
   width: 100%;
   margin-top: 12px;
@@ -3265,9 +3432,14 @@
    background 0.18s ease,
    padding var(--fb-speed) var(--fb-ease);
  }
- .entry:not(.picked) .entry-head:has(.trigger:not(:disabled)):hover {
-  border-color: color-mix(in srgb, var(--fn-border) 65%, var(--fn-muted));
+ .entry:not(.picked) .entry-head:has(.trigger:not(:disabled)):hover,
+ .entry.lit:not(.picked) .entry-head {
+  border-color: color-mix(in srgb, var(--fn-accent) 40%, var(--fn-border));
   background: var(--fn-soft);
+ }
+ .entry.lit:not(.picked) .num {
+  color: var(--fn-accent-contrast, #fff);
+  background: var(--fn-accent);
  }
  .entry.picked .entry-head {
   position: sticky;
@@ -3405,6 +3577,54 @@
   align-items: center;
   gap: 4px;
   font-variant-numeric: tabular-nums;
+ }
+ .timestamp-jump {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border: 0;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--fn-accent) 12%, var(--fn-surface));
+  color: var(--fn-accent-ink);
+  font: 600 11.5px/1.2 var(--fn-font-heading, var(--fn-font-body, system-ui));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  filter: none;
+  transition: background-color 0.14s ease, color 0.14s ease;
+ }
+ .timestamp-jump:hover:not(:disabled) {
+  background: var(--fn-accent);
+  color: var(--fn-accent-contrast, #fff);
+  filter: none;
+ }
+ .timestamp-jump:focus-visible {
+  outline: 2px solid var(--fn-focus);
+  outline-offset: 2px;
+ }
+ .timestamp-jump:disabled {
+  opacity: 0.5;
+  cursor: default;
+ }
+ .timestamp-jump .jump-ico {
+  width: 9px;
+  height: 9px;
+  display: block;
+  flex: none;
+ }
+ .review-detail {
+  margin: 6px 0 0;
+  color: var(--fn-body);
+  font-size: 13px;
+  line-height: 1.48;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+ }
+ .review-empty-detail {
+  margin: 6px 0 0;
  }
  .meta-inbox {
   position: relative;
