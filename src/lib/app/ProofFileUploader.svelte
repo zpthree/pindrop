@@ -12,6 +12,8 @@
  export let review = false;
 
  let filePicker: HTMLInputElement;
+ let uploadingName = '';
+ let uploadPercent: number | null = null;
  $: projectUploads = uploads.filter(file => file.projectId === projectId);
 
  function rename(id: string, label: string) {
@@ -23,18 +25,26 @@
   const input = event.currentTarget as HTMLInputElement;
   const files = Array.from(input.files || []);
   uploading = true;
+  uploadingName = '';
+  uploadPercent = null;
   error = '';
   const targetProject = projectId;
   try {
    if (files.length + itemCount > 20) throw new Error('Choose up to 20 pages and files.');
    for (const file of files) {
-    const uploaded = await uploadProofFile(targetProject, file);
+    uploadingName = file.name;
+    uploadPercent = 0;
+    const uploaded = await uploadProofFile(targetProject, file, (loaded, total) => {
+     uploadPercent = Math.round((loaded / total) * 100);
+    });
     uploads = [...uploads, uploaded];
    }
   } catch (cause) {
    error = (cause as Error).message;
   } finally {
    uploading = false;
+   uploadingName = '';
+   uploadPercent = null;
    input.value = '';
   }
  }
@@ -42,8 +52,8 @@
 
 {#if canUpload}
  <fieldset class="assets">
-  <legend>Images or PDFs</legend>
-  <small>Up to 100 MB each.{#if review} Anyone with the review link can view these files until access ends.{/if}</small>
+  <legend>Images, PDFs, or videos</legend>
+  <small>PNG, JPEG, GIF, WebP, PDF, MP4, WebM, or MOV up to 100 MB each.{#if review} Anyone with the review link can view these files until access ends.{/if}</small>
   {#each projectUploads as file, index (file.id)}
    <div class="asset">
     <div class="asset-source">
@@ -62,7 +72,7 @@
     </label>
    </div>
   {/each}
-  <input hidden bind:this={filePicker} type="file" aria-label="Images or PDFs" multiple accept={proofFileTypes} onchange={upload} />
+  <input hidden bind:this={filePicker} type="file" aria-label="Images, PDFs, or videos" multiple accept={proofFileTypes} onchange={upload} />
   <button
    type="button"
    class="secondary add"
@@ -71,7 +81,15 @@
   >
    <span aria-hidden="true">+</span> {projectUploads.length ? 'Add more files' : 'Add files'}
   </button>
-  {#if uploading}<small role="status">Uploading files…</small>{/if}
+  {#if uploading}
+   <small role="status">
+    {uploadingName
+     ? uploadPercent !== null && uploadPercent > 0 && uploadPercent < 100
+      ? `Uploading ${uploadingName} (${uploadPercent}%)…`
+      : `Uploading ${uploadingName}…`
+     : 'Uploading files…'}
+   </small>
+  {/if}
  </fieldset>
 {/if}
 

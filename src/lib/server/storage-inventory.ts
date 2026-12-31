@@ -42,7 +42,7 @@ export async function inventory(store: Store) {
  ]).toArray();
  const [projects, reports, proofs, comments, proofComments, guides, uploads, images, history, gridFiles, branding] = await Promise.all([
   read('projects', { name: 1, createdAt: 1, updatedAt: 1 }),
-  read('reports', { projectId: 1, title: 1, page: 1, description: 1, proofId: 1, fileFeedback: 1,
+  read('reports', { projectId: 1, title: 1, page: 1, description: 1, proofId: 1, fileFeedback: 1, videos: 1,
    createdAt: 1, updatedAt: 1, screenshotSource: 1, screenshotVersion: 1, ...media('screenshot') }),
   read('proofs', { projectId: 1, title: 1, notes: 1, pages: 1, fileLabels: 1, fileRevisions: 1, stateVersion: 1, createdAt: 1, updatedAt: 1 }),
   read('comments', { reportId: 1, body: 1, revision: 1 }),
@@ -104,7 +104,7 @@ export async function inventory(store: Store) {
  for (const doc of reports) {
   const ref = row('issue', doc.title, doc);
   if (doc.bytes != null) add('reports', doc, 'screenshot', ref);
-  for (const id of [doc.fileFeedback?.fileId, doc.screenshotSource?.fileId, linkId(doc.page)])
+  for (const id of [doc.fileFeedback?.fileId, doc.screenshotSource?.fileId, linkId(doc.page), ...(doc.videos ?? []).map((v: { fileId?: string }) => v?.fileId)])
    byUpload.get(id)?.owners.add(ref);
   textRefs(doc.description, ref);
  }

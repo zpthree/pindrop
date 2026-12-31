@@ -86,7 +86,7 @@
   {#if proof}
    <p>Send reviewers a review guide for <strong>{proof.title}</strong> ({itemCount} {itemCount === 1 ? 'item' : 'items'} in {project?.name || 'this project'}).</p>
   {:else}
-   <p>Upload images or PDFs, or send reviewers a list of pages. A proof will be created automatically to track issues and sign-off.</p>
+   <p>Upload images, PDFs, or videos, or send reviewers a list of pages. A proof will be created automatically to track issues and sign-off.</p>
   {/if}
   <form onsubmit={(event)=>{event.preventDefault();send();}}>
    {#if !proof}

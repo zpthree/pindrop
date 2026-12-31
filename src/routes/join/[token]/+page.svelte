@@ -35,7 +35,7 @@
   {:else}
    <p>There are no items available to review.</p>
   {/if}
-  {#if hasUploads}<section><h2>Review uploaded files</h2><p>Select a file name above to view the image or PDF and report an issue. Anyone with an active review link can access these files.</p></section>{/if}
+  {#if hasUploads}<section><h2>Review uploaded files</h2><p>Select a file name above to view the image, PDF, or video and report an issue. Anyone with an active review link can access these files.</p></section>{/if}
   {#if hasPages}
    {#if data.canReviewPages}
     <section>

@@ -11,6 +11,7 @@ export const load:PageLoad=async({fetch,url,params,parent,depends})=>{
  const detail=await loadApi(fetch,'reports/'+encodeURIComponent(params.id)+'?'+query,url);
  return {detail,users:await withPeople(fetch,url,users,[
   detail.report.reporterId,
+  ...(detail.report.videos||[]).map((v:{authorId?:string})=>v.authorId).filter(Boolean),
   ...(detail.report.requiredApproverIds||[]),
   ...(detail.report.approvals||[]).map((a:{userId:string})=>a.userId),
   ...[...detail.activity,...detail.screenshots].flatMap(item=>[item.authorId,...(item.added||[]),...(item.removed||[]),...allReactionUserIds(item.reactions)])
