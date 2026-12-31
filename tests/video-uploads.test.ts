@@ -11,6 +11,7 @@ import { applyCleanup, previewCleanup } from '../src/lib/server/storage-cleanup.
 import { withContentLock } from '../src/lib/server/storage-lock.js';
 import { noopBillingAdapter, setBillingAdapter } from '../src/lib/server/billing-adapter.js';
 import { parseUploadResult } from '../src/lib/app/proof-upload.js';
+import { readBoundedBody } from '../src/lib/server/asset-http.js';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { addTeammate } from './team-fixture.js';
@@ -245,6 +246,37 @@ test('parseUploadResult validates upload response shapes and rejects malformed p
  for (const bad of [null, undefined, '<html>ok</html>', [], {}, { id: '1' }, { id: '1', name: '', page: '/p' }, { id: '1', name: 'a', page: 123 }]) {
   assert.throws(() => parseUploadResult(bad, 'proj1'), /Unexpected response/);
  }
+});
+
+test('readBoundedBody distinguishes server BODY_SIZE_LIMIT rejections from route limit violations', async () => {
+ const serverLimitStream = () => new ReadableStream<Uint8Array>({
+  start(controller) {
+   controller.error(Object.assign(new Error('Payload Too Large'), {
+    status: 413,
+    text: 'Content-length of 90600000 exceeds limit of 11000000 bytes.'
+   }));
+  }
+ });
+ const serverLimitedReq = new Request('http://localhost/api/uploads', {
+  method: 'POST',
+  headers: { 'content-length': '90600000' },
+  duplex: 'half',
+  body: serverLimitStream()
+ } as RequestInit);
+ await assert.rejects(
+  readBoundedBody(serverLimitedReq, 100 * 1024 * 1024, 'Files must be 100 MB or smaller', 'Choose a file'),
+  (cause: any) => cause?.status === 413 && cause?.code === 'SERVER_BODY_LIMIT' && /configured request size limit/i.test(cause?.message)
+ );
+
+ const oversizedReq = new Request('http://localhost/api/uploads', {
+  method: 'POST',
+  headers: { 'content-length': String(100 * 1024 * 1024 + 1) },
+  body: new Uint8Array(1)
+ });
+ await assert.rejects(
+  readBoundedBody(oversizedReq, 100 * 1024 * 1024, 'Files must be 100 MB or smaller', 'Choose a file'),
+  (cause: any) => cause?.status === 413 && cause?.message === 'Files must be 100 MB or smaller'
+ );
 });
 
 test('HTTP and SSR routes support uploading, streaming, storing, and reviewing video proofs', async () => {
