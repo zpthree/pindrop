@@ -22,7 +22,9 @@ export function handleAssetError(cause: unknown, label?: string): Response {
 }
 
 export async function readBoundedBody(request: Request, limit: number, limitLabel: string, emptyLabel: string) {
- if (Number(request.headers.get('content-length')) > limit) {
+ const rawLength = request.headers.get('content-length');
+ const contentLength = rawLength !== null && rawLength.trim() !== '' ? Number(rawLength) : NaN;
+ if (Number.isFinite(contentLength) && contentLength > limit) {
   throw new Problem(413, limitLabel);
  }
  const reader = request.body?.getReader();
@@ -31,7 +33,18 @@ export async function readBoundedBody(request: Request, limit: number, limitLabe
  const chunks: Uint8Array[] = [];
  while (true) {
   const { done, value } = await reader.read().catch(cause => {
-   if (cause?.status === 413) throw new Problem(413, limitLabel);
+   if (cause?.status === 413) {
+    const detail = String(cause?.text || cause?.message || '');
+    if (
+     /BODY_SIZE_LIMIT|exceeds limit of/i.test(detail) &&
+     (!Number.isFinite(contentLength) || contentLength <= limit) &&
+     size <= limit
+    ) {
+     console.error(`Upload rejected by server BODY_SIZE_LIMIT below route limit (${limit} bytes):`, detail);
+     throw new Problem(413, 'Upload exceeds the server’s configured request size limit.', 'SERVER_BODY_LIMIT');
+    }
+    throw new Problem(413, limitLabel);
+   }
    throw cause;
   });
   if (done) break;

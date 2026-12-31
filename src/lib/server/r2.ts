@@ -26,7 +26,7 @@ export function r2() {
  const client = new S3Client({
   endpoint, region: 'auto', forcePathStyle: true, credentials: { accessKeyId, secretAccessKey },
   requestChecksumCalculation: 'WHEN_REQUIRED', responseChecksumValidation: 'WHEN_REQUIRED',
-  requestHandler: { connectionTimeout: 5000, requestTimeout: 60_000, throwOnRequestTimeout: true },
+  requestHandler: { connectionTimeout: 5000, requestTimeout: 5 * 60_000, throwOnRequestTimeout: true },
   maxAttempts: 2
  });
  return connection = { client, bucket };

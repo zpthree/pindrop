@@ -36,6 +36,7 @@ function extractErrorMessage(raw: unknown, status: number): string {
 }
 
 const UPLOAD_INACTIVITY_TIMEOUT_MS = 60_000;
+const UPLOAD_PROCESSING_TIMEOUT_MS = 5 * 60_000;
 const UPLOAD_MAX_TIMEOUT_MS = 15 * 60_000;
 
 function uploadWithProgress(
@@ -54,20 +55,23 @@ function uploadWithProgress(
     idleTimer = undefined;
    }
   };
-  const resetIdle = () => {
+  const resetIdle = (ms = UPLOAD_INACTIVITY_TIMEOUT_MS) => {
    clearIdle();
    idleTimer = setTimeout(() => {
     timedOut = true;
     xhr.abort();
-   }, UPLOAD_INACTIVITY_TIMEOUT_MS);
+   }, ms);
   };
   xhr.open('POST', url);
   xhr.timeout = UPLOAD_MAX_TIMEOUT_MS;
   xhr.setRequestHeader('Content-Type', 'application/octet-stream');
   xhr.upload.onprogress = (event) => {
-   resetIdle();
+   resetIdle(UPLOAD_INACTIVITY_TIMEOUT_MS);
    const total = event.lengthComputable && event.total > 0 ? event.total : file.size;
    if (total > 0) onProgress(Math.min(event.loaded, total), total);
+  };
+  xhr.upload.onload = () => {
+   resetIdle(UPLOAD_PROCESSING_TIMEOUT_MS);
   };
   xhr.onload = () => {
    clearIdle();
