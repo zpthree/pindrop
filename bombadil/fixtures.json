@@ -1,0 +1,76 @@
+{
+  "adminEmail": "admin@bombadil.test",
+  "adminProfile": {
+    "firstName": "Alex",
+    "lastName": "Admin",
+    "username": "alex"
+  },
+  "memberEmail": "member@bombadil.test",
+  "memberProfile": {
+    "firstName": "Sam",
+    "lastName": "Teammate",
+    "username": "sam"
+  },
+  "reviewerEmail": "reviewer@bombadil.test",
+  "projects": [
+    {
+      "name": "Storefront"
+    },
+    {
+      "name": "Marketing Site"
+    }
+  ],
+  "activeProof": {
+    "projectName": "Storefront",
+    "title": "Storefront checkout review",
+    "pageUrl": "https://storefront.example.test/checkout",
+    "notes": "Seeded active proof used to exercise automatic proof linking (C17) and separate-issue opt-out (C16)."
+  },
+  "fileProof": {
+    "projectName": "Storefront",
+    "title": "Homepage mockup proof",
+    "notes": "Seeded image proof with two file revisions for file viewer and guest review guide specs.",
+    "rev1Name": "homepage-v1.png",
+    "rev2Name": "homepage-v2.png"
+  },
+  "baselineIssue": {
+    "projectName": "Marketing Site",
+    "title": "Seeded baseline issue",
+    "pageUrl": "https://marketing.example.test/pricing",
+    "environment": "staging",
+    "description": "Baseline issue seeded before exploration."
+  },
+  "detailIssue": {
+    "projectName": "Storefront",
+    "title": "Checkout spacing and task list review",
+    "pageUrl": "https://storefront.example.test/cart",
+    "environment": "production",
+    "description": "- [ ] Verify mobile CTA spacing\n- [x] Confirm desktop subtotal alignment\n\nSee [design spec](https://docs.example.test/cart) for details."
+  },
+  "extraIssues": [
+    {
+      "projectName": "Storefront",
+      "title": "Navigation contrast in dark mode",
+      "pageUrl": "https://storefront.example.test/nav",
+      "environment": "staging",
+      "status": "in_progress",
+      "description": "Secondary nav links lose contrast on dark surfaces."
+    },
+    {
+      "projectName": "Marketing Site",
+      "title": "Pricing FAQ accordion jitter",
+      "pageUrl": "https://marketing.example.test/faq",
+      "environment": "production",
+      "status": "changes_required",
+      "description": "Opening the third FAQ item shifts the footer."
+    },
+    {
+      "projectName": "Marketing Site",
+      "title": "Completed hero image optimization",
+      "pageUrl": "https://marketing.example.test/",
+      "environment": "production",
+      "status": "resolved",
+      "description": "Compressed hero banner to WebP."
+    }
+  ]
+}

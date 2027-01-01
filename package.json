@@ -9,9 +9,20 @@
     "preview:setup": "node scripts/preview.mjs",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "build": "vite build",
-    "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
-    "test:production": "npm run build && node scripts/proxy-check.mjs && MCP_TEST_BUILD=1 tsx --test tests/mcp.test.ts",
-    "test:http": "node scripts/acceptance.mjs"
+    "test:bombadil": "node bombadil/run.mjs",
+    "test:bombadil:all": "node bombadil/run-all.mjs",
+    "test:bombadil:create-issues": "node bombadil/run.mjs bombadil/specs/create-issues.spec.ts",
+    "test:bombadil:create-issues:fuzz": "node bombadil/run.mjs bombadil/specs/create-issues.spec.ts --mode fuzz --time-limit-fuzz 2m --time-limit-run 30s",
+    "test:bombadil:browse-issues": "node bombadil/run.mjs bombadil/specs/browse-issues.spec.ts",
+    "test:bombadil:issue-detail": "node bombadil/run.mjs bombadil/specs/issue-detail.spec.ts",
+    "test:bombadil:auth-public": "node bombadil/run.mjs bombadil/specs/auth-public.spec.ts",
+    "test:bombadil:projects-and-profiles": "node bombadil/run.mjs bombadil/specs/projects-and-profiles.spec.ts",
+    "test:bombadil:proofs": "node bombadil/run.mjs bombadil/specs/proofs.spec.ts",
+    "test:bombadil:file-viewer": "node bombadil/run.mjs bombadil/specs/file-viewer.spec.ts",
+    "test:bombadil:review-guides-guest": "node bombadil/run.mjs bombadil/specs/review-guides-guest.spec.ts",
+    "test:bombadil:notifications-and-settings": "node bombadil/run.mjs bombadil/specs/notifications-and-settings.spec.ts",
+    "test:bombadil:workspace-admin": "node bombadil/run.mjs bombadil/specs/workspace-admin.spec.ts",
+    "test:bombadil:report": "node bombadil/report.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1198.0",
@@ -26,6 +37,7 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@antithesishq/bombadil": "^0.9.0",
     "@sveltejs/adapter-node": "^6.0.7",
     "@sveltejs/kit": "^3.5.2",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
@@ -33,7 +45,6 @@
     "mongodb-memory-server": "^12.0.0",
     "svelte": "^5.57.2",
     "svelte-check": "^4.7.5",
-    "tsx": "^4.20.0",
     "typescript": "^6.0.0",
     "vite": "^8.4.2"
   },

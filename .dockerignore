@@ -10,6 +10,6 @@ mongo_data
 .codex
 build
 .svelte-kit
-tests/
+bombadil/
 docs/
 scripts/
